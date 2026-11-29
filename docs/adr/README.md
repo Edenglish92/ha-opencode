@@ -44,3 +44,6 @@ Four digits, assigned at creation, never reused. No file is deleted.
 | [0006](0006-two-profiles.md) | One image, two profiles (read-write and read-only) | accepted | 2026-11-15 |
 | [0007](0007-multi-arch.md) | Multi-architecture: aarch64 and amd64 | accepted | 2026-11-15 |
 | [0008](0008-distribution.md) | Distribution through GHCR and a public repository | accepted | 2026-11-15 |
+| [0009](0009-managed-rules.md) | The app owns the rules it writes, and only those | accepted | 2026-11-17 |
+| [0010](0010-no-secret-in-env.md) | No secret in the service environment, none in `argv` | accepted | 2026-11-17 |
+| [0011](0011-checksums.md) | SHA256 is mandatory, fail-closed at install | accepted | 2026-11-17 |
