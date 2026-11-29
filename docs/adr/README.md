@@ -40,3 +40,7 @@ Four digits, assigned at creation, never reused. No file is deleted.
 | [0002](0002-sensitive-paths.md) | Deny sensitive paths that live outside the main secrets file | accepted | 2026-11-16 |
 | [0003](0003-project-config.md) | Refuse project configurations, relative and absolute forms | accepted | 2026-11-16 |
 | [0004](0004-identity-separation.md) | No identity separation: residual risk accepted | accepted | 2026-11-16 |
+| [0005](0005-ask-shell.md) | `hardening_ask_shell` stays disabled by default | accepted | 2026-11-17 |
+| [0006](0006-two-profiles.md) | One image, two profiles (read-write and read-only) | accepted | 2026-11-15 |
+| [0007](0007-multi-arch.md) | Multi-architecture: aarch64 and amd64 | accepted | 2026-11-15 |
+| [0008](0008-distribution.md) | Distribution through GHCR and a public repository | accepted | 2026-11-15 |
