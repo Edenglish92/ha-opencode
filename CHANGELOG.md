@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.9
+
+- Docs: fifteen **architecture decision records** now live in `docs/adr/`.
+  Each one states the context, the decision, its consequences and how to roll
+  it back — from the hardening rules to the release chain.
+- Docs: `DOCS.md` for both apps, and the store descriptions, are now in
+  English.
+
 ## 0.9.8
 
 - Fix `opencode-pair` and `opencode-client` failing with "Server at
