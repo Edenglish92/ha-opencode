@@ -1,39 +1,39 @@
 # OpenCode VS Code Tunnel (read-only)
 
-Variante de **OpenCode VS Code Tunnel** construite depuis la **même image** et la **même version**, avec une seule différence : `/config` est monté en **lecture seule**.
+Variant of **OpenCode VS Code Tunnel** built from the **same image** and the **same version**, with a single difference: `/config` is mounted **read-only**.
 
-| | App standard | Cette app |
+| | Standard app | This app |
 | --- | --- | --- |
-| `/share/opencode` | écriture | écriture |
-| `/config` | écriture | **lecture seule** |
-| Tunnel par défaut | `opencode` | `opencode-ro` |
-| Options | 15 | identiques |
+| `/share/opencode` | read-write | read-write |
+| `/config` | read-write | **read-only** |
+| Default tunnel | `opencode` | `opencode-ro` |
+| Options | 15 | identical |
 
-## Ce que ça change
+## What changes
 
-- **Pour l'agent** : il peut toujours lire la configuration Home Assistant et agir via l'API et le MCP (automatisations, scripts, dashboards, helpers, apps, sauvegardes). Il ne peut pas modifier `configuration.yaml`, `esphome/`, `custom_components/`, `custom_templates/` ni `www/`.
-- **Pour toi** : dans cette app, **VS Code et son terminal ne peuvent pas écrire dans `/config` non plus**. C'est le conteneur entier qui est en lecture seule. Pour éditer des fichiers, utiliser Samba (`config`), File Editor ou Studio Code Server — ou installer l'app standard.
-- Un dashboard déclaré en YAML ne peut pas être édité ; les dashboards en mode *storage* passent par l'API et restent modifiables.
-- Un composant à copier dans `/config/custom_components` (comme la future intégration `opencode_assist`) ne peut pas être déployé **depuis cette app** : l'installer par Samba ou File Editor. Une fois installé, il fonctionne avec cette app puisqu'il communique en HTTP.
+- **For the agent**: it can still read the Home Assistant configuration and act through the API and MCP (automations, scripts, dashboards, helpers, apps, backups). It cannot modify `configuration.yaml`, `esphome/`, `custom_components/`, `custom_templates/` or `www/`.
+- **For you**: in this app, **VS Code and its terminal cannot write to `/config` either**. The whole container is read-only. To edit files, use Samba (`config`), File Editor or Studio Code Server — or install the standard app.
+- A dashboard declared in YAML cannot be edited; dashboards in *storage* mode go through the API and remain editable.
+- A component to copy into `/config/custom_components` (such as the `opencode_assist` integration) cannot be deployed **from this app**: install it through Samba or File Editor. Once installed, it works with this app since it communicates over HTTP.
 
-Cette app est un choix de **lecture et d'action par l'API**, pas un « VS Code distant sur la config ». Si tu veux garder l'édition manuelle dans VS Code, prends l'app standard avec `hardening_deny_secrets`.
+This app is a choice of **reading and acting through the API**, not a "remote VS Code on the config". If you want to keep manual editing in VS Code, take the standard app with `hardening_deny_secrets`.
 
 ## Installation
 
-1. HA → Paramètres → Apps → **Store** → ⋮ → **Dépôts** : `https://github.com/Edenglish92/ha-opencode` — ou [ajouter le dépôt en un clic](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2FEdenglish92%2Fha-opencode).
-2. Installer **OpenCode VS Code Tunnel (read-only)**.
-3. Renseigner `opencode_password` (**16 caractères minimum**), démarrer, puis suivre l'authentification du tunnel dans le journal. Faire le pairing immédiatement : tant que le compte n'est pas confirmé, le code affiché dans le journal permet à quiconque le lit de réclamer le tunnel (et donc un shell dans le conteneur).
+1. HA → Settings → Apps → **Store** → ⋮ → **Repositories**: `https://github.com/Edenglish92/ha-opencode` — or [add the repository in one click](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2FEdenglish92%2Fha-opencode).
+2. Install **OpenCode VS Code Tunnel (read-only)**.
+3. Set `opencode_password` (**16 characters minimum**), start, then follow the tunnel authentication in the log. Pair immediately: until the account is confirmed, the code shown in the log lets anyone who reads it claim the tunnel (and therefore a shell in the container).
 
-Les deux apps peuvent cohabiter : `/data` est distinct et les noms de tunnel par défaut diffèrent.
+Both apps can coexist: `/data` is separate and the default tunnel names differ.
 
-## Durcissement
+## Hardening
 
-Les options `hardening_*` restent disponibles. En lecture seule, `hardening_ask_config_edit` devient sans effet (l'écriture échoue de toute façon), et `hardening_deny_secrets` continue de protéger `secrets.yaml`, `.storage` et `/data` en lecture **et** en écriture, et désactive l'outil `grep`.
+The `hardening_*` options remain available. In read-only mode, `hardening_ask_config_edit` has no effect (writes fail anyway), and `hardening_deny_secrets` keeps protecting `secrets.yaml`, `.storage` and `/data` on **both** read and write, and disables the `grep` tool.
 
-⚠️ Le montage en lecture seule protège l'**intégrité**, pas la **confidentialité** : l'agent lit toujours `/config`, y compris par un lien symbolique déposé dans l'espace de travail ou une recherche `grep`. Voir « Ce que ces règles ne protègent pas » dans [`opencode_vscode/DOCS.md`](https://github.com/Edenglish92/ha-opencode/blob/main/opencode_vscode/DOCS.md).
+⚠️ The read-only mount protects **integrity**, not **confidentiality**: the agent still reads `/config`, including through a symlink placed in the workspace or a `grep` search. See "What these rules do not protect" in [`opencode_vscode/DOCS.md`](https://github.com/Edenglish92/ha-opencode/blob/main/opencode_vscode/DOCS.md).
 
-Le durcissement des écritures **via le MCP** se règle dans HA-MCP : *Read Only Mode*, policies par outil (`ha_manage_security_policy`) ou endpoint `/readonly`.
+Hardening of writes **through MCP** is configured in HA-MCP: *Read Only Mode*, per-tool policies (`ha_manage_security_policy`) or the `/readonly` endpoint.
 
-## Documentation complète
+## Full documentation
 
-Options, architecture, pairing, MCP, dépannage : [`opencode_vscode/DOCS.md`](https://github.com/Edenglish92/ha-opencode/blob/main/opencode_vscode/DOCS.md).
+Options, architecture, pairing, MCP, troubleshooting: [`opencode_vscode/DOCS.md`](https://github.com/Edenglish92/ha-opencode/blob/main/opencode_vscode/DOCS.md).

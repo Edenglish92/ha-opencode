@@ -1,109 +1,109 @@
 # OpenCode VS Code Tunnel
 
-App Home Assistant (HAOS) qui exécute, dans un conteneur unique :
+Home Assistant app (HAOS) that runs, in a single container:
 
-- un **serveur OpenCode** (service managé, API + interface web), accessible en local et, en option, via Cloudflare ;
-- un **tunnel VS Code** (`code tunnel`, authentification GitHub), utilisable depuis `vscode.dev` ou VS Code Desktop ;
-- un **espace de travail partagé** (`/share/opencode`) pour que l'extension OpenCode et le serveur voient les mêmes chemins.
+- an **OpenCode server** (managed service, API + web interface), reachable locally and, optionally, through Cloudflare;
+- a **VS Code tunnel** (`code tunnel`, GitHub authentication), usable from `vscode.dev` or VS Code Desktop;
+- a **shared workspace** (`/share/opencode`) so the OpenCode extension and the server see the same paths.
 
-Le dépôt publie **deux apps construites depuis la même image** :
+The repository ships **two apps built from the same image**:
 
-| App | `/config` | Usage |
+| App | `/config` | Use |
 | --- | --- | --- |
-| **OpenCode VS Code Tunnel** | écriture | Accès complet : toi (VS Code, terminal) **et** l'agent pouvez modifier les fichiers, y compris `configuration.yaml`, ESPHome et composants custom. **Recommandé**, avec les options de hardening. |
-| **OpenCode VS Code Tunnel (read-only)** | **lecture seule** | Aucune édition de fichier, ni par l'agent ni par toi. Tout passe par l'API et le MCP. |
+| **OpenCode VS Code Tunnel** | read-write | Full access: you (VS Code, terminal) **and** the agent can modify files, including `configuration.yaml`, ESPHome and custom components. **Recommended**, with the hardening options. |
+| **OpenCode VS Code Tunnel (read-only)** | **read-only** | No file editing, neither by the agent nor by you. Everything goes through the API and MCP. |
 
-Le montage en lecture seule s'applique au **conteneur entier** : VS Code, son terminal et les scripts voient le même `/config` en ro. L'app read-only n'est donc pas « la même app avec des garde-fous pour l'IA » : elle empêche aussi l'édition manuelle depuis VS Code. Elle convient à la consultation et aux actions par l'API ; les fichiers se modifient alors depuis Samba, File Editor ou Studio Code Server.
+The read-only mount applies to the **whole container**: VS Code, its terminal and scripts all see the same `/config` as read-only. The read-only app is therefore not "the same app with guardrails for the AI": it also prevents manual editing from VS Code. It suits consultation and API-driven actions; files are then edited through Samba, File Editor or Studio Code Server.
 
-Conséquence pour un composant Home Assistant (futur `opencode_assist`, §2.11) : le copier dans `/config/custom_components` **depuis l'app** exige l'app en écriture. Avec l'app read-only, l'installation se fait par Samba ou File Editor ; une fois installé, le composant fonctionne avec les deux apps puisqu'il parle à l'app en HTTP.
+Consequence for a Home Assistant component (such as the optional `opencode_assist` integration): copying it into `/config/custom_components` **from the app** requires the read-write app. With the read-only app, install it through Samba or File Editor; once installed, the component works with both apps since it talks to the app over HTTP.
 
-Conçu pour aarch64 (Raspberry Pi 4/5) et x86_64 : le runtime détecte l'architecture. Le conteneur n'a ni accès à l'hôte, ni Docker, ni systemd.
+Designed for aarch64 (Raspberry Pi 4/5) and x86_64: the runtime detects the architecture. The container has no access to the host, Docker or systemd.
 
 ## Architecture
 
 ```
-Client (vscode.dev / VS Code Desktop) ──► tunnel Microsoft ──► code tunnel (conteneur)
-Client (app OpenCode / navigateur)     ──► Cloudflare        ──► service OpenCode :4096
+Client (vscode.dev / VS Code Desktop) ──► Microsoft tunnel ──► code tunnel (container)
+Client (OpenCode app / browser)       ──► Cloudflare        ──► OpenCode service :4096
                                                                    │
                                           /share/opencode (workspace, rw)
-                                          /config         (config HA, rw ou ro selon l'app)
-                                          /data           (état privé de l'app)
+                                          /config         (HA config, rw or ro depending on the app)
+                                          /data           (private app state)
 ```
 
-Deux processus supervisés dans le conteneur :
+Two supervised processes in the container:
 
-- `code tunnel` (tâche de fond, relancé automatiquement) ;
-- le **service managé OpenCode** (`opencode service`), surveillé toutes les 30 s et relancé si le port ne répond plus. Les logs du service sont recopiés dans le journal de l'app.
+- `code tunnel` (background task, restarted automatically);
+- the **managed OpenCode service** (`opencode service`), polled every 30 s and restarted if the port stops responding. Service logs are copied into the app log.
 
-## Prérequis
+## Requirements
 
-- Home Assistant OS, architecture **aarch64** (Raspberry Pi 4/5) ou **amd64**.
-- Un compte **GitHub** (ou Microsoft) pour le tunnel VS Code.
-- Un accès Internet sortant en 443.
-- Optionnel : un domaine chez Cloudflare pour l'accès mobile, et une clé API d'un fournisseur de modèle.
+- Home Assistant OS, **aarch64** (Raspberry Pi 4/5) or **amd64** architecture.
+- A **GitHub** (or Microsoft) account for the VS Code tunnel.
+- Outbound Internet access on 443.
+- Optional: a Cloudflare domain for mobile access, and an API key from a model provider.
 
 ## Installation
 
-1. HA → Paramètres → Apps → **Store** → ⋮ → **Dépôts** : ajouter `https://github.com/Edenglish92/ha-opencode` — ou [ajouter le dépôt en un clic](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2FEdenglish92%2Fha-opencode).
-2. Installer **OpenCode VS Code Tunnel** (écriture) ou **OpenCode VS Code Tunnel (read-only)**.
-3. Renseigner les options (au minimum `opencode_password`), démarrer.
-4. Au premier démarrage, le journal affiche une URL `https://github.com/login/device` et un code. Saisir le code avec le compte GitHub : le tunnel prend le nom défini dans `tunnel_name`.
+1. HA → Settings → Apps → **Store** → ⋮ → **Repositories**: add `https://github.com/Edenglish92/ha-opencode` — or [add the repository in one click](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2FEdenglish92%2Fha-opencode).
+2. Install **OpenCode VS Code Tunnel** (read-write) or **OpenCode VS Code Tunnel (read-only)**.
+3. Fill in the options (at least `opencode_password`) and start.
+4. On first start, the log shows a `https://github.com/login/device` URL and a code. Enter the code with the GitHub account: the tunnel takes the name set in `tunnel_name`.
 
-   ⚠️ **Faire le pairing tout de suite.** Tant que le compte n'est pas confirmé, ce code reste affiché dans le journal de l'app : quiconque le lit sur `github.com/login/device` avant toi peut réclamer le nom du tunnel, et un tunnel réclamé donne un shell dans le conteneur. Vérifier la liste des tunnels du compte (`code tunnel list`) en cas de doute.
-5. Ouvrir `https://vscode.dev/tunnel/<tunnel_name>/share/opencode`.
+   ⚠️ **Pair immediately.** Until the account is confirmed, that code stays in the app log: anyone who reads it on `github.com/login/device` before you can claim the tunnel name, and a claimed tunnel is a shell in the container. Check the account's tunnel list (`code tunnel list`) if in doubt.
+5. Open `https://vscode.dev/tunnel/<tunnel_name>/share/opencode`.
 
-Les deux apps peuvent cohabiter : elles ont leur propre `/data`, et des noms de tunnel par défaut différents (`opencode` et `opencode-ro`).
+Both apps can coexist: they have their own `/data`, and different default tunnel names (`opencode` and `opencode-ro`).
 
 ## Options
 
-| Option | Type | Défaut | Description |
+| Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `tunnel_name` | texte | `opencode` | Nom du tunnel VS Code. L'URL devient `https://vscode.dev/tunnel/<nom>`. Défaut `opencode-ro` dans l'app read-only. |
-| `accept_license` | booléen | `true` | Accepte les termes de licence du serveur VS Code (`--accept-server-license-terms`). |
-| `opencode_password` | mot de passe | vide | **Obligatoire.** Mot de passe Basic auth de l'API OpenCode (utilisateur : `opencode`), **16 caractères minimum**. Vide ou trop court = l'app refuse de démarrer. |
-| `public_url` | texte | — | URL publique utilisée par `opencode-pair` pour construire les liens de pairing (ex. `https://opencode.example.com`). Un redémarrage de l'app est nécessaire après modification. |
-| `ha_mcp_url` | mot de passe | vide | URL complète du serveur MCP `ha-mcp` distant (contient un jeton). Vide = la clé `ha-mcp` est retirée de la configuration OpenCode. |
-| `opencode_version` | texte | `2.3.0` | Version d'OpenCode à installer. `latest` interroge l'API GitHub au démarrage. |
-| `default_agent` | texte | `plan` | Agent par défaut écrit dans `opencode.json`. Vide = clé inchangée. |
-| `default_model` | texte | vide | Modèle par défaut, au format `fournisseur/modèle` (ex. `opencode-go/deepseek-v4.1-flash`). Vide = clé inchangée. |
-| `hardening_deny_secrets` | booléen | `true` | Interdit en **lecture et en écriture** `secrets.yaml`, `.storage` et `/data` (seul `~/.opencode/plan` reste accessible, pour l'agent Plan) ; bloque aussi, côté shell, les commandes qui citent ces chemins ou les fichiers d'identifiants de l'app (`~/.config/opencode`, `~/.local/share/opencode`, `~/.vscode/cli`, `~/.copilot`, `~/.git-credentials`, `~/.opencode-client.env`) ; désactive l'outil `grep`. Les règles critiques sont aussi écrites en *policies* non surchargeables. |
-| `hardening_ask_config_edit` | booléen | `false` | Demande confirmation avant toute édition sous `/config`. |
-| `hardening_ask_shell` | booléen | `false` | Demande confirmation avant toute commande shell. |
-| `hardening_deny_paths` | liste | `[]` | Chemins absolus refusés en lecture et en écriture, pour les secrets hors `secrets.yaml` (ex. `/config/zigbee2mqtt/configuration.yaml`, `/config/esphome/secrets.yaml`). Appliqué via des policies non surchargeables ; retirer un chemin supprime ses règles au démarrage suivant. |
-| `seed_agents_md` | booléen | `true` | Crée `/share/opencode/AGENTS.md` au premier démarrage **s'il est absent** ; ne l'écrase jamais. |
-| `install_opencode_extension` | booléen | `true` | Installe l'extension VS Code **OpenCode V2** dans le serveur au premier démarrage si elle manque. |
-| `assist_agent_enabled` | booléen | `true` | Provisionne l'agent **`assist`** (lecture seule, 13 outils MCP en lecture) dans `opencode.json`. |
+| `tunnel_name` | text | `opencode` | VS Code tunnel name. The URL becomes `https://vscode.dev/tunnel/<name>`. Defaults to `opencode-ro` in the read-only app. |
+| `accept_license` | boolean | `true` | Accepts the VS Code server license terms (`--accept-server-license-terms`). |
+| `opencode_password` | password | empty | **Required.** Basic auth password for the OpenCode API (user: `opencode`), **16 characters minimum**. Empty or too short = the app refuses to start. |
+| `public_url` | text | — | Public URL used by `opencode-pair` to build pairing links (e.g. `https://opencode.example.com`). The app must be restarted after a change. |
+| `ha_mcp_url` | password | empty | Full URL of the remote `ha-mcp` MCP server (contains a token). Empty = the `ha-mcp` key is removed from the OpenCode configuration. |
+| `opencode_version` | text | `2.3.0` | OpenCode version to install. `latest` queries the GitHub API at start. |
+| `default_agent` | text | `plan` | Default agent written to `opencode.json`. Empty = key unchanged. |
+| `default_model` | text | empty | Default model, as `provider/model` (e.g. `opencode-go/deepseek-v4.1-flash`). Empty = key unchanged. |
+| `hardening_deny_secrets` | boolean | `true` | Denies **read and write** on `secrets.yaml`, `.storage` and `/data` (only `~/.opencode/plan` stays reachable, for the Plan agent); also blocks, on the shell side, commands that mention those paths or the app's credential files (`~/.config/opencode`, `~/.local/share/opencode`, `~/.vscode/cli`, `~/.copilot`, `~/.git-credentials`, `~/.opencode-client.env`); disables the `grep` tool. Critical rules are also written as non-overridable *policies*. |
+| `hardening_ask_config_edit` | boolean | `false` | Asks for confirmation before any edit under `/config`. |
+| `hardening_ask_shell` | boolean | `false` | Asks for confirmation before any shell command. |
+| `hardening_deny_paths` | list | `[]` | Absolute paths denied for read and write, for secrets outside `secrets.yaml` (e.g. `/config/zigbee2mqtt/configuration.yaml`, `/config/esphome/secrets.yaml`). Applied through non-overridable policies; removing a path removes its rules on the next start. |
+| `seed_agents_md` | boolean | `true` | Creates `/share/opencode/AGENTS.md` on first start **if absent**; never overwrites it. |
+| `install_opencode_extension` | boolean | `true` | Installs the **OpenCode V2** VS Code extension in the server on first start if missing. |
+| `assist_agent_enabled` | boolean | `true` | Provisions the **`assist`** agent (read-only, 13 read-only MCP tools) in `opencode.json`. |
 
-Le mot de passe et l'URL MCP ne sont jamais affichés dans les journaux.
+The password and the MCP URL are never shown in the logs.
 
-## Durcissement
+## Hardening
 
-Cinq couches, de la plus souple à la plus dure :
+Five layers, from softest to hardest:
 
-| Couche | Ce qu'elle fait | Appliquée par |
+| Layer | What it does | Enforced by |
 | --- | --- | --- |
-| `AGENTS.md` et skills | demandent l'accord, interdisent certains gestes | ❌ le prompt seulement (consultatif) |
-| Permissions OpenCode | `deny` / `ask` avant l'exécution d'un outil | ✅ le runtime OpenCode |
-| Policies OpenCode | `deny` évalué après toutes les autres règles, jamais surchargeable | ✅ le runtime OpenCode |
-| Policies HA-MCP | lecture seule, approbation par outil, endpoint `/readonly` | ✅ le serveur HA-MCP |
-| Montage `/config` | l'écriture échoue au niveau du système de fichiers | ✅ le noyau |
+| `AGENTS.md` and skills | ask for approval, forbid some actions | ❌ the prompt only (advisory) |
+| OpenCode permissions | `deny` / `ask` before a tool runs | ✅ the OpenCode runtime |
+| OpenCode policies | `deny` evaluated after every other rule, never overridable | ✅ the OpenCode runtime |
+| HA-MCP policies | read-only mode, per-tool approval, `/readonly` endpoint | ✅ the HA-MCP server |
+| `/config` mount | writes fail at the filesystem level | ✅ the kernel |
 
-`AGENTS.md` n'est **pas une frontière de sécurité** : une erreur du modèle ou une injection de prompt peut le contourner. Les permissions, les policies, les policies HA-MCP et le montage en lecture seule sont les seules barrières réellement appliquées.
+`AGENTS.md` is **not a security boundary**: a model mistake or a prompt injection can bypass it. Permissions, policies, HA-MCP policies and the read-only mount are the only barriers actually enforced.
 
-### Profils
+### Profiles
 
-| HA-MCP | `/config` | Ce que l'agent peut faire |
+| HA-MCP | `/config` | What the agent can do |
 | --- | --- | --- |
-| complet | écriture *(app par défaut)* + hardening | Tout, y compris `configuration.yaml`, ESPHome, composants custom. **Recommandé.** |
-| complet | lecture seule | Tout via l'API et le MCP ; aucune édition de fichier. Plus sûr, mais VS Code ne peut plus éditer `/config` non plus. |
-| lecture seule | écriture | Uniquement les fichiers ; aucune écriture via le MCP. |
-| lecture seule | lecture seule | Lecture intégrale, aucun changement. |
+| full | read-write *(default app)* + hardening | Everything, including `configuration.yaml`, ESPHome, custom components. **Recommended.** |
+| full | read-only | Everything through the API and MCP; no file editing. Safer, but VS Code can no longer edit `/config` either. |
+| read-only | read-write | Files only; no writes through MCP. |
+| read-only | read-only | Full read access, no changes. |
 
-Le profil read-only est le plus strict, mais il change aussi **ton** usage : dans cette app, VS Code ne peut plus modifier la configuration Home Assistant. Il protège l'**intégrité** de ta configuration, pas sa **confidentialité** — l'assistant lit toujours `/config`, y compris par les angles morts décrits plus bas. Si tu veux garder l'édition manuelle dans VS Code, reste sur l'app en écriture avec `hardening_deny_secrets`.
+The read-only profile is the strictest, but it also changes **your** workflow: in that app, VS Code can no longer modify the Home Assistant configuration. It protects the **integrity** of your configuration, not its **confidentiality** — the assistant still reads `/config`, including through the blind spots described below. If you want to keep manual editing in VS Code, stay on the read-write app with `hardening_deny_secrets`.
 
-### Permissions gérées
+### Managed permissions
 
-Quand une option `hardening_*` est active, l'app écrit les règles correspondantes dans `/data/home/.config/opencode/opencode.json` **à chaque démarrage** :
+When a `hardening_*` option is enabled, the app writes the matching rules into `/data/home/.config/opencode/opencode.json` **at every start**:
 
 ```jsonc
 "permissions": [
@@ -127,17 +127,17 @@ Quand une option `hardening_*` est active, l'app écrit les règles correspondan
 ]
 ```
 
-La seule règle `allow` est volontaire : elle vient **après** le `deny` sur `/data` parce que la dernière règle qui correspond l'emporte, et l'agent Plan enregistre son fichier de plan dans `~/.opencode/plan`. Une règle `allow` placée avant un `deny` n'aurait aucun effet.
+The single `allow` rule is deliberate: it comes **after** the `deny` on `/data` because the last matching rule wins, and the Plan agent saves its plan file under `~/.opencode/plan`. An `allow` placed before a `deny` would have no effect.
 
-Le `opencode.json`, le `opencode.jsonc` et le dossier `.opencode/` du workspace sont **refusés en lecture et en écriture**. Une configuration de projet n'est pas qu'un jeu de règles : ses variables acceptent une substitution `{file:…}`, que le chargeur résout hors de toute permission d'outil et qui peut atterrir dans le prompt système d'un agent ; et `.opencode/` contient les skills du projet, dont le texte est injecté dans le contexte de l'agent. Les refuser retire à l'assistant la capacité d'écrire cette surface. Une configuration ou une skill que **toi** tu écris reste bien sûr chargée — le `deny` porte sur les outils, pas sur le runtime.
+The workspace `opencode.json`, `opencode.jsonc` and the `.opencode/` directory are **denied for read and write**. A project configuration is not just a set of rules: its variables support `{file:…}` substitution, which the loader resolves outside every tool permission and which can land in an agent's system prompt; and `.opencode/` holds the project skills, whose text is injected into the agent's context. Denying them removes the assistant's ability to author that surface. A configuration or a skill that **you** write is of course still loaded — the `deny` covers the tools, not the runtime.
 
-Ces règles appartiennent à l'app : les supprimer ou les modifier à la main n'a pas d'effet durable, elles réapparaissent au redémarrage. Pour les changer, utiliser les options de l'app. Les règles portant sur d'autres actions ou chemins sont conservées.
+These rules belong to the app: deleting or editing them by hand has no lasting effect, they reappear at the next start. To change them, use the app options. Rules covering other actions or paths are preserved.
 
-Les permissions filtrent **par outil**. Les règles `shell` ci-dessus couvrent les formes simples (`cat`, `sed -i`, `echo >`, `cp`, `grep`, y compris après un `cd /config/.storage`, et les chemins écrits `$HOME/...` puisque le suffixe reste présent) et **ne bloquent pas** le reste des commandes. Elles restent **best-effort** : un chemin construit (`F=…; cat $F`) ou un outil détourné peut passer. Une édition faite par toi dans VS Code n'est pas concernée non plus. Pour un contrôle plus large, activer `hardening_ask_shell` ; pour une barrière absolue, utiliser l'app read-only.
+Permissions filter **per tool**. The `shell` rules above cover the simple forms (`cat`, `sed -i`, `echo >`, `cp`, `grep`, including after a `cd /config/.storage`, and paths written as `$HOME/...` since the suffix is still present) and **do not block** the rest of the commands. They remain **best-effort**: a constructed path (`F=…; cat $F`) or a wrapped tool can get through. An edit you make yourself in VS Code is not covered either. For broader control, enable `hardening_ask_shell`; for an absolute barrier, use the read-only app.
 
-### Policies gérées
+### Managed policies
 
-En plus des permissions, l'app écrit un tableau `policies` dans le même fichier :
+In addition to permissions, the app writes a `policies` array into the same file:
 
 ```jsonc
 "policies": [
@@ -150,57 +150,57 @@ En plus des permissions, l'app écrit un tableau `policies` dans le même fichie
 ]
 ```
 
-Les policies sont évaluées **après** les permissions, après les règles d'agent et après les approbations enregistrées, et elles ne peuvent que refuser — jamais accorder. C'est ce qui les fait tenir face à un `opencode.json` de projet que l'assistant pourrait écrire lui-même dans `/share/opencode` pour élargir ses droits.
+Policies are evaluated **after** permissions, after agent rules and after saved approvals, and they can only deny — never grant. That is what makes them hold against a project `opencode.json` that the assistant could write itself in `/share/opencode` to widen its rights.
 
-L'outil `grep` est désactivé sous `hardening_deny_secrets` parce que sa ressource de permission est le **motif** recherché, pas le chemin : aucune règle de chemin ne s'applique, et l'outil pouvait donc ramener des valeurs de `secrets.yaml` dans le contexte du modèle sans que rien ne le signale. Pour chercher, l'agent passe par le shell (`rg`) ; `hardening_ask_shell` est le vrai levier là.
+The `grep` tool is disabled under `hardening_deny_secrets` because its permission resource is the search **pattern**, not the path: no path rule applies, so the tool could pull values from `secrets.yaml` into the model context without anything flagging it. To search, the agent goes through the shell (`rg`); `hardening_ask_shell` is the real lever there.
 
-`hardening_deny_paths` couvre les secrets qui vivent hors de `secrets.yaml` : un `configuration.yaml` de Zigbee2MQTT, un `secrets.yaml` d'ESPHome, tout fichier lisible sous `/config`. Chaque chemin absolu reçoit un `deny` de lecture et d'écriture, les policies `tool.use` correspondantes (non surchargeables) et un motif shell sur le chemin littéral. L'app conserve la liste des chemins appliqués (`.ha-opencode-extra-paths.json`, mode `600`, sous `/data`) pour que **retirer un chemin de l'option supprime aussi ses règles** au démarrage suivant — sinon elles resteraient actives, invisibles, et un fichier que tu croyais libéré resterait refusé.
+`hardening_deny_paths` covers the secrets that live outside `secrets.yaml`: a Zigbee2MQTT `configuration.yaml`, an ESPHome `secrets.yaml`, any readable file under `/config`. Each absolute path gets a read and write `deny`, the matching non-overridable `tool.use` policies and a shell pattern on the literal path. The app keeps the list of applied paths (`.ha-opencode-extra-paths.json`, mode `600`, under `/data`) so that **removing a path from the option also removes its rules** on the next start — otherwise they would stay active, invisible, and a file you thought was released would remain denied.
 
-Si la configuration ne peut pas être appliquée (JSON invalide), l'app conserve l'original en `opencode.json.invalide.<date>` et réécrit un fichier propre plutôt que de démarrer sans règles. Un échec de réécriture arrête l'app au lieu de la laisser sans protection.
+If the configuration cannot be applied (invalid JSON), the app keeps the original as `opencode.json.invalide.<date>` and rewrites a clean file rather than starting without rules. A failed rewrite stops the app instead of leaving it unprotected.
 
-### Ce que ces règles ne protègent pas
+### What these rules do not protect
 
-Dit franchement, parce que l'alternative est une fausse impression de sécurité :
+Stated plainly, because the alternative is a false sense of safety:
 
-- **Les permissions sont un garde-fou contre les gestes accidentels, pas une barrière de confidentialité.** Un lien symbolique créé dans l'espace de travail (`ln -s /config/secrets.yaml /share/opencode/x.yaml`) est lu comme un chemin de l'espace de travail : le `deny` sur `/config/secrets.yaml` n'est jamais consulté. C'est **mesuré**, pas supposé.
-- **`glob` est filtré par son motif lui aussi**, et peut donc lister les noms sous `/config/.storage`. Il ne renvoie jamais le contenu des fichiers, c'est pourquoi il reste actif.
-- **Les règles `shell` sont des filtres de sous-chaîne.** Un glob (`wc -l /config/secret*.yaml`), une variable (`F=…; cat $F`) ou un outil enrobé les contournent. `hardening_ask_shell` est le seul contrôle large.
-- **L'app read-only protège l'intégrité, pas la confidentialité** : elle rend l'écriture impossible, elle ne cache pas un seul octet.
-- **Le mot de passe de l'API est à portée d'un shell.** Le serveur et les outils tournent sous le même root : `opencode service get password` (et, avant 0.8.7, une variable exportée) restitue le secret, et l'endpoint shell de l'API ne passe pas par les règles d'outils. Fermer le shell est le seul confinement disponible aujourd'hui ; le vrai correctif est de faire tourner l'agent sous une autre identité.
+- **Permissions are a guardrail against accidental actions, not a confidentiality boundary.** A symlink created in the workspace (`ln -s /config/secrets.yaml /share/opencode/x.yaml`) is read as a workspace path: the `deny` on `/config/secrets.yaml` is never consulted. This is **measured**, not assumed.
+- **`glob` is gated by its pattern too**, so it can list names under `/config/.storage`. It never returns file contents, which is why it stays enabled.
+- **The `shell` rules are substring filters.** A glob (`wc -l /config/secret*.yaml`), a variable (`F=…; cat $F`) or a wrapper evades them. `hardening_ask_shell` is the only broad control.
+- **The read-only app protects integrity, not confidentiality**: it makes writes impossible, it does not hide a single byte.
+- **The API password is within reach of a shell.** The server and the tools run as the same root user: `opencode service get password` (and, before 0.8.7, an exported variable) returns the secret, and the API's own shell endpoint does not go through the tool rules. Denying the shell is the only containment available today; the real fix is running the agent under a different identity.
 
-Si un secret a été affiché au modèle, aucun changement de permission ne le rend inoffensif : il faut le **faire tourner**. Considère comme divulgué tout ce que l'assistant a pu lire.
+If a secret was ever displayed to the model, no permission change makes it safe again — it must be **rotated**. Treat anything the assistant could read as disclosed.
 
-### Côté HA-MCP
+### Home Assistant side (HA-MCP)
 
-Ce que l'agent peut modifier **via le MCP** se règle dans HA-MCP, pas dans cette app :
+What the agent may change **through MCP** is configured in HA-MCP, not in this app:
 
-- activer le **Read Only Mode** ;
-- définir des policies d'approbation par outil (`ha_manage_security_policy`) ;
-- ou pointer `ha_mcp_url` vers l'endpoint **`/readonly`** du serveur.
+- enable **Read Only Mode**;
+- define per-tool approval policies (`ha_manage_security_policy`);
+- or point `ha_mcp_url` at the **`/readonly`** endpoint of your server.
 
-L'app ne peut pas modifier ces réglages.
+The app cannot change these settings.
 
-## Emplacements
+## Locations
 
-| Chemin | Contenu | Exposé |
+| Path | Content | Exposed |
 | --- | --- | --- |
-| `/data` | État privé de l'app : binaires téléchargés, `HOME`, config OpenCode, base des sessions, authentification du tunnel | non |
-| `/data/home/.config/opencode/opencode.json` | Config OpenCode : agent et modèle par défaut, permissions, serveurs MCP | non |
-| `/data/home/.local/share/opencode/` | Base `opencode.db`, logs, identifiants des fournisseurs | non |
-| `/data/home/.vscode-server/` | Serveur VS Code, extensions, réglages machine | non |
-| `/data/bin/` | `code`, `opencode`, wrappers `opencode-client` / `opencode-pair` | non |
-| `/share/opencode` | Espace de travail (fichiers du projet, `AGENTS.md`, skills) | Samba `share` |
-| `/config` | Configuration Home Assistant | écriture (app standard) ou lecture seule (app read-only) |
+| `/data` | Private app state: downloaded binaries, `HOME`, OpenCode config, session database, tunnel authentication | no |
+| `/data/home/.config/opencode/opencode.json` | OpenCode config: default agent and model, permissions, MCP servers | no |
+| `/data/home/.local/share/opencode/` | `opencode.db`, logs, provider credentials | no |
+| `/data/home/.vscode-server/` | VS Code server, extensions, machine settings | no |
+| `/data/bin/` | `code`, `opencode`, `opencode-client` / `opencode-pair` wrappers | no |
+| `/share/opencode` | Workspace (project files, `AGENTS.md`, skills) | Samba `share` |
+| `/config` | Home Assistant configuration | read-write (standard app) or read-only (read-only app) |
 
-## Utilisation
+## Usage
 
 ### VS Code
 
-- Web : `https://vscode.dev/tunnel/<tunnel_name>/share/opencode`
-- Desktop : Remote Tunnels → `<tunnel_name>` → ouvrir `/share/opencode`
-- Le fichier `opencode.code-workspace` (à la racine du workspace) contient le dossier et les réglages de l'extension.
+- Web: `https://vscode.dev/tunnel/<tunnel_name>/share/opencode`
+- Desktop: Remote Tunnels → `<tunnel_name>` → open `/share/opencode`
+- The `opencode.code-workspace` file (at the workspace root) contains the folder and the extension settings.
 
-Réglages machine écrits au premier démarrage (s'ils n'existent pas) :
+Machine settings written on first start (if they do not exist):
 
 ```json
 {
@@ -211,30 +211,30 @@ Réglages machine écrits au premier démarrage (s'ils n'existent pas) :
 }
 ```
 
-L'extension **OpenCode V2** est installée automatiquement au démarrage si elle manque (`install_opencode_extension`). Pour la poser à la main dans un tunnel existant :
+The **OpenCode V2** extension is installed automatically at start if missing (`install_opencode_extension`). To install it by hand in an existing tunnel:
 
 ```bash
 /data/bin/code --install-extension opencode-v2-maker.opencode-v2-vscode --force
 ```
 
-### Terminal et CLI
+### Terminal and CLI
 
 ```bash
 opencode service status        # http://0.0.0.0:4096
-opencode mcp list              # doit afficher ha-mcp connecté
-opencode-client                # TUI connecté au serveur (wrapper, force --server)
-opencode-pair                  # lien de pairing + QR (valide 5 min, usage unique)
+opencode mcp list              # must show ha-mcp connected
+opencode-client                # TUI connected to the server (wrapper, forces --server)
+opencode-pair                  # pairing link + QR (valid 5 min, single use)
 ```
 
-Les wrappers se trouvent dans `/data/bin` et sont liés dans `/usr/local/bin`.
+The wrappers live in `/data/bin` and are linked into `/usr/local/bin`.
 
-### App mobile
+### Mobile app
 
-L'URL publique doit pointer vers `http://<hostname-du-conteneur>:4096` (le conteneur est joignable par son nom sur le réseau Docker `hassio`), ou vers l'IP de l'hôte si le port est publié.
+The public URL must point to `http://<container-hostname>:4096` (the container is reachable by name on the `hassio` Docker network), or to the host IP if the port is published.
 
-Pairing : exécuter `opencode-pair` dans un terminal du conteneur, puis scanner le QR ou coller le lien dans l'app. Chaque code est **à usage unique** et expire en 5 minutes : ne pas ouvrir le lien d'abord dans un navigateur, ni le transmettre par une messagerie (l'aperçu consomme le code).
+Pairing: run `opencode-pair` in a container terminal, then scan the QR code or paste the link into the app. Each code is **single use** and expires after 5 minutes: do not open the link in a browser first, and do not send it through a messaging app (the preview consumes the code).
 
-> ⚠️ Utiliser **`opencode-pair`** (avec le tiret). `opencode pair` ne cible pas ce serveur : il génère des adresses (`127.0.0.1`, IP Docker `172.30.x`) inaccessibles depuis le téléphone. `public_url` doit être renseigné **puis l'app redémarrée** : le helper lit cette valeur dans un fichier régénéré au démarrage.
+> ⚠️ Use **`opencode-pair`** (with the hyphen). `opencode pair` does not target this server: it generates addresses (`127.0.0.1`, Docker IP `172.30.x`) that are unreachable from the phone. `public_url` must be set **and the app restarted**: the helper reads that value from a file regenerated at start.
 
 ### API
 
@@ -243,67 +243,67 @@ Pairing : exécuter `opencode-pair` dans un terminal du conteneur, puis scanner 
 curl -s -u "opencode:$OPENCODE_SERVER_PASSWORD" http://127.0.0.1:4096/api/info
 ```
 
-## MCP Home Assistant
+## Home Assistant MCP
 
-Renseigner `ha_mcp_url` avec l'URL complète du serveur MCP (elle contient un jeton). Au démarrage, l'app fusionne la clé dans `opencode.json` sans toucher aux autres clés (`default_agent`, `model`, permissions), puis écrit le fichier en `600`.
+Set `ha_mcp_url` to the full MCP server URL (it contains a token). At start, the app merges the key into `opencode.json` without touching the other keys (`default_agent`, `model`, permissions), then writes the file with mode `600`.
 
-Si l'option est vidée, la clé `ha-mcp` est retirée de la configuration.
+If the option is cleared, the `ha-mcp` key is removed from the configuration.
 
-Les serveurs MCP sont résolus **par répertoire** : le panneau MCP ne montre que ceux du dossier courant. Un premier appel peut renvoyer une liste vide, puis se remplir.
+MCP servers are resolved **per directory**: the MCP panel only shows those of the current folder. A first call may return an empty list, then fill in.
 
-## Agent Assist
+## Assist agent
 
-L'app provisionne un agent OpenCode dédié, **`assist`**, dans `/data/home/.config/opencode/opencode.json` (clé `agents.assist`) :
+The app provisions a dedicated OpenCode agent, **`assist`**, in `/data/home/.config/opencode/opencode.json` (key `agents.assist`):
 
-- **lecture seule** : `deny` global, puis 13 outils `ha-mcp` en lecture (états, historique, diagnostics, lectures de configuration, `ha_eval_template`) ;
-- modèle **Claude Haiku 5.5** (`opencode-go/claude-haiku-5-5`), indépendant de `default_model` : le modèle de code reste celui de l'app ;
-- prompt français, réponses courtes, aucune action : sur une demande de commande, il rappelle l'état courant et renvoie vers l'agent Assist natif.
+- **read-only**: global `deny`, then 13 `ha-mcp` read tools (states, history, diagnostics, configuration reads, `ha_eval_template`);
+- model **Claude Haiku 5.5** (`opencode-go/claude-haiku-5-5`), independent of `default_model`: the coding model remains the app's;
+- French prompt, short answers, no actions: on a command request, it reports the current state and points to the native Assist agent.
 
-L'agent est utilisable directement dans OpenCode (sélecteur d'agent, `opencode run --agent assist`). Pour l'utiliser depuis **Assist**, le composant `opencode_assist` décrit ci-dessous crée l'entité `conversation.opencode_assist`.
+The agent is usable directly in OpenCode (agent selector, `opencode run --agent assist`). To use it from **Assist**, the `opencode_assist` component described below creates the `conversation.opencode_assist` entity.
 
-L'app **possède** la clé `agents.assist` : elle est réécrite à chaque démarrage et supprimée si `assist_agent_enabled` est à `false`. Les autres agents définis par l'utilisateur sont conservés.
+The app **owns** the `agents.assist` key: it is rewritten at every start and removed when `assist_agent_enabled` is `false`. Other user-defined agents are preserved.
 
-### Intégration de conversation (optionnelle)
+### Conversation integration (optional)
 
-Le dépôt fournit aussi le composant HA `opencode_assist`, qui relie Assist à cet agent. Il n'est **pas installé par l'app** : il écrit dans `/config` et impose un redémarrage de Home Assistant.
+The repository also ships the `opencode_assist` HA component, which connects Assist to this agent. It is **not installed by the app**: it writes to `/config` and requires a Home Assistant restart.
 
-**Pourquoi l'ajouter ?** L'agent natif d'Assist ne comprend qu'un ensemble fini d'intents. Ce composant donne à Assist un agent en lecture seule capable de chercher, comparer et expliquer :
+**Why add it?** The native Assist agent only understands a finite set of intents. This component gives Assist a read-only agent able to search, compare and explain:
 
-| Question | Assist natif | OpenCode Assist |
+| Question | Native Assist | OpenCode Assist |
 |---|---|---|
-| « Éteins la lumière du salon » | exécute l'intent | rappelle qu'il est en lecture seule, donne l'état courant, renvoie vers l'agent natif |
-| « Quelle est la température au premier étage ? » | non | trouve les capteurs et répond avec les valeurs |
-| « Pourquoi le chauffage a tourné à 3 h ? » | non | lit l'historique, les traces et les logs, puis explique |
-| « Quelles automatisations utilisent cette entité ? » | non | cherche dans la configuration et les liste |
+| "Turn off the living room light" | runs the intent | reports that it is read-only, gives the current state, points to the native agent |
+| "What is the temperature upstairs?" | no | finds the sensors and answers with the values |
+| "Why did the heating run at 3 a.m.?" | no | reads the history, traces and logs, then explains |
+| "Which automations use this entity?" | no | searches the configuration and lists them |
 
-13 outils autorisés, aucun appel de service, aucun accès fichier. Réponses courtes en français ; un tour prend quelques secondes avec Haiku 5.5.
+13 allowed tools, no service call, no file access. Short answers in French; one turn takes a few seconds with Haiku 5.5.
 
-1. Depuis l'app en **écriture** : `/share/ha-opencode/deploy/install-assist.sh` (en profil read-only, copier via Samba ou File Editor).
-2. Redémarrer Home Assistant.
-3. *Paramètres → Appareils et services → Ajouter une intégration → **OpenCode Assist*** : hôte `7d771edf-opencode-vscode`, port `4096`, mot de passe OpenCode, agent `assist`, dossier `/share/opencode`.
-4. Dans Assist, choisir **OpenCode Assist** comme agent de conversation.
+1. From the **read-write** app: `/share/ha-opencode/deploy/install-assist.sh` (in the read-only profile, copy it through Samba or File Editor).
+2. Restart Home Assistant.
+3. *Settings → Devices & services → Add integration → **OpenCode Assist***: host `7d771edf-opencode-vscode`, port `4096`, OpenCode password, agent `assist`, folder `/share/opencode`.
+4. In Assist, choose **OpenCode Assist** as the conversation agent.
 
-Réservé aux administrateurs par défaut. Une session OpenCode par conversation HA (TTL 6 h), délai de réponse 60 s. Retrait : `deploy/install-assist.sh --uninstall` puis redémarrage.
+Administrators only by default. One OpenCode session per HA conversation (6 h TTL), 60 s response timeout. Removal: `deploy/install-assist.sh --uninstall` then restart.
 
-En cas d'échec, l'agent répond par un message explicite : serveur indisponible, mot de passe refusé, ou délai dépassé.
+On failure, the agent answers with an explicit message: server unavailable, password rejected, or timeout.
 
-## Sécurité
+## Security
 
-- L'API OpenCode est protégée par **Basic auth** (un seul compte, mot de passe partagé). Il n'y a pas de MFA ni de comptes séparés. Le mot de passe doit faire **16 caractères minimum** : l'app refuse de démarrer en dessous.
-- Le mot de passe n'est **jamais écrit dans les journaux** : la configuration du service est écrite directement (`service.json`, mode `600`) et les éventuelles occurrences historiques dans le log du service sont expurgées au démarrage.
-- Le tunnel VS Code est lié au compte GitHub/Microsoft utilisé au pairing ; les ports forwardés restent privés.
-- ⚠️ **Le code de pairing du tunnel est affiché dans le journal** tant que le compte n'est pas confirmé. Quiconque le lit sur `github.com/login/device` avant toi réclame le tunnel — et donc un shell dans le conteneur. Faire le pairing immédiatement après le premier démarrage et vérifier `code tunnel list` en cas de doute.
-- L'exposition via Cloudflare doit être accompagnée d'un **rate limiting** sur les chemins d'authentification (période minimale 10 s sur le plan Free).
-- `https://<votre-domaine>` est public et visible dans les journaux de transparence des certificats.
-- L'agent tourne dans le conteneur : pas d'accès à l'hôte, à Docker ou à systemd.
-- L'app **read-only** monte `/config` en lecture seule : l'écriture y est impossible, quel que soit l'outil, **y compris VS Code et son terminal**. Elle ne protège pas la **confidentialité** : l'agent lit toujours `/config`.
-- ⚠️ **Aucune permission ne cache `secrets.yaml` à l'agent.** Un lien symbolique déposé dans `/share/opencode` pointe vers `/config/secrets.yaml` et se lit comme un fichier de l'espace de travail ; le `deny` n'est pas consulté. De même, `grep` et `glob` filtrent par motif, et les règles `shell` par sous-chaîne. Ce sont des garde-fous contre les gestes accidentels, pas une isolation.
-- 🔁 **Si un secret a pu être lu par l'agent, fais-le tourner.** Il a quitté la machine dans le contexte du modèle ; aucune règle ne le rattrapera.
-- Ne jamais publier les options `opencode_password` / `ha_mcp_url`, ni l'URL MCP complète.
+- The OpenCode API is protected by **Basic auth** (a single account, shared password). There is no MFA and no separate accounts. The password must be **at least 16 characters**: the app refuses to start below that.
+- The password is **never written to the logs**: the service configuration is written directly (`service.json`, mode `600`) and any historical occurrences in the service log are redacted at start.
+- The VS Code tunnel is bound to the GitHub/Microsoft account used for pairing; forwarded ports stay private.
+- ⚠️ **The tunnel pairing code is printed in the log** until the account is confirmed. Anyone who reads it on `github.com/login/device` before you claims the tunnel — and therefore a shell in the container. Pair immediately after the first start and check `code tunnel list` if in doubt.
+- Exposure through Cloudflare must come with **rate limiting** on the authentication paths (minimum 10 s period on the Free plan).
+- `https://<your-domain>` is public and visible in certificate transparency logs.
+- The agent runs inside the container: no access to the host, Docker or systemd.
+- The **read-only** app mounts `/config` read-only: writing is impossible there, whatever the tool, **including VS Code and its terminal**. It does not protect **confidentiality**: the agent still reads `/config`.
+- ⚠️ **No permission hides `secrets.yaml` from the agent.** A symlink placed in `/share/opencode` points to `/config/secrets.yaml` and is read as a workspace file; the `deny` is not consulted. Likewise, `grep` and `glob` filter by pattern, and `shell` rules by substring. These are guardrails against accidental actions, not isolation.
+- 🔁 **If a secret may have been read by the agent, rotate it.** It left the machine in the model context; no rule will catch it.
+- Never publish the `opencode_password` / `ha_mcp_url` options, nor the full MCP URL.
 
-### Vérifier l'origine de l'image
+### Verifying the image origin
 
-Les images publiées sont signées avec **cosign keyless** (Sigstore) : chaque architecture et l'index multi-arch. La signature est liée au workflow `build.yml` du dépôt et au commit qui a construit l'image ; la référence et le digest de l'image de base sont enregistrés en labels OCI (`org.opencontainers.image.base.name` / `.digest`). La CI vérifie les signatures avant de créer la release.
+Published images are signed with **cosign keyless** (Sigstore): each architecture and the multi-arch index. The signature is tied to the repository's `build.yml` workflow and to the commit that built the image; the base image reference and digest are recorded as OCI labels (`org.opencontainers.image.base.name` / `.digest`). CI verifies the signatures before creating a release.
 
 ```bash
 cosign verify ghcr.io/edenglish92/opencode-vscode-tunnel:<version> \
@@ -311,9 +311,9 @@ cosign verify ghcr.io/edenglish92/opencode-vscode-tunnel:<version> \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-Aucune clé à gérer : les signatures sont inscrites dans le journal de transparence de Sigstore. Le Supervisor ne les vérifie pas — c'est une garantie pour toi et pour la CI, pas un contrôle automatique à l'installation.
+No key to manage: signatures are recorded in the Sigstore transparency log. The Supervisor does not verify them — this is a guarantee for you and for CI, not an automatic check at install time.
 
-Chaque architecture porte aussi deux attestations signées : un **SBOM SPDX** (les paquets contenus dans l'image) et un prédicat de **provenance** (dépôt, commit, workflow, image de base). Elles sont attachées par architecture :
+Each architecture also carries two signed attestations: an **SPDX SBOM** (the packages contained in the image) and a **provenance** predicate (repository, commit, workflow, base image). They are attached per architecture:
 
 ```bash
 cosign verify-attestation ghcr.io/edenglish92/amd64-opencode-vscode-tunnel:<version> \
@@ -322,55 +322,55 @@ cosign verify-attestation ghcr.io/edenglish92/amd64-opencode-vscode-tunnel:<vers
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-`--type slsaprovenance` pour la provenance ; `cosign download attestation <image>` pour lire le SBOM.
+`--type slsaprovenance` for provenance; `cosign download attestation <image>` to read the SBOM.
 
 ## Maintenance
 
-- **Mise à jour d'OpenCode** : option `opencode_version` (`2.3.0` par défaut, ou `latest`). Un changement de valeur déclenche le téléchargement au prochain démarrage ; `Reconstruire` n'est pas nécessaire tant que le code ne change pas.
-- **CLI VS Code** : téléchargé dans `/data/bin` et comparé au commit stable à chaque démarrage ; il est remplacé si le commit change. Le serveur VS Code se met à jour seul.
-- **Intégrité des téléchargements** : les deux binaires sont vérifiés par leur `sha256` publié par l'éditeur (digest de l'asset de release GitHub pour OpenCode, API de mise à jour VS Code pour le CLI) avant extraction. Un écart rejette l'archive et conserve le binaire installé ; au premier démarrage, un écart arrête l'app.
-- **Mise à jour de l'app** : après une modification de `config.yaml`, `Vérifier les mises à jour` puis `Mettre à jour`. Pour un changement de code sans changement de version, `Reconstruire`.
-- **Versions** : les deux apps partagent la même image et la même version ; le workflow mensuel met à jour les deux `config.yaml`.
-- **Sauvegardes** : les sauvegardes HA incluent les données de l'app (`/data`), donc sessions et configuration OpenCode.
+- **OpenCode update**: `opencode_version` option (`2.3.0` by default, or `latest`). Changing the value triggers the download on the next start; a rebuild is not needed as long as the code does not change.
+- **VS Code CLI**: downloaded into `/data/bin` and compared with the stable commit at every start; it is replaced when the commit changes. The VS Code server updates itself.
+- **Download integrity**: both binaries are checked against the `sha256` published by the vendor (release asset digest from GitHub for OpenCode, VS Code update API for the CLI) before extraction. A mismatch rejects the archive and keeps the installed binary; on first start, a mismatch stops the app.
+- **App update**: after changing `config.yaml`, `Check for updates` then `Update`. For a code change without a version change, `Rebuild`.
+- **Versions**: both apps share the same image and the same version; the monthly workflow updates both `config.yaml` files.
+- **Backups**: HA backups include the app data (`/data`), hence OpenCode sessions and configuration.
 
-## Dépannage
+## Troubleshooting
 
-| Symptôme | Cause / action |
+| Symptom | Cause / action |
 | --- | --- |
-| L'app ne démarre pas | `opencode_password` vide ou de moins de 16 caractères : renseigner une valeur plus longue. |
-| Extension OpenCode absente dans VS Code | `install_opencode_extension` désactivé, ou marketplace injoignable au démarrage : lancer `/data/bin/code --install-extension opencode-v2-maker.opencode-v2-vscode --force`. |
-| `opencode mcp list` : « No MCP servers configured » | `ha_mcp_url` vide, ou service non redémarré après la modification de l'option. |
-| MCP absent dans l'app | Résolution par répertoire : vérifier le dossier de la session. |
-| Une édition est refusée sans demande | Règle `deny` de `hardening_deny_secrets` : c'est le comportement attendu pour `secrets.yaml`, `.storage` et `/data` (seul `~/.opencode/plan` est autorisé). |
-| Une lecture dans `/data` est refusée | `hardening_deny_secrets` interdit aussi la lecture : c'est voulu, ces fichiers contiennent le mot de passe, le jeton MCP et l'authentification du tunnel. |
-| L'outil `grep` est refusé | Comportement voulu : `grep` filtre par motif, pas par chemin, il pouvait donc lire `secrets.yaml`. Utiliser le shell (`rg`) ou désactiver `hardening_deny_secrets`. |
-| `opencode.json.invalide.<date>` apparaît | La config OpenCode n'était pas un JSON valide : elle a été conservée et remplacée par une base propre, pour ne pas démarrer sans règles. Reporter les réglages nécessaires. |
-| L'app refuse de démarrer après une fusion jq | Le fichier de config n'a pas pu être réécrit : l'app s'arrête plutôt que de tourner sans permissions. Vérifier le journal, restaurer `opencode.json.invalide.<date>` si besoin. |
-| `SHA256 inattendu` dans le journal | L'archive téléchargée ne correspond pas à la somme publiée par l'éditeur : elle est rejetée et le binaire déjà installé est conservé (arrêt au premier démarrage). Vérifier réseau, proxy ou cache. |
-| `aucune somme publiee` et app à l'arrêt | Depuis 0.8.7 une archive sans somme vérifiable n'est plus installée. Si les métadonnées de l'éditeur sont injoignables au premier démarrage, l'app s'arrête avec ce message : vérifier l'accès à `update.code.visualstudio.com` (CLI) et `api.github.com` (OpenCode). |
-| L'agent ne peut plus lire `opencode.json` ni `.opencode/` du workspace | Comportement voulu depuis 0.8.7/0.8.8 : une configuration de projet peut charger un fichier arbitraire via `{file:…}` hors des permissions d'outils, et `.opencode/` porte les skills injectées dans le contexte de l'agent. Ces fichiers restent lisibles et modifiables par toi, et ce que tu écris est toujours chargé. |
-| Le journal de l'app ne montre plus l'historique | Comportement voulu depuis 0.8.5 : le miroir démarre à `tail -n 0`, donc seules les nouvelles lignes apparaissent. L'historique complet reste dans `/data/home/.local/share/opencode/log/opencode.log`. |
-| Une permission personnalisée disparaît | Elle cible un motif géré par l'app : passer par les options `hardening_*`. |
-| Caractères accentués illisibles | Vérifier la locale du terminal. À l'export/import de sessions, éviter de capturer la sortie d'un CLI UTF-8 avec PowerShell 5.1 en CP437 : rediriger via `cmd /c` ou forcer `[Console]::OutputEncoding` en UTF-8. |
-| Notifications de ports forwardés | `remote.autoForwardPorts: false` dans les réglages machine de la machine distante, puis recharger la fenêtre. |
-| `worktree discovery failed` dans les logs | Le workspace n'est pas un dépôt git : `git init /share/opencode` (facultatif). |
-| Service à 49374 | Ancien service fantôme : `opencode service stop`. Le service managé doit être sur `0.0.0.0:4096`. |
-| Tunnel déconnecté | Vérifier les logs de l'app, puis redémarrer l'app ; le compte GitHub doit toujours avoir accès. |
-| Lenteur du terminal via le tunnel | Le relais Microsoft peut être éloigné ; préférer l'interface web OpenCode ou l'app mobile pour interagir. |
+| The app does not start | `opencode_password` empty or shorter than 16 characters: set a longer value. |
+| OpenCode extension missing in VS Code | `install_opencode_extension` disabled, or marketplace unreachable at start: run `/data/bin/code --install-extension opencode-v2-maker.opencode-v2-vscode --force`. |
+| `opencode mcp list`: "No MCP servers configured" | `ha_mcp_url` empty, or the service was not restarted after changing the option. |
+| MCP missing in the app | Per-directory resolution: check the session folder. |
+| An edit is denied without a prompt | `deny` rule from `hardening_deny_secrets`: expected for `secrets.yaml`, `.storage` and `/data` (only `~/.opencode/plan` is allowed). |
+| A read in `/data` is denied | `hardening_deny_secrets` also denies reads: intended, those files hold the password, the MCP token and the tunnel authentication. |
+| The `grep` tool is denied | Intended: `grep` filters by pattern, not by path, so it could read `secrets.yaml`. Use the shell (`rg`) or disable `hardening_deny_secrets`. |
+| `opencode.json.invalide.<date>` appears | The OpenCode config was not valid JSON: it was kept and replaced by a clean base, so as not to start without rules. Reapply the needed settings. |
+| The app refuses to start after a jq merge | The config file could not be rewritten: the app stops rather than running without permissions. Check the log, restore `opencode.json.invalide.<date>` if needed. |
+| `SHA256 inattendu` in the log | The downloaded archive does not match the vendor's published checksum: it is rejected and the installed binary is kept (stop on first start). Check network, proxy or cache. |
+| `aucune somme publiee` and the app stopped | Since 0.8.7 an archive without a verifiable checksum is no longer installed. If the vendor metadata is unreachable on first start, the app stops with this message: check access to `update.code.visualstudio.com` (CLI) and `api.github.com` (OpenCode). |
+| The agent can no longer read the workspace `opencode.json` or `.opencode/` | Intended since 0.8.7/0.8.8: a project configuration can load an arbitrary file through `{file:…}` outside tool permissions, and `.opencode/` carries skills injected into the agent context. Those files remain readable and editable by you, and what you write is still loaded. |
+| The app log no longer shows history | Intended since 0.8.5: the mirror starts at `tail -n 0`, so only new lines appear. The full history stays in `/data/home/.local/share/opencode/log/opencode.log`. |
+| A custom permission disappears | It targets a pattern managed by the app: use the `hardening_*` options. |
+| Garbled accented characters | Check the terminal locale. When exporting/importing sessions, avoid capturing UTF-8 CLI output with PowerShell 5.1 in CP437: redirect through `cmd /c` or force `[Console]::OutputEncoding` to UTF-8. |
+| Forwarded port notifications | `remote.autoForwardPorts: false` in the remote machine settings, then reload the window. |
+| `worktree discovery failed` in the logs | The workspace is not a git repository: `git init /share/opencode` (optional). |
+| Service on 49374 | Old ghost service: `opencode service stop`. The managed service must be on `0.0.0.0:4096`. |
+| Tunnel disconnected | Check the app logs, then restart the app; the GitHub account must still have access. |
+| Slow terminal through the tunnel | The Microsoft relay may be far away; prefer the OpenCode web interface or the mobile app to interact. |
 
-Journal : onglet **Journal** de l'app. Les logs du service OpenCode y sont recopiés.
+Log: the app's **Log** tab. OpenCode service logs are copied there.
 
-## Limites connues
+## Known limitations
 
-- Architectures publiées : **aarch64** et **amd64**.
-- Un seul mot de passe partagé, sans MFA.
-- `code tunnel` est un service Microsoft : accepter les termes du serveur VS Code et utiliser un compte GitHub/Microsoft.
-- OpenCode est épinglé : une montée de version nécessite un rebuild.
-- Pas de terminal intégré dans l'interface de l'app : les commandes se lancent via le terminal VS Code ou un accès SSH.
-- En app read-only, le workspace `/share/opencode` reste accessible en écriture (sessions, dépôts, notes) ; seul `/config` est protégé.
+- Published architectures: **aarch64** and **amd64**.
+- A single shared password, no MFA.
+- `code tunnel` is a Microsoft service: accept the VS Code server terms and use a GitHub/Microsoft account.
+- OpenCode is pinned: a version bump requires a rebuild.
+- No built-in terminal in the app interface: commands run through the VS Code terminal or SSH access.
+- In the read-only app, the `/share/opencode` workspace remains writable (sessions, repositories, notes); only `/config` is protected.
 
-## Désinstallation
+## Uninstall
 
-Désinstaller l'app depuis Home Assistant. Le volume `/data` est supprimé ; `/share/opencode` et `/config` ne sont pas modifiés.
+Uninstall the app from Home Assistant. The `/data` volume is removed; `/share/opencode` and `/config` are not modified.
 
-Penser à supprimer le hostname public Cloudflare et, si besoin, à révoquer le tunnel (`code tunnel unregister`) côté compte GitHub.
+Remember to remove the public Cloudflare hostname and, if needed, revoke the tunnel (`code tunnel unregister`) on the GitHub account.

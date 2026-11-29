@@ -116,6 +116,8 @@ Administrators only by default. One OpenCode session per HA conversation (6 h TT
 
 This app is a powerful tool: it can edit your Home Assistant configuration and, through HA-MCP, change Home Assistant objects. Choose the level of power you need.
 
+The reasoning behind these choices — and what they deliberately do not protect — is recorded in **[docs/adr](docs/adr/)**.
+
 ### Four layers
 
 | Layer | What it does | Enforced by |
