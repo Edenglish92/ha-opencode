@@ -1,7 +1,7 @@
 name: OpenCode VS Code Tunnel (read-only)
 version: "0.9.8"
 slug: opencode_vscode_ro
-description: Tunnel VS Code et serveur OpenCode, configuration Home Assistant en lecture seule
+description: VS Code tunnel and OpenCode server, Home Assistant configuration read-only
 url: https://github.com/Edenglish92/ha-opencode/tree/main/opencode_vscode_ro
 image: ghcr.io/edenglish92/opencode-vscode-tunnel
 arch:
