@@ -47,3 +47,7 @@ Four digits, assigned at creation, never reused. No file is deleted.
 | [0009](0009-managed-rules.md) | The app owns the rules it writes, and only those | accepted | 2026-11-17 |
 | [0010](0010-no-secret-in-env.md) | No secret in the service environment, none in `argv` | accepted | 2026-11-17 |
 | [0011](0011-checksums.md) | SHA256 is mandatory, fail-closed at install | accepted | 2026-11-17 |
+| [0012](0012-provenance.md) | Provenance: keyless signatures, SBOM and attestations | accepted | 2026-11-18 |
+| [0013](0013-assist-agent.md) | Assist delegates to a read-only OpenCode agent | accepted | 2026-11-15 |
+| [0014](0014-update-policy.md) | Pinned by default, updated on a schedule | accepted | 2026-11-15 |
+| [0015](0015-release-chain.md) | A release cannot exist without a verified image | accepted | 2026-11-16 |
