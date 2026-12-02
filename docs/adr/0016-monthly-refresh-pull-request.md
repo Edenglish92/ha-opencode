@@ -37,10 +37,12 @@ contexts.
 
 - The refresh pushes its bump to a branch, `chore/monthly-refresh-<version>`,
   and opens a pull request against `main`.
-- It dispatches `Lint` on that branch explicitly: a pull request opened with
-  `GITHUB_TOKEN` does trigger a run, but the run stays blocked in
-  `action_required`, so only a `workflow_dispatch` run reports the required
-  contexts.
+- It approves the pull request's own `Lint` run: a pull request opened with
+  `GITHUB_TOKEN` triggers a run, but GitHub holds it in `action_required`
+  because the bot is not a collaborator. A pending run shadows the green checks
+  and blocks the merge, so the workflow approves it through the API
+  (`POST /actions/runs/{id}/approve`) and watches it — one run, no dispatched
+  twin that the pending one would block.
 - It waits for that run, then merges. The ruleset itself refuses the merge
   while a required context is missing or red, so the gate is the merge and not
   the workflow's own judgement.
@@ -63,9 +65,11 @@ contexts.
   the property the ruleset was created for.
 - A pull request can no longer merge while the version is inconsistent across
   its four places, nor while the `CHANGELOG` copies differ.
-- The refresh runs two `Lint` runs, one on the branch and one on `main`, plus
-  the `action_required` one that GitHub never executes. That last one is noise;
-  the workflow ignores it by filtering on `workflow_dispatch`.
+- The refresh runs two `Lint` runs: the pull request's own, approved by the
+  workflow, and one on `main` for `Build`.
+- If GitHub ever refuses the self-approval, the job stops with the branch name
+  and the pull request left open: a human approves and merges. That is the
+  fallback, not the normal path.
 - It needs `pull-requests: write` and the repository setting that lets GitHub
   Actions create pull requests. Both are visible in the workflow file, except
   the setting, which this record is the only trace of.
