@@ -8,8 +8,10 @@ on:
 
 permissions:
   contents: write
-  # Needed to dispatch Lint: a push made with GITHUB_TOKEN does not trigger
-  # workflows, but workflow_dispatch does (documented GitHub exception).
+  # Needed to open and merge the refresh pull request (ADR-0016).
+  pull-requests: write
+  # Needed to dispatch Lint: a push or a pull request made with GITHUB_TOKEN does
+  # not trigger workflows, but workflow_dispatch does (documented GitHub exception).
   actions: write
 
 jobs:
@@ -52,7 +54,7 @@ jobs:
           # entree, les notes seraient vides. On en ajoute une, generique.
           if ! grep -q "^## ${next}$" CHANGELOG.md; then
             awk -v v="$next" 'NR==1 { print; print ""; print "## " v; print "";
-                               print "- Monthly refresh: image rebuilt from the Debian base and current packages."; next }
+                               print "- Monthly refresh: image rebuilt from the Debian base and current packages. ADR: 0016."; next }
                               { print }' CHANGELOG.md > CHANGELOG.md.new
             mv CHANGELOG.md.new CHANGELOG.md
           fi
@@ -61,9 +63,13 @@ jobs:
 
           echo "next=${next}" >> "$GITHUB_OUTPUT"
 
-      - name: Commit and push
+      - name: Push the bump on a branch
         id: push
         run: |
+          set -euo pipefail
+          version="${{ steps.bump.outputs.next }}"
+          branch="chore/monthly-refresh-${version}"
+
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add opencode_vscode/config.yaml opencode_vscode_ro/config.yaml \
@@ -72,21 +78,104 @@ jobs:
             echo "No version change, nothing to do."
             exit 0
           fi
-          git commit -m "chore: monthly refresh ${{ steps.bump.outputs.next }}"
-          git push
-          echo "pushed=true" >> "$GITHUB_OUTPUT"
 
-      # The push above uses GITHUB_TOKEN, so it does not trigger Lint (and
-      # therefore nor Build). workflow_dispatch is the documented exception:
-      # dispatch Lint explicitly on the commit that was just pushed, then make
-      # sure the run really exists so a silent stop shows up as a red job.
-      - name: Trigger Lint on the new commit
-        if: steps.push.outputs.pushed == 'true'
+          git switch -c "$branch"
+          git commit -m "chore: monthly refresh ${version}"
+
+          # The ruleset refuses any push to `main` whose required checks have not
+          # reported (GH013), and GitHub Actions cannot be a bypass actor: it is
+          # a system actor, not an installed App. The bump therefore travels
+          # through a pull request (ADR-0016); the branch itself is unprotected.
+          # --force keeps a re-run of the same month idempotent.
+          git push --force origin "$branch"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+
+      - name: Open the pull request
+        id: pr
+        if: steps.push.outputs.branch != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH: ${{ steps.push.outputs.branch }}
+          VERSION: ${{ steps.bump.outputs.next }}
+        run: |
+          set -euo pipefail
+          number="$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
+          if [ -z "$number" ]; then
+            gh pr create --base main --head "$BRANCH" \
+              --title "chore: monthly refresh ${VERSION}" \
+              --body "Monthly refresh: image rebuilt from the Debian base and current packages. Applies ADR-0016: the bump travels through a pull request so the required status checks report before it reaches main; the CHANGELOG section cites the record." >/dev/null
+            number="$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
+          fi
+          if [ -z "$number" ]; then
+            echo "::error::No pull request found for $BRANCH; check that Actions may create pull requests."
+            exit 1
+          fi
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+
+      - name: Lint the pull request and merge when green
+        if: steps.push.outputs.branch != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH: ${{ steps.push.outputs.branch }}
+          NUMBER: ${{ steps.pr.outputs.number }}
+        run: |
+          set -euo pipefail
+
+          # A pull request created with GITHUB_TOKEN does not start workflows;
+          # workflow_dispatch is the documented exception. Dispatch Lint on the
+          # branch and wait for that run: its jobs are the required contexts.
+          previous="$(gh run list --workflow=lint.yml --branch "$BRANCH" --limit 1 \
+            --json databaseId --jq '.[0].databaseId // 0')"
+          gh workflow run lint.yml --ref "$BRANCH"
+          echo "Lint dispatched for $BRANCH; waiting for the run to register..."
+
+          run_id=""
+          for _ in $(seq 1 30); do
+            latest="$(gh run list --workflow=lint.yml --branch "$BRANCH" --limit 1 \
+              --json databaseId --jq '.[0].databaseId // 0')"
+            if [ "${latest:-0}" -gt "${previous:-0}" ]; then
+              run_id="$latest"
+              break
+            fi
+            sleep 10
+          done
+
+          if [ -z "$run_id" ]; then
+            echo "::error::No Lint run appeared for $BRANCH; the pull request stays open."
+            exit 1
+          fi
+
+          gh run watch "$run_id" --exit-status --interval 10
+
+          # The merge below is the real gate: the ruleset checks the required
+          # contexts on the pull request head, and refuses the merge otherwise.
+          merged=0
+          for _ in $(seq 1 6); do
+            if gh pr merge "$NUMBER" --squash; then
+              merged=1
+              break
+            fi
+            sleep 10
+          done
+          if [ "$merged" -ne 1 ]; then
+            echo "::error::Could not merge pull request #$NUMBER; it stays open."
+            exit 1
+          fi
+          git push origin --delete "$BRANCH" || true
+
+      # The merge above uses GITHUB_TOKEN, so it does not trigger Lint (and
+      # therefore nor Build); Build also filters on the `main` branch, which the
+      # pull request run is not. workflow_dispatch is the documented exception:
+      # dispatch Lint on the new `main`, then make sure the run exists so a
+      # silent stop shows up as a red job.
+      - name: Trigger Lint on main
+        if: steps.push.outputs.branch != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          sha="$(git rev-parse HEAD)"
+          git fetch origin main
+          sha="$(git rev-parse origin/main)"
           gh workflow run lint.yml --ref main
           echo "Lint dispatched for $sha; waiting for the run to register..."
 
