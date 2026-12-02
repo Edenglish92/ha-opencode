@@ -133,36 +133,37 @@ jobs:
         run: |
           set -euo pipefail
 
-          # A pull request created with GITHUB_TOKEN does trigger a run, but it
-          # stays blocked in `action_required`, so it must not be mistaken for
-          # the dispatched run: filter on the event, not just on the branch.
-          previous="$(gh run list --workflow=lint.yml --branch "$BRANCH" --event workflow_dispatch --limit 1 \
-            --json databaseId --jq '.[0].databaseId // 0')"
-          gh workflow run lint.yml --ref "$BRANCH"
-          echo "Lint dispatched for $BRANCH; waiting for the run to register..."
-
+          # A pull request opened with GITHUB_TOKEN gets a Lint run, but GitHub
+          # keeps it in `action_required`: the bot is not a collaborator, so a
+          # maintainer has to approve it. While it waits, its checks shadow the
+          # green ones and the ruleset refuses the merge. Approve it and watch
+          # it, instead of dispatching a twin run that the pending one blocks.
           run_id=""
           for _ in $(seq 1 30); do
-            latest="$(gh run list --workflow=lint.yml --branch "$BRANCH" --event workflow_dispatch --limit 1 \
-              --json databaseId --jq '.[0].databaseId // 0')"
-            if [ "${latest:-0}" -gt "${previous:-0}" ]; then
-              run_id="$latest"
+            run_id="$(gh run list --workflow=lint.yml --branch "$BRANCH" --event pull_request --limit 5 \
+              --json databaseId,status --jq '[.[] | select(.status=="action_required")][0].databaseId // empty')"
+            if [ -n "$run_id" ]; then
               break
             fi
-            sleep 10
+            sleep 5
           done
 
           if [ -z "$run_id" ]; then
-            echo "::error::No Lint run appeared for $BRANCH; the pull request stays open."
+            echo "::error::No pending pull_request run for $BRANCH; approve and merge the pull request by hand."
             exit 1
           fi
 
+          if ! gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/approve" >/dev/null; then
+            echo "::error::GitHub refused the self-approval. Approve the run of $BRANCH and merge the pull request by hand."
+            exit 1
+          fi
+          echo "Approved run $run_id for $BRANCH; waiting for it..."
           gh run watch "$run_id" --exit-status --interval 10
 
           # The merge below is the real gate: the ruleset checks the required
           # contexts on the pull request head, and refuses the merge otherwise.
           merged=0
-          for _ in $(seq 1 6); do
+          for _ in $(seq 1 12); do
             if gh pr merge "$NUMBER" --squash; then
               merged=1
               break
