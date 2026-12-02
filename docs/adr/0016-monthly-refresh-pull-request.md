@@ -37,15 +37,20 @@ contexts.
 
 - The refresh pushes its bump to a branch, `chore/monthly-refresh-<version>`,
   and opens a pull request against `main`.
-- It dispatches `Lint` on that branch explicitly, because an event caused by
-  `GITHUB_TOKEN` starts no workflow and `workflow_dispatch` is the documented
-  exception.
+- It dispatches `Lint` on that branch explicitly: a pull request opened with
+  `GITHUB_TOKEN` does trigger a run, but the run stays blocked in
+  `action_required`, so only a `workflow_dispatch` run reports the required
+  contexts.
 - It waits for that run, then merges. The ruleset itself refuses the merge
   while a required context is missing or red, so the gate is the merge and not
   the workflow's own judgement.
 - It squash-merges the pull request, deletes the branch, then dispatches `Lint`
   on `main`: `Build` listens to `Lint` runs on `main` only, so the pull request
   run cannot start it.
+- The bump writes the version to **all four places**, including
+  `integrations/opencode_assist/manifest.json`. The first run of this workflow
+  produced a red `Add-on versions match` precisely because the bump used to
+  skip the component manifest.
 - The required checks grow to seven: the five above plus `Add-on versions match`
   and `Changelog copies match`.
 - The generated `CHANGELOG` section cites `ADR: 0016`.
@@ -58,7 +63,9 @@ contexts.
   the property the ruleset was created for.
 - A pull request can no longer merge while the version is inconsistent across
   its four places, nor while the `CHANGELOG` copies differ.
-- The refresh now runs two `Lint` runs, one on the branch and one on `main`.
+- The refresh runs two `Lint` runs, one on the branch and one on `main`, plus
+  the `action_required` one that GitHub never executes. That last one is noise;
+  the workflow ignores it by filtering on `workflow_dispatch`.
 - It needs `pull-requests: write` and the repository setting that lets GitHub
   Actions create pull requests. Both are visible in the workflow file, except
   the setting, which this record is the only trace of.
