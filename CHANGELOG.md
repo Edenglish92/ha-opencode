@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.10
+
+- Monthly refresh: image rebuilt from the Debian base and current packages. ADR: 0016.
+
 ## 0.9.9
 
 - Docs: fifteen **architecture decision records** now live in `docs/adr/`.
