@@ -14,6 +14,12 @@ permissions:
   # not trigger workflows, but workflow_dispatch does (documented GitHub exception).
   actions: write
 
+# Shared with the OpenCode refresh (ADR-0018): both bump the same version
+# lines, so they must never start from the same base.
+concurrency:
+  group: refresh
+  cancel-in-progress: false
+
 jobs:
   bump:
     name: Bump patch version and rebuild

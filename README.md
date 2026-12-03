@@ -221,7 +221,7 @@ Client (VS Code)        ──► Microsoft dev tunnel    ──► code tunnel
 
 ## 🛠️ Maintenance
 
-- **OpenCode**: change `opencode_version` and restart; the binary is downloaded only when the version changes.
+- **OpenCode**: change `opencode_version` and restart; the binary is downloaded only when the version changes. A weekly workflow moves the pinned default to the latest stable `v2.x` release by pull request (ADR-0018), so the pin follows upstream without becoming `latest`.
 - **VS Code CLI**: compared with the current stable commit at every start, replaced automatically when it changes.
 - **Download integrity**: both binaries are verified against the `sha256` published by their vendor (the GitHub release asset digest for OpenCode, the VS Code update API for the CLI) before extraction. A mismatch rejects the archive and keeps the installed binary; a first install with a mismatch stops the app.
 - **App**: `Check for updates` → `Update` after a `config.yaml` change; `Rebuild` for code changes.
