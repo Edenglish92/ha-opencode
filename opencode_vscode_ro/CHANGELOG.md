@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.9.11
+
+- OpenCode: the pinned default moves from 2.3.0 to **2.4.4** (published
+  2026-12-03); 2.3.1, 2.3.2 and the 2.4.0 → 2.4.3 releases were never installed.
+  ADR: 0014.
+- Fix `opencode_version: latest`: it queried `/releases/latest`, which still
+  points at the V1 line (v1.19.6), so `latest` would have **downgraded** the
+  install instead of updating it. It now takes the highest stable `v2.x`
+  release from the release list and keeps that release's asset digest, so the
+  version and the checksum can no longer come from two different releases.
+  ADR: 0017.
+
 ## 0.9.10
 
 - Monthly refresh: image rebuilt from the Debian base and current packages. ADR: 0016.

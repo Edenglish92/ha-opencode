@@ -7,7 +7,7 @@ ACCEPT="$(jq -r '.accept_license // false' "$OPTIONS")"
 PASSWORD="$(jq -r '.opencode_password // ""' "$OPTIONS")"
 PUBLIC_URL="$(jq -r '.public_url // ""' "$OPTIONS")"
 MCP_URL="$(jq -r '.ha_mcp_url // ""' "$OPTIONS")"
-OC_VERSION_OPT="$(jq -r '.opencode_version // "2.3.0"' "$OPTIONS")"
+OC_VERSION_OPT="$(jq -r '.opencode_version // "2.4.4"' "$OPTIONS")"
 DEFAULT_AGENT_OPT="$(jq -r '.default_agent // ""' "$OPTIONS")"
 DEFAULT_MODEL_OPT="$(jq -r '.default_model // ""' "$OPTIONS")"
 # jq '//' traite false comme absent : comparer explicitement pour garder le defaut vrai
@@ -161,8 +161,19 @@ OC_VERSION="$OC_VERSION_OPT"
 OC_API="https://api.github.com/repos/anomalyco/opencode/releases"
 RELEASE_JSON=""
 if [ "$OC_VERSION" = "latest" ]; then
-  RELEASE_JSON="$(curl -fsSL --max-time 20 "$OC_API/latest" 2>/dev/null || true)"
-  OC_VERSION="$(printf '%s' "$RELEASE_JSON" | jq -r '.tag_name // empty' 2>/dev/null | sed 's/^v//' || true)"
+  # /releases/latest designe encore la ligne V1 (v1.19.6) : les releases V2 ne
+  # portent pas le marqueur "latest". On prend donc la plus haute version
+  # stable v2.x de la liste, triee par semver (ADR-0017).
+  RELEASE_JSON="$(curl -fsSL --max-time 20 "$OC_API?per_page=100" 2>/dev/null || true)"
+  OC_VERSION="$(printf '%s' "$RELEASE_JSON" | jq -r '
+    [ .[] | select(.draft == false and .prerelease == false)
+          | .tag_name | select(test("^v2\\.")) | ltrimstr("v") ]
+    | sort_by(split(".") | map(tonumber))
+    | last // empty' 2>/dev/null || true)"
+  # On garde l'objet de la release retenue : il porte le digest des assets,
+  # ce qui evite un second appel et une divergence entre version et somme.
+  RELEASE_JSON="$(printf '%s' "$RELEASE_JSON" | jq -c --arg t "v${OC_VERSION}" \
+    'first(.[] | select(.tag_name == $t)) // empty' 2>/dev/null || true)"
 fi
 if [ -z "$OC_VERSION" ]; then
   echo "[erreur] impossible de determiner la version d'OpenCode."
