@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.12
+
+- New weekly workflow **OpenCode refresh**: it resolves the highest stable
+  `v2.x` release, and when it differs from the pinned default it opens a pull
+  request that moves `opencode_version`, bumps the app patch version and adds
+  the CHANGELOG section — merged once Lint is green, like the monthly refresh.
+  The app stays pinned: only the pull request is automatic. It refuses a
+  release without an asset digest, never downgrades on its own, and an explicit
+  `workflow_dispatch` version is the rollback path. ADR: 0018.
+
 ## 0.9.11
 
 - OpenCode: the pinned default moves from 2.3.0 to **2.4.4** (published

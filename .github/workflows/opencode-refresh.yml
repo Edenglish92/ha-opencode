@@ -1,0 +1,309 @@
+name: OpenCode refresh
+
+# The OpenCode default is pinned (ADR-0014) and `latest` is opt-in only
+# (ADR-0017). This workflow moves the pin when upstream publishes a newer
+# stable v2 release, through a pull request so the required checks report
+# before `main` moves (ADR-0018), exactly like the monthly refresh (ADR-0016).
+
+on:
+  schedule:
+    # Every Monday, 05:00 UTC
+    - cron: "0 5 * * 1"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "OpenCode version to pin (e.g. 2.4.4). Empty = highest stable v2.x. An explicit version may move backwards; the automatic path never does."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+  # Open and merge the pull request (ADR-0016, ADR-0018).
+  pull-requests: write
+  # Dispatch Lint after the merge: a merge made with GITHUB_TOKEN does not
+  # trigger workflows, workflow_dispatch does.
+  actions: write
+
+# One release at a time: the monthly refresh bumps the same version lines, so
+# both workflows share a concurrency group (ADR-0018).
+concurrency:
+  group: refresh
+  cancel-in-progress: false
+
+env:
+  OC_API: "https://api.github.com/repos/anomalyco/opencode/releases"
+
+jobs:
+  bump:
+    name: Move the pinned OpenCode version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          fetch-depth: 0
+
+      - name: Resolve and validate the target version
+        id: target
+        env:
+          WANTED: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+
+          current="$(sed -n 's/^  opencode_version:[[:space:]]*"\(.*\)"$/\1/p' opencode_vscode/config.yaml | head -n1)"
+          other="$(sed -n 's/^  opencode_version:[[:space:]]*"\(.*\)"$/\1/p' opencode_vscode_ro/config.yaml | head -n1)"
+          if [ -z "$current" ] || [ "$current" != "$other" ]; then
+            echo "::error::opencode_version unreadable or inconsistent (rw=${current:-?}, ro=${other:-?})"
+            exit 1
+          fi
+          if [ "$current" = "latest" ]; then
+            echo "::error::The default is 'latest'; this workflow assumes a pinned version (ADR-0014)."
+            exit 1
+          fi
+
+          if [ -n "$WANTED" ]; then
+            # Explicit human choice: any exact release is accepted, including an
+            # older one, because that is how a pin is rolled back.
+            target="$WANTED"
+            release="$(curl -fsSL --max-time 20 "${OC_API}/tags/v${target}")"
+          else
+            # Same rule as run.sh (ADR-0017): /releases/latest still points at
+            # the V1 line, so take the highest stable v2.x of the list.
+            list="$(curl -fsSL --max-time 20 "${OC_API}?per_page=100")"
+            target="$(printf '%s' "$list" | jq -r '
+              [ .[] | select(.draft == false and .prerelease == false)
+                    | .tag_name | select(test("^v2\\.")) | ltrimstr("v") ]
+              | sort_by(split(".") | map(tonumber))
+              | last // empty')"
+            release="$(printf '%s' "$list" | jq -c --arg t "v${target}" \
+              'first(.[] | select(.tag_name == $t)) // empty')"
+          fi
+
+          if ! printf '%s' "$target" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Resolved version '${target}' is not a stable x.y.z release."
+            exit 1
+          fi
+
+          if [ "$target" = "$current" ]; then
+            echo "Already pinned at ${target}; nothing to do."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ -z "$WANTED" ]; then
+            # A re-tag or a yanked release must not turn into a silent downgrade.
+            newest="$(printf '%s\n%s\n' "$current" "$target" | sort -V | tail -n1)"
+            if [ "$newest" != "$target" ]; then
+              echo "::warning::Upstream resolves ${target}, older than the pinned ${current}; leaving the pin alone."
+              echo "changed=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          # run.sh skips the download when the release publishes no digest for
+          # the asset it needs: the pin would move and the binary would not.
+          for asset in opencode-linux-arm64.tar.gz opencode-linux-x64.tar.gz; do
+            digest="$(printf '%s' "$release" | jq -r --arg n "$asset" \
+              '.assets[]? | select(.name == $n) | .digest // empty')"
+            if [ -z "$digest" ]; then
+              echo "::error::v${target} publishes no digest for ${asset}; run.sh would keep the installed binary."
+              exit 1
+            fi
+          done
+
+          echo "current=${current}" >> "$GITHUB_OUTPUT"
+          echo "target=${target}" >> "$GITHUB_OUTPUT"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          echo "Pinned default ${current} -> ${target}"
+
+      - name: Bump the app version and write the CHANGELOG
+        id: bump
+        if: steps.target.outputs.changed == 'true'
+        env:
+          CURRENT_OC: ${{ steps.target.outputs.current }}
+          TARGET_OC: ${{ steps.target.outputs.target }}
+        run: |
+          set -euo pipefail
+          primary="opencode_vscode/config.yaml"
+          secondary="opencode_vscode_ro/config.yaml"
+
+          current="$(sed -n 's/^version:[[:space:]]*"\(.*\)"$/\1/p' "$primary" | head -n1)"
+          other="$(sed -n 's/^version:[[:space:]]*"\(.*\)"$/\1/p' "$secondary" | head -n1)"
+          if [ -z "$current" ] || [ "$current" != "$other" ]; then
+            echo "::error::Version mismatch: ${primary}=${current:-?}, ${secondary}=${other:-?}"
+            exit 1
+          fi
+
+          major="${current%%.*}"
+          rest="${current#*.}"
+          minor="${rest%%.*}"
+          patch="${rest#*.}"
+          next="${major}.${minor}.$((patch + 1))"
+
+          for file in "$primary" "$secondary"; do
+            sed -i "s/^version:[[:space:]]*\"${current}\"$/version: \"${next}\"/" "$file"
+            sed -i "s/^  opencode_version:[[:space:]]*\"${CURRENT_OC}\"$/  opencode_version: \"${TARGET_OC}\"/" "$file"
+            grep -q "^  opencode_version: \"${TARGET_OC}\"$" "$file" || {
+              echo "::error::Could not pin ${TARGET_OC} in $file"
+              exit 1
+            }
+          done
+
+          # Lint requires the component version to equal the app version.
+          manifest="integrations/opencode_assist/manifest.json"
+          jq --arg v "$next" '.version = $v' "$manifest" > "$manifest.new"
+          mv "$manifest.new" "$manifest"
+
+          # The release reads its notes in the first CHANGELOG section.
+          if ! grep -q "^## ${next}$" CHANGELOG.md; then
+            awk -v v="$next" -v c="$CURRENT_OC" -v t="$TARGET_OC" '
+              NR==1 { print; print ""; print "## " v; print "";
+                      print "- OpenCode: pinned default " c " → " t ". ADR: 0014, 0018."; next }
+              { print }' CHANGELOG.md > CHANGELOG.md.new
+            mv CHANGELOG.md.new CHANGELOG.md
+          fi
+          cp CHANGELOG.md opencode_vscode/CHANGELOG.md
+          cp CHANGELOG.md opencode_vscode_ro/CHANGELOG.md
+
+          echo "next=${next}" >> "$GITHUB_OUTPUT"
+
+      - name: Close stale OpenCode pull requests
+        if: steps.target.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KEEP: chore/opencode-${{ steps.target.outputs.target }}
+        run: |
+          set -euo pipefail
+          # A failed earlier run can leave a pull request open on an older
+          # target; it would conflict with this one and pin a stale version.
+          gh pr list --state open --json number,headRefName \
+            --jq '.[] | select(.headRefName | startswith("chore/opencode-")) | "\(.number) \(.headRefName)"' |
+          while read -r number branch; do
+            [ -n "$number" ] || continue
+            if [ "$branch" != "$KEEP" ]; then
+              echo "Closing stale pull request #${number} (${branch})"
+              gh pr close "$number" --delete-branch
+            fi
+          done
+
+      - name: Push the bump on a branch
+        id: push
+        if: steps.target.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          version="${{ steps.bump.outputs.next }}"
+          branch="chore/opencode-${{ steps.target.outputs.target }}"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add opencode_vscode/config.yaml opencode_vscode_ro/config.yaml \
+                  CHANGELOG.md opencode_vscode/CHANGELOG.md opencode_vscode_ro/CHANGELOG.md \
+                  integrations/opencode_assist/manifest.json
+          if git diff --cached --quiet; then
+            echo "::error::Nothing staged although the pin changed."
+            exit 1
+          fi
+
+          git switch -c "$branch"
+          git commit -m "chore: pin OpenCode ${{ steps.target.outputs.target }} (${version})"
+          # The ruleset refuses a direct push to main; the branch is not
+          # protected, and --force keeps a re-run idempotent.
+          git push --force origin "$branch"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+
+      - name: Open the pull request
+        id: pr
+        if: steps.target.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH: ${{ steps.push.outputs.branch }}
+          VERSION: ${{ steps.bump.outputs.next }}
+          CURRENT_OC: ${{ steps.target.outputs.current }}
+          TARGET_OC: ${{ steps.target.outputs.target }}
+        run: |
+          set -euo pipefail
+          number="$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
+          if [ -z "$number" ]; then
+            gh pr create --base main --head "$BRANCH" \
+              --title "chore: pin OpenCode ${TARGET_OC} (${VERSION})" \
+              --body "OpenCode ${CURRENT_OC} → ${TARGET_OC}. Applies ADR-0018: the pinned default moves by pull request, the app patch version is bumped so the store offers an update, and the CHANGELOG section cites the record. The release asset digests were checked, so run.sh can install it." >/dev/null
+            number="$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
+          fi
+          if [ -z "$number" ]; then
+            echo "::error::No pull request found for $BRANCH; check that Actions may create pull requests."
+            exit 1
+          fi
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+
+      - name: Lint the pull request and merge when green
+        if: steps.target.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH: ${{ steps.push.outputs.branch }}
+          NUMBER: ${{ steps.pr.outputs.number }}
+        run: |
+          set -euo pipefail
+
+          # A pull request opened with GITHUB_TOKEN gets a Lint run held in
+          # `action_required`; approve it and watch it (ADR-0016).
+          run_id=""
+          for _ in $(seq 1 30); do
+            run_id="$(gh run list --workflow=lint.yml --branch "$BRANCH" --event pull_request --limit 5 \
+              --json databaseId,status --jq '[.[] | select(.status=="action_required")][0].databaseId // empty')"
+            if [ -n "$run_id" ]; then
+              break
+            fi
+            sleep 5
+          done
+
+          if [ -z "$run_id" ]; then
+            echo "::error::No pending pull_request run for $BRANCH; approve and merge the pull request by hand."
+            exit 1
+          fi
+
+          if ! gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/approve" >/dev/null; then
+            echo "::error::GitHub refused the self-approval. Approve the run of $BRANCH and merge the pull request by hand."
+            exit 1
+          fi
+          echo "Approved run $run_id for $BRANCH; waiting for it..."
+          gh run watch "$run_id" --exit-status --interval 10
+
+          merged=0
+          for _ in $(seq 1 12); do
+            if gh pr merge "$NUMBER" --squash; then
+              merged=1
+              break
+            fi
+            sleep 10
+          done
+          if [ "$merged" -ne 1 ]; then
+            echo "::error::Could not merge pull request #$NUMBER; it stays open."
+            exit 1
+          fi
+          git push origin --delete "$BRANCH" || true
+
+      - name: Trigger Lint on main
+        if: steps.target.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          sha="$(git rev-parse origin/main)"
+          gh workflow run lint.yml --ref main
+          echo "Lint dispatched for $sha; waiting for the run to register..."
+
+          run_id=""
+          for _ in $(seq 1 30); do
+            run_id="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/lint.yml/runs?head_sha=${sha}&event=workflow_dispatch&per_page=1" \
+              --jq '.workflow_runs[0].id // empty')"
+            if [ -n "$run_id" ]; then
+              break
+            fi
+            sleep 10
+          done
+
+          if [ -z "$run_id" ]; then
+            echo "::error::No Lint run appeared for $sha: the image would not be built."
+            exit 1
+          fi
+          echo "Lint run $run_id queued for $sha"

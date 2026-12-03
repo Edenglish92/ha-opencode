@@ -326,7 +326,7 @@ cosign verify-attestation ghcr.io/edenglish92/amd64-opencode-vscode-tunnel:<vers
 
 ## Maintenance
 
-- **OpenCode update**: `opencode_version` option (`2.4.4` by default, or `latest` for the highest stable `v2.x` release). Changing the value triggers the download on the next start; a rebuild is not needed as long as the code does not change.
+- **OpenCode update**: `opencode_version` option (`2.4.4` by default, or `latest` for the highest stable `v2.x` release). Changing the value triggers the download on the next start; a rebuild is not needed as long as the code does not change. A weekly workflow raises the pinned default to the latest stable `v2.x` by pull request (ADR-0018); the store update stays manual.
 - **VS Code CLI**: downloaded into `/data/bin` and compared with the stable commit at every start; it is replaced when the commit changes. The VS Code server updates itself.
 - **Download integrity**: both binaries are checked against the `sha256` published by the vendor (release asset digest from GitHub for OpenCode, VS Code update API for the CLI) before extraction. A mismatch rejects the archive and keeps the installed binary; on first start, a mismatch stops the app.
 - **App update**: after changing `config.yaml`, `Check for updates` then `Update`. For a code change without a version change, `Rebuild`.
