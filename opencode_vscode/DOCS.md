@@ -63,7 +63,7 @@ Both apps can coexist: they have their own `/data`, and different default tunnel
 | `opencode_password` | password | empty | **Required.** Basic auth password for the OpenCode API (user: `opencode`), **16 characters minimum**. Empty or too short = the app refuses to start. |
 | `public_url` | text | — | Public URL used by `opencode-pair` to build pairing links (e.g. `https://opencode.example.com`). The app must be restarted after a change. |
 | `ha_mcp_url` | password | empty | Full URL of the remote `ha-mcp` MCP server (contains a token). Empty = the `ha-mcp` key is removed from the OpenCode configuration. |
-| `opencode_version` | text | `2.3.0` | OpenCode version to install. `latest` queries the GitHub API at start. |
+| `opencode_version` | text | `2.4.4` | OpenCode version to install. `latest` picks the highest stable `v2.x` release from the GitHub release list at start. |
 | `default_agent` | text | `plan` | Default agent written to `opencode.json`. Empty = key unchanged. |
 | `default_model` | text | empty | Default model, as `provider/model` (e.g. `opencode-go/deepseek-v4.1-flash`). Empty = key unchanged. |
 | `hardening_deny_secrets` | boolean | `true` | Denies **read and write** on `secrets.yaml`, `.storage` and `/data` (only `~/.opencode/plan` stays reachable, for the Plan agent); also blocks, on the shell side, commands that mention those paths or the app's credential files (`~/.config/opencode`, `~/.local/share/opencode`, `~/.vscode/cli`, `~/.copilot`, `~/.git-credentials`, `~/.opencode-client.env`); disables the `grep` tool. Critical rules are also written as non-overridable *policies*. |
@@ -326,7 +326,7 @@ cosign verify-attestation ghcr.io/edenglish92/amd64-opencode-vscode-tunnel:<vers
 
 ## Maintenance
 
-- **OpenCode update**: `opencode_version` option (`2.3.0` by default, or `latest`). Changing the value triggers the download on the next start; a rebuild is not needed as long as the code does not change.
+- **OpenCode update**: `opencode_version` option (`2.4.4` by default, or `latest` for the highest stable `v2.x` release). Changing the value triggers the download on the next start; a rebuild is not needed as long as the code does not change.
 - **VS Code CLI**: downloaded into `/data/bin` and compared with the stable commit at every start; it is replaced when the commit changes. The VS Code server updates itself.
 - **Download integrity**: both binaries are checked against the `sha256` published by the vendor (release asset digest from GitHub for OpenCode, VS Code update API for the CLI) before extraction. A mismatch rejects the archive and keeps the installed binary; on first start, a mismatch stops the app.
 - **App update**: after changing `config.yaml`, `Check for updates` then `Update`. For a code change without a version change, `Rebuild`.

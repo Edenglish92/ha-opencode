@@ -52,3 +52,4 @@ Four digits, assigned at creation, never reused. No file is deleted.
 | [0014](0014-update-policy.md) | Pinned by default, updated on a schedule | accepted | 2026-11-15 |
 | [0015](0015-release-chain.md) | A release cannot exist without a verified image | accepted | 2026-11-16 |
 | [0016](0016-monthly-refresh-pull-request.md) | The monthly refresh travels through a pull request | accepted | 2026-12-02 |
+| [0017](0017-latest-resolution.md) | `latest` means the highest stable v2 release | accepted | 2026-12-03 |
