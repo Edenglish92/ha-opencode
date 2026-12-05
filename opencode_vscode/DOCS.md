@@ -99,16 +99,16 @@ Five layers, from softest to hardest:
 
 | HA-MCP | `/config` | What the agent can do |
 | --- | --- | --- |
-| full | read-write *(default app)* + hardening | Everything, including `configuration.yaml`, ESPHome, custom components. **Recommended.** |
-| full | read-only | Everything through the API and MCP; no file editing. Safer, but VS Code can no longer edit `/config` either. |
-| read-only | read-write | Files only; no writes through MCP. |
-| read-only | read-only | Full read access, no changes. |
+| Standard app, HA-MCP full | read-write | Files: everything, including `configuration.yaml`, ESPHome, custom components. MCP: reads plus `ha_call_service` through `ha-writer`; other HA-MCP writes refused. **Recommended.** |
+| Standard app, HA-MCP read-only | read-write | Files: everything. MCP: reads only; the HA-MCP server refuses writes; `ha-writer` is present but the server rejects its calls. |
+| Read-only app, HA-MCP full | read-only | No file editing; `ha-writer` is disabled by default → no MCP write. |
+| Read-only app, HA-MCP read-only | read-only | Reads only; no file or MCP write. |
 
 The read-only profile is the strictest, but it also changes **your** workflow: in that app, VS Code can no longer modify the Home Assistant configuration. It protects the **integrity** of your configuration, not its **confidentiality** — the assistant still reads `/config`, including through the blind spots described below. If you want to keep manual editing in VS Code, stay on the read-write app with `hardening_deny_secrets`.
 
 ### Managed permissions
 
-When a `hardening_*` option is enabled, the app writes the matching rules into `/data/home/.config/opencode/opencode.json` **at every start**:
+When a `hardening_*` option is enabled, the app writes the matching rules into `/data/home/.config/opencode/opencode.json` **at every start**. The HA-MCP deny and its read allows (`permissions`) and the 25 HA-MCP write policies (`ha-mcp_<tool>:*`, `policies`) are **unconditional**; the other managed permission and policy rules follow their options:
 
 ```jsonc
 "permissions": [
@@ -142,10 +142,11 @@ Permissions filter **per tool**. The `shell` rules above cover the simple forms 
 
 ### Managed policies
 
-In addition to permissions, the app writes a `policies` array into the same file:
+In addition to permissions, the app writes a `policies` array into the same file. The 25 HA-MCP write policies (`ha-mcp_<tool>:*`) are written **on every start, independent of the `hardening_*` options**; the other managed policies follow their options:
 
 ```jsonc
 "policies": [
+  { "action": "tool.use", "resource": "ha-mcp_ha_set_integration:*", "effect": "deny" },
   { "action": "tool.use", "resource": "read:/config/secrets.yaml", "effect": "deny" },
   { "action": "tool.use", "resource": "edit:/config/secrets.yaml", "effect": "deny" },
   { "action": "tool.use", "resource": "read:/config/.storage/*", "effect": "deny" },
@@ -177,7 +178,7 @@ If a secret was ever displayed to the model, no permission change makes it safe 
 
 ### Home Assistant side (HA-MCP)
 
-What the agent may change **through MCP** is configured in HA-MCP, not in this app:
+What the agent may change **through MCP** is configured in HA-MCP; since 0.11.1 the app also refuses the HA-MCP write tools globally — among the shipped agents, only `ha-writer` keeps `ha_call_service`; an agent-level `allow` can override it (ADR-0023):
 
 - enable **Read Only Mode**;
 - define per-tool approval policies (`ha_manage_security_policy`);
@@ -327,6 +328,15 @@ subagents, each behind its own option (default `true`):
 | `orchestrator` | Routes search to `retrieval`, review to `reviewer`, writes to `coder` and HA actions to `ha-writer`; verifies a report by reading; asks before a write. | `read`, `external_directory`, `subagent`, `question`, `skill`, MCP read-only, diagnostic shell whitelist (a filter, not a sandbox); no `edit`, no service call. |
 | `coder` | Applies a precise change in the workspace, the app repository or `/config`. | `read`, `glob`, `external_directory`, `skill`, `edit`, shell; HA reads; `/config` edits **ask**; no MCP write. |
 | `ha-writer` | Calls the one approved Home Assistant service. | `ha_call_service`, `ha_get_state`, `ha_get_entity`, `ha_get_skill_guide`; no edit, no shell. |
+
+Every `ha-mcp` write tool is denied globally: `plan`, `build` and user agents
+keep the reads (`ha_get_*`, `ha_config_get_*`, `ha_config_list_*`, `ha_list_*`,
+`ha_search`, `ha_eval_template`) but cannot call a service, set an integration or
+reload the core by default, directly or through Code Mode; an agent that
+explicitly re-allows `ha_call_service` overrides it; the other write tools are
+held by non-overridable policies and cannot be reopened. `ha-writer` is the
+shipped agent that re-allows `ha_call_service`
+([ADR-0023](../docs/adr/0023-ha-write-tools.md)).
 
 The app owns `agents.orchestrator`, `agents.coder` and `agents["ha-writer"]`;
 the keys are rewritten at every start and removed when the option is `false`.

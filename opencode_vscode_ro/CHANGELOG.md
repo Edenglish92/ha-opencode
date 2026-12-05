@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.11.1
+
+- **Security**: every `ha-mcp` write tool is denied globally. `plan`, `build` and
+  user agents keep the reads (`ha_get_*`, `ha_config_get_*`, `ha_config_list_*`,
+  `ha_list_*`, `ha_search`, `ha_eval_template`) but can no longer call a service,
+  set an integration or reload the core by default, directly or through Code
+  Mode; an agent that explicitly re-allows `ha_call_service` overrides it; the
+  other write tools are held by non-overridable policies and cannot be
+  reopened. `ha-writer` re-allows `ha_call_service` and remains the shipped HA
+  write path.
+  A new write tool is denied by default. ADR: 0023.
+  Verify after install: `plan` refuses `ha_call_service`; `ha-writer` still
+  performs an approved service call (the CI checks the emitted rules, not the
+  runtime order); an agent that explicitly allows `ha_set_integration` is still
+  refused (policy layer).
+
 ## 0.11.0
 
 - The app provisions an optional **`orchestrator`** primary and two execution

@@ -28,6 +28,7 @@
 | 🗣️ **Smarter Assist** | Optional conversation agent: OpenCode + Haiku answers with real tool use — states, history, logs, configuration — instead of the native fixed intents. Read-only by design. |
 | 🔎 **Helper agents** | Two read-only subagents, app-provisioned and option-controlled: `retrieval` for documentary and configuration search, public web pages included, `reviewer` for adversarial review on a fixed corpus. |
 | 🧭 **Orchestrator (opt-in)** | Optional primary that routes to `retrieval`, `reviewer`, `coder` and `ha-writer`; it verifies reports and asks before writing. Set `default_agent: orchestrator`. |
+| 🚫 **HA writes gated** | Every `ha-mcp` write tool is denied globally: `plan`, `build` and user agents read but cannot call a service or change an integration by default (directly or through Code Mode); an agent that explicitly re-allows `ha_call_service` overrides it; the other write tools are held by non-overridable policies and cannot be reopened; `ha-writer` is the shipped re-allowed path. |
 | 🔌 **Extension included** | The OpenCode V2 extension is installed into the VS Code server on first start (disable with `install_opencode_extension`). |
 | 📱 **Companion app ready** | Pair the OpenCode mobile app with `opencode-pair` (link + QR code). |
 | 🛠️ **Config access** | Two profiles from one image: `/config` read-write (recommended, with hardening) or **read-only** for API-only use. |
@@ -64,7 +65,7 @@ The read-only mount applies to the **whole container**: VS Code, its terminal an
 
 Both can be installed side by side: each has its own `/data` (and therefore its own session history) and a different default tunnel name (`opencode` and `opencode-ro`). The read-only app does not require a rebuild or a fork — it pulls the exact same image and version.
 
-What changes **through HA-MCP** is configured in HA-MCP itself, not in this app: see [Security](#-security).
+What the agent may change **through HA-MCP** is configured in HA-MCP; since 0.11.1 the app also refuses the HA-MCP write tools globally — among the shipped agents, only `ha-writer` keeps `ha_call_service`; an agent-level `allow` can override it (ADR-0023). See [Security](#-security).
 
 ## 🧠 Assist integration (optional)
 
@@ -139,10 +140,11 @@ The reasoning behind these choices — and what they deliberately do not protect
 
 ### Managed permissions
 
-When a `hardening_*` option is enabled, the app writes the matching rules into `/data/home/.config/opencode/opencode.json` **at every start**: an `permissions` array for `ask`/`deny`, and a `policies` array for the hard denies.
+When a `hardening_*` option is enabled, the app writes the matching rules into `/data/home/.config/opencode/opencode.json` **at every start**. The HA-MCP deny and its read allows (`permissions`) and the 25 HA-MCP write policies (`ha-mcp_<tool>:*`, `policies`) are **unconditional** — written on every start whatever the options; the other managed permission and policy rules follow their options.
 
 ```jsonc
 "policies": [
+  { "action": "tool.use", "resource": "ha-mcp_ha_set_integration:*", "effect": "deny" },
   { "action": "tool.use", "resource": "read:/config/secrets.yaml", "effect": "deny" },
   { "action": "tool.use", "resource": "edit:/config/secrets.yaml", "effect": "deny" },
   { "action": "tool.use", "resource": "read:/config/.storage/*", "effect": "deny" },
@@ -176,7 +178,7 @@ If a secret was ever displayed to the model, no permission change makes it safe 
 
 ### Home Assistant side (HA-MCP)
 
-What the assistant may change **through HA-MCP** is configured in **HA-MCP**, not in this app:
+What the assistant may change **through HA-MCP** is configured in HA-MCP; since 0.11.1 the app also refuses the HA-MCP write tools globally — among the shipped agents, only `ha-writer` keeps `ha_call_service`; an agent-level `allow` can override it (ADR-0023):
 
 - enable **Read Only Mode**;
 - define per-tool approval policies (`ha_manage_security_policy`);
