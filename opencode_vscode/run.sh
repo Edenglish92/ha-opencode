@@ -19,6 +19,28 @@ INSTALL_OC_EXT="$(jq -r 'if .install_opencode_extension == false then "false" el
 ASSIST_AGENT="$(jq -r 'if .assist_agent_enabled == false then "false" else "true" end' "$OPTIONS")"
 RETRIEVAL_AGENT="$(jq -r 'if .retrieval_agent_enabled == false then "false" else "true" end' "$OPTIONS")"
 REVIEWER_AGENT="$(jq -r 'if .reviewer_agent_enabled == false then "false" else "true" end' "$OPTIONS")"
+ORCHESTRATOR_AGENT="$(jq -r 'if .orchestrator_agent_enabled == false then "false" else "true" end' "$OPTIONS")"
+# Un orchestrator desactive ne peut pas rester l'agent par defaut : repli sur plan.
+if [ "$ORCHESTRATOR_AGENT" = "false" ] && [ "$DEFAULT_AGENT_OPT" = "orchestrator" ]; then
+  DEFAULT_AGENT_OPT="plan"
+  echo "[opencode] orchestrator desactive : default_agent replie sur plan"
+fi
+# Filet pour une option absente (null) : le Supervisor ecrit normalement les
+# defauts de config.yaml dans options.json. Le profil ro est le seul a livrer
+# coder/ha-writer a false ; le profil standard les livre a true.
+RO_PROFILE=false
+config_opts="$(sed -n 's|^[^ ]* /config [^ ]* \([^ ]*\).*|\1|p' /proc/mounts | head -n1)"
+case ",$config_opts," in
+  *,ro,*) RO_PROFILE=true ;;
+esac
+CODER_DEFAULT=true
+HA_WRITER_DEFAULT=true
+if [ "$RO_PROFILE" = "true" ]; then
+  CODER_DEFAULT=false
+  HA_WRITER_DEFAULT=false
+fi
+CODER_AGENT="$(jq -r --argjson d "$CODER_DEFAULT" 'if .coder_agent_enabled == null then $d elif .coder_agent_enabled == false then false else true end' "$OPTIONS")"
+HA_WRITER_AGENT="$(jq -r --argjson d "$HA_WRITER_DEFAULT" 'if .ha_writer_agent_enabled == null then $d elif .ha_writer_agent_enabled == false then false else true end' "$OPTIONS")"
 # Chemins sensibles propres a l'installation (fichiers de secrets d'autres
 # add-ons, par exemple) : refuses en lecture et en ecriture. Seuls les chemins
 # absolus sont acceptes ; les autres sont signales et ignores.
@@ -387,7 +409,10 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
    || [ "$ASSIST_AGENT" = "true" ] \
    || [ "$RETRIEVAL_AGENT" = "true" ] \
    || [ "$REVIEWER_AGENT" = "true" ] \
-   || { [ -f "$CFG" ] && jq -e '.agents.assist // .agents.retrieval // .agents.reviewer' "$CFG" >/dev/null 2>&1; }; then
+   || [ "$ORCHESTRATOR_AGENT" = "true" ] \
+   || [ "$CODER_AGENT" = "true" ] \
+   || [ "$HA_WRITER_AGENT" = "true" ] \
+   || { [ -f "$CFG" ] && jq -e '.agents.assist // .agents.retrieval // .agents.reviewer // .agents.orchestrator // .agents.coder // .agents["ha-writer"]' "$CFG" >/dev/null 2>&1; }; then
   if jq \
       --arg agent "$DEFAULT_AGENT_OPT" \
       --arg model "$DEFAULT_MODEL_OPT" \
@@ -399,13 +424,18 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
       --argjson assist "$ASSIST_AGENT" \
       --argjson retrieval "$RETRIEVAL_AGENT" \
       --argjson reviewer "$REVIEWER_AGENT" \
+      --argjson orchestrator "$ORCHESTRATOR_AGENT" \
+      --argjson coder "$CODER_AGENT" \
+      --argjson ha_writer "$HA_WRITER_AGENT" \
       --slurpfile assistfile /etc/assist-agent.json \
       --slurpfile retrievalfile /etc/retrieval-agent.json \
-      --slurpfile reviewerfile /etc/reviewer-agent.json '
+      --slurpfile reviewerfile /etc/reviewer-agent.json \
+      --slurpfile orchestratorfile /etc/orchestrator-agent.json \
+      --slurpfile coderfile /etc/coder-agent.json \
+      --slurpfile ha_writerfile /etc/ha-writer-agent.json '
         def items($v): ($v // []) | if type == "array" then .[] else empty end;
         def managed_rules:
-          [ {action:"shell", resource:"*"},
-            {action:"shell", resource:"*secrets.yaml*"},
+          [ {action:"shell", resource:"*secrets.yaml*"},
             {action:"shell", resource:"*/.storage*"},
             {action:"shell", resource:"*/.config/opencode/*"},
             {action:"shell", resource:"*/.local/share/opencode/*"},
@@ -415,7 +445,6 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
             {action:"shell", resource:"*/.opencode-client.env*"},
             {action:"shell", resource:"*/.bash_history*"},
             {action:"shell", resource:"*/data/options.json*"},
-            {action:"edit",  resource:"/config/*"},
             {action:"edit",  resource:"/config/secrets.yaml"},
             {action:"edit",  resource:"/config/.storage/*"},
             {action:"edit",  resource:"/data/*"},
@@ -447,7 +476,11 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
             # supprime et il n est plus emis (le motif sans slash le couvre).
             {action:"shell", resource:"*.opencode/*"} ];
         def is_managed($r):
-          any(managed_rules[]; .action == $r.action and .resource == $r.resource);
+          ((any(managed_rules[]; .action == $r.action and .resource == $r.resource)
+            and ($deny_secrets or $r.effect == "deny"
+                 or ($r.action == "read" and $r.resource == "/data/home/.opencode/plan/*" and $r.effect == "allow")))
+           or ($r.action == "shell" and $r.resource == "*" and $r.effect == "ask")
+           or ($r.action == "edit" and $r.resource == "/config/*" and $r.effect == "ask"));
 
         def managed_policies:
           [ {action:"tool.use", resource:"read:/config/secrets.yaml"},
@@ -502,6 +535,26 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
             {action:"tool.use", resource:"shell:*/share/opencode/.opencode/*"} ];
         def is_managed_policy($p):
           any(managed_policies[]; .action == $p.action and .resource == $p.resource);
+
+        # hardening_ask_shell : convertit en ask les allow shell de l agent, sur
+        # place. Les deny restent apres et gagnent ; pour l orchestrateur, une
+        # commande hors liste blanche reste deny. Agents reecrits a chaque
+        # demarrage, donc option off restaure la source.
+        def with_ask_shell($obj):
+          if (($obj.permissions // []) | type) == "array" then
+            $obj | .permissions = [ .permissions[]
+              | if (.action == "shell" and .effect == "allow") then .effect = "ask" else . end ]
+          else $obj end;
+
+        # Ne pas exposer une route subagent vers un agent desactive.
+        def gate_subagents($obj):
+          $obj | .permissions = [ (.permissions // [])[] | select(
+            (.action != "subagent")
+            or (.resource == "retrieval" and $retrieval)
+            or (.resource == "reviewer" and $reviewer)
+            or (.resource == "coder" and $coder)
+            or (.resource == "ha-writer" and $ha_writer)
+          ) ];
 
         # Chemins ajoutes via hardening_deny_paths
         def extra_perms($paths):
@@ -564,6 +617,8 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
         | (if ($rules | length) > 0 then .permissions = $rules else del(.permissions) end)
         | (if ($pol | length) > 0 then .policies = $pol else del(.policies) end)
         | (if $agent != "" then .default_agent = $agent else . end)
+        # Coherence : un orchestrator desactive ne reste pas l agent par defaut.
+        | (if ($orchestrator | not) and (.default_agent == "orchestrator") then .default_agent = "plan" else . end)
         | (if $model != "" then .model = $model else . end)
         | (if $assist and ($assistfile | length) > 0 then
              .agents.assist = $assistfile[0]
@@ -574,6 +629,24 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
         | (if $reviewer and ($reviewerfile | length) > 0 then
              .agents.reviewer = $reviewerfile[0]
            else del(.agents.reviewer) end)
+        | (if $orchestrator and ($orchestratorfile | length) > 0 then
+             .agents.orchestrator = gate_subagents($orchestratorfile[0])
+           else del(.agents.orchestrator) end)
+        | (if $coder and ($coderfile | length) > 0 then
+             .agents.coder = $coderfile[0]
+           else del(.agents.coder) end)
+        | (if $ha_writer and ($ha_writerfile | length) > 0 then
+             .agents["ha-writer"] = $ha_writerfile[0]
+           else del(.agents["ha-writer"]) end)
+        # Le ask global (permissions racine) couvre plan/build et les agents sans
+        # regle shell. Pour orchestrator et coder, seuls agents a declarer leur
+        # propre allow shell, l option convertit ces allow en ask sur place : les
+        # deny restent et gagnent. Reecrits a chaque demarrage, donc option off
+        # restaure la source. Les agents utilisateur ne sont pas modifies.
+        | (if $ask_shell then
+             (if (.agents.orchestrator // null) != null then .agents.orchestrator |= with_ask_shell(.) else . end)
+             | (if (.agents.coder // null) != null then .agents.coder |= with_ask_shell(.) else . end)
+           else . end)
         | (if (.agents // {}) == {} then del(.agents) else . end)
       ' "$CFG" > "$CFG.tmp"; then
       mv "$CFG.tmp" "$CFG"
@@ -630,6 +703,9 @@ if [ "$SEED_AGENTS_MD" = "true" ] && [ ! -f /share/opencode/AGENTS.md ]; then
   lecture ciblee tout chiffre ou numero de ligne que tu repetes.
 - Pour une relecture adversariale, utilise le sous-agent `reviewer` sur un corpus
   fixe ; il juge, il n'execute pas les tests.
+- Les agents `orchestrator`, `coder` et `ha-writer` sont fournis par l'app :
+  l'orchestrator route, le coder ecrit, le ha-writer appelle un service approuve.
+  Pour l'utiliser par defaut : option `default_agent: orchestrator`.
 - `/share/opencode` = espace de travail, `/config` = configuration Home Assistant,
   `/data` = etat prive de l'app.
 

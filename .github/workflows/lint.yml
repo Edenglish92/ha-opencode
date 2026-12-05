@@ -35,6 +35,11 @@ jobs:
         uses: ludeeus/action-shellcheck@00cae500b08a931fb5698e11e79bfbd38e612a38  # 2.0.0
         with:
           scandir: "./deploy"
+      - name: ShellCheck gate scripts
+        uses: ludeeus/action-shellcheck@00cae500b08a931fb5698e11e79bfbd38e612a38  # 2.0.0
+        with:
+          scandir: "./scripts"
+          additional_files: ".githooks/pre-commit"
 
   hadolint:
     name: Hadolint
@@ -165,3 +170,71 @@ jobs:
       - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e  # v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  review-gate:
+    name: Review gate
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - name: Check the review receipt
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          PR_ACTOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          set -uo pipefail
+          base="origin/$BASE_REF"
+          git fetch --no-tags origin "$BASE_REF"
+          # Exclusion etroite : ouvreur bot ET tous les commits ecrits par un bot.
+          # Un humain peut forger un e-mail de bot ; il faut les deux conditions.
+          bot_authors='^([0-9]+\+)?(dependabot\[bot\]|github-actions\[bot\])@users\.noreply\.github\.com$'
+          bot_actor=false
+          case "$PR_ACTOR" in
+            'dependabot[bot]'|'github-actions[bot]') bot_actor=true ;;
+          esac
+          authors="$(git log --format='%ae' "$base..HEAD" | sort -u)"
+          all_bot=false
+          if [ -n "$authors" ] && ! printf '%s\n' "$authors" | grep -qEv "$bot_authors"; then
+            all_bot=true
+          fi
+          if [ "$bot_actor" = true ] && [ "$all_bot" = true ]; then
+            echo "Bot-opened pull request with only bot commits: maintainer review, no receipt required."
+            exit 0
+          fi
+          diff_file="$(mktemp)"
+          if ! git diff --no-color --no-ext-diff --no-textconv --no-renames --full-index --unified=3 --src-prefix=a/ --dst-prefix=b/ --diff-algorithm=myers "$base...HEAD" -- . ':(exclude).review-gate' > "$diff_file"; then
+            echo "::error::git diff failed."
+            exit 1
+          fi
+          if [ ! -s "$diff_file" ]; then
+            echo "no code change outside .review-gate: nothing to review"
+            exit 0
+          fi
+          hash="$(sha256sum "$diff_file" | cut -d' ' -f1)"
+          receipt=".review-gate/$hash.json"
+          echo "diff hash: $hash"
+          if [ ! -f "$receipt" ]; then
+            echo "::error::No review receipt for this diff ($receipt). Run scripts/review-gate.sh on the branch."
+            exit 1
+          fi
+          verdict="$(jq -r '.verdict // empty' "$receipt")"
+          session="$(jq -r '.session // empty' "$receipt")"
+          if [ "$verdict" != "PASS" ]; then
+            echo "::error::The review verdict is '$verdict', not PASS."
+            exit 1
+          fi
+          case "$session" in
+            ses_*) ;;
+            *) echo "::error::The receipt has no reviewer session id."; exit 1 ;;
+          esac
+          receipt_hash="$(jq -r '.hash // empty' "$receipt")"
+          if [ "$receipt_hash" != "$hash" ]; then
+            echo "::error::The receipt hash ($receipt_hash) does not match this diff ($hash)."
+            exit 1
+          fi
+          echo "Review receipt OK: $receipt"

@@ -1,5 +1,5 @@
 name: OpenCode VS Code Tunnel
-version: "0.10.0"
+version: "0.11.0"
 slug: opencode_vscode
 description: VS Code tunnel (GitHub auth) and OpenCode server on Home Assistant
 url: https://github.com/Edenglish92/ha-opencode/tree/main/opencode_vscode
@@ -32,6 +32,9 @@ options:
   assist_agent_enabled: true
   retrieval_agent_enabled: true
   reviewer_agent_enabled: true
+  orchestrator_agent_enabled: true
+  coder_agent_enabled: true
+  ha_writer_agent_enabled: true
 schema:
   tunnel_name: str
   accept_license: bool
@@ -51,3 +54,6 @@ schema:
   assist_agent_enabled: bool
   retrieval_agent_enabled: bool
   reviewer_agent_enabled: bool
+  orchestrator_agent_enabled: bool
+  coder_agent_enabled: bool
+  ha_writer_agent_enabled: bool

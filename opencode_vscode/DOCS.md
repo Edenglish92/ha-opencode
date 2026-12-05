@@ -66,15 +66,18 @@ Both apps can coexist: they have their own `/data`, and different default tunnel
 | `opencode_version` | text | `2.4.4` | OpenCode version to install. `latest` picks the highest stable `v2.x` release from the GitHub release list at start. |
 | `default_agent` | text | `plan` | Default agent written to `opencode.json`. Empty = key unchanged. |
 | `default_model` | text | empty | Default model, as `provider/model` (e.g. `opencode-go/deepseek-v4.1-flash`). Empty = key unchanged. |
-| `hardening_deny_secrets` | boolean | `true` | Denies **read and write** on `secrets.yaml`, `.storage` and `/data` (only `~/.opencode/plan` stays reachable, for the Plan agent); also blocks, on the shell side, commands that mention those paths or the app's credential files (`~/.config/opencode`, `~/.local/share/opencode`, `~/.vscode/cli`, `~/.copilot`, `~/.git-credentials`, `~/.opencode-client.env`); disables the `grep` tool. Critical rules are also written as non-overridable *policies*. |
-| `hardening_ask_config_edit` | boolean | `false` | Asks for confirmation before any edit under `/config`. |
-| `hardening_ask_shell` | boolean | `false` | Asks for confirmation before any shell command. |
-| `hardening_deny_paths` | list | `[]` | Absolute paths denied for read and write, for secrets outside `secrets.yaml` (e.g. `/config/zigbee2mqtt/configuration.yaml`, `/config/esphome/secrets.yaml`). Applied through non-overridable policies; removing a path removes its rules on the next start. |
+| `hardening_deny_secrets` | boolean | `true` | Denies **read and write** on `secrets.yaml`, `.storage` and the listed `/data` paths (options, OpenCode config/state, credentials, history; only `~/.opencode/plan` stays reachable, for the Plan agent); the broad `/data` permission is a guardrail, not a boundary. Also blocks, on the shell side, commands that mention those paths or the app's credential files (`~/.config/opencode`, `~/.local/share/opencode`, `~/.vscode/cli`, `~/.copilot`, `~/.git-credentials`, `~/.opencode-client.env`); disables the `grep` tool. Critical rules are also written as non-overridable *policies*. |
+| `hardening_ask_config_edit` | boolean | `false` | Asks for confirmation before any edit under `/config` by the agents **other than `coder`**. The `coder` always asks for a `/config` edit, whatever this option: it is a rule of the agent, not of the option. |
+| `hardening_ask_shell` | boolean | `false` | Poses a **global** `shell *` ask rule, which covers `plan`, `build` and any agent without a shell rule. The shell `allow` rules of `orchestrator` and `coder` are turned into `ask`; their `deny` rules stay after and win, so an orchestrator command outside its whitelist stays denied. A user agent that allows the shell itself keeps its `allow`: the option is a default, not a barrier. No user agent is modified, and nothing persists when the option is turned off. |
+| `hardening_deny_paths` | list | `[]` | Absolute paths denied for read and write, for secrets outside `secrets.yaml` (e.g. `/config/zigbee2mqtt/configuration.yaml`, `/config/esphome/secrets.yaml`). Applied through non-overridable policies; removing a path removes its rules on the next start. A literal path covers only that path: use a glob (`/config/private/*`) to cover a directory. |
 | `seed_agents_md` | boolean | `true` | Creates `/share/opencode/AGENTS.md` on first start **if absent**; never overwrites it. |
 | `install_opencode_extension` | boolean | `true` | Installs the **OpenCode V2** VS Code extension in the server on first start if missing. |
 | `assist_agent_enabled` | boolean | `true` | Provisions the **`assist`** agent (read-only, 13 read-only MCP tools) in `opencode.json`. |
-| `retrieval_agent_enabled` | boolean | `true` | Provisions the read-only **`retrieval`** subagent (documentary and configuration search: `read`, `glob`, `skill`, `external_directory`; no shell, edit, MCP or subagents). |
+| `retrieval_agent_enabled` | boolean | `true` | Provisions the read-only **`retrieval`** subagent (documentary, configuration and public web search: `read`, `glob`, `skill`, `external_directory`, `webfetch` on `https://*`, `websearch`; no shell, edit, MCP or subagents; `steps: 15`). |
 | `reviewer_agent_enabled` | boolean | `true` | Provisions the read-only **`reviewer`** subagent (adversarial review on a fixed corpus, `steps: 12`; no shell, edit, MCP or subagents). |
+| `orchestrator_agent_enabled` | boolean | `true` | Provisions the **`orchestrator`** primary (routes search/review/writes/HA; verifies; it does not use edit or a service call, and its diagnostic shell is a filter). It is available but **not** the default: set `default_agent: orchestrator` to use it. |
+| `coder_agent_enabled` | boolean | `true` | Provisions the **`coder`** subagent (edits code, scripts and YAML; `/config` edits ask; shell allowed; no MCP write). |
+| `ha_writer_agent_enabled` | boolean | `true` | Provisions the **`ha-writer`** subagent (one approved `ha_call_service`, reads state before/after; no edit or shell). |
 
 The password and the MCP URL are never shown in the logs.
 
@@ -263,7 +266,7 @@ The app provisions a dedicated OpenCode agent, **`assist`**, in `/data/home/.con
 
 The agent is usable directly in OpenCode (agent selector, `opencode run --agent assist`). To use it from **Assist**, the `opencode_assist` component described below creates the `conversation.opencode_assist` entity.
 
-The app **owns** the `agents.assist` key: it is rewritten at every start and removed when `assist_agent_enabled` is `false`. Other user-defined agents are preserved.
+The app **owns** the `agents.assist` key: it is rewritten at every start and removed when `assist_agent_enabled` is `false`. Other user-defined agents are preserved and never modified by `hardening_ask_shell`.
 
 ### Conversation integration (optional)
 
@@ -295,19 +298,70 @@ Two read-only subagents are provisioned in `opencode.json`, like `assist`:
 
 | Agent | Purpose | Tools |
 | --- | --- | --- |
-| `retrieval` | Find a verifiable fact in the workspace, `/config` or the app documentation and cite it (path, section, line). | `read`, `glob`, `skill`, `external_directory`; no `shell`, `edit`, MCP or subagents. |
-| `reviewer` | Adversarial review of a diff, a script or a claim, on a fixed corpus. | the same, plus `steps: 12` and a rule to read only the named files. |
+| `retrieval` | Find a verifiable fact in the workspace, `/config` or the app documentation and cite it (path, section, line). | `read`, `glob`, `skill`, `external_directory`, `webfetch` on `https://*`, `websearch`; no `shell`, `edit`, MCP or subagents; `steps: 15`. |
+| `reviewer` | Adversarial review of a diff, a script or a claim, on a fixed corpus. | `read`, `glob`, `skill`, `external_directory`; no `shell`, `edit`, MCP, subagents or web; `steps: 12`, and a rule to read only the named files. |
+
+`retrieval` can also open a public URL (a pull request, an issue, a
+documentation page) through `webfetch`, `https://` only, and search with
+`websearch`; it cites the URL and the date and treats the page as untrusted
+input ([ADR-0022](../docs/adr/0022-web-reading.md)).
 
 Both use `mode: subagent`: the parent launches them, they never write. The app
 **owns** `agents.retrieval` and `agents.reviewer`; the keys are rewritten at
 every start and removed when the matching option is `false`. Other user-defined
-agents are preserved. Remove any workspace agent with the same id: the app
-reserves these ids.
+agents are preserved, and `hardening_ask_shell` leaves them untouched. Remove any
+workspace agent with the same id: the app reserves these ids.
 
 A subagent report is a **claim, not evidence**. The parent verifies by a targeted
 read every figure or line number it repeats; the seeded `AGENTS.md` carries that
 rule. The decision, the measurement and its limits are in
 [ADR-0019](../docs/adr/0019-helper-agents.md).
+
+## Orchestrator and execution agents
+
+The app also provisions an **`orchestrator`** primary and two execution
+subagents, each behind its own option (default `true`):
+
+| Agent | Role | Tools |
+| --- | --- | --- |
+| `orchestrator` | Routes search to `retrieval`, review to `reviewer`, writes to `coder` and HA actions to `ha-writer`; verifies a report by reading; asks before a write. | `read`, `external_directory`, `subagent`, `question`, `skill`, MCP read-only, diagnostic shell whitelist (a filter, not a sandbox); no `edit`, no service call. |
+| `coder` | Applies a precise change in the workspace, the app repository or `/config`. | `read`, `glob`, `external_directory`, `skill`, `edit`, shell; HA reads; `/config` edits **ask**; no MCP write. |
+| `ha-writer` | Calls the one approved Home Assistant service. | `ha_call_service`, `ha_get_state`, `ha_get_entity`, `ha_get_skill_guide`; no edit, no shell. |
+
+The app owns `agents.orchestrator`, `agents.coder` and `agents["ha-writer"]`;
+the keys are rewritten at every start and removed when the option is `false`.
+Other user-defined agents are preserved, and `hardening_ask_shell` leaves them
+untouched: it poses a global ask and, for `orchestrator`/`coder` only, turns
+their shell `allow` rules into `ask`; their `deny` rules stay after and win.
+
+**The app default agent remains `plan`.** The orchestrator is opt-in: set
+`default_agent: orchestrator` in the app options to use it, or select it in the
+session. A subagent report is a claim, not evidence: the orchestrator verifies a
+figure or a line number by reading it before repeating it.
+
+The orchestrator can read integration entries (`ha_get_integration`) but cannot
+change them. Entry reloads go through `ha-writer` and
+`homeassistant.reload_config_entry`; an integration's debug log level stays a
+user click.
+
+The `coder` has `shell`, so its `edit` permission is not a boundary: the
+orchestrator's approval is. The same holds for `ha-writer`: `ha_call_service`
+covers every service. The shell whitelist of the orchestrator is a filter, not a
+sandbox: the orchestrator is instructed not to write, but a crafted whitelisted
+command can still pass. See [ADR-0020](../docs/adr/0020-orchestrator.md) for the
+decision, the measurement and its limits.
+
+Both apps share one image, so the same `run.sh` provisions the agents; only the
+option defaults differ. In the **read-only** app, `coder_agent_enabled` and
+`ha_writer_agent_enabled` default to `false`: that profile targets consultation
+and API reads, and the two write agents are opt-in there. `orchestrator`,
+`retrieval` and `reviewer` remain available.
+
+The `RO_PROFILE` detection in `run.sh` (a read-only `/config` mount) is only a
+safety net for a **missing** option: the Supervisor normally writes every
+`config.yaml` default into `options.json`, so the `null` branch is not the usual
+path. The read-only profile is the only one that ships `coder` and `ha-writer` at
+`false`; the standard profile ships them at `true`.
 
 ## Security
 
@@ -353,6 +407,7 @@ cosign verify-attestation ghcr.io/edenglish92/amd64-opencode-vscode-tunnel:<vers
 - **Download integrity**: both binaries are checked against the `sha256` published by the vendor (release asset digest from GitHub for OpenCode, VS Code update API for the CLI) before extraction. A mismatch rejects the archive and keeps the installed binary; on first start, a mismatch stops the app.
 - **App update**: after changing `config.yaml`, `Check for updates` then `Update`. For a code change without a version change, `Rebuild`.
 - **Versions**: both apps share the same image and the same version; the monthly workflow updates both `config.yaml` files.
+- **Review gate (repository)**: `bash scripts/install-review-gate.sh [--force]` points `core.hooksPath` at `.githooks`. Once `core.hooksPath` is set, git ignores any hook in `.git/hooks`: the installer lists them and refuses without `--force`, which proceeds after a warning. The hook hashes the index diff, CI the commit tree: use a full commit, or `scripts/review-gate.sh range <base>` then amend with the receipt (ADR-0021).
 - **Backups**: HA backups include the app data (`/data`), hence OpenCode sessions and configuration.
 
 ## Troubleshooting

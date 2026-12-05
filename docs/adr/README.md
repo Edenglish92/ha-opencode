@@ -55,3 +55,6 @@ Four digits, assigned at creation, never reused. No file is deleted.
 | [0017](0017-latest-resolution.md) | `latest` means the highest stable v2 release | accepted | 2026-12-03 |
 | [0018](0018-weekly-opencode-refresh.md) | The pinned OpenCode default is refreshed weekly by pull request | accepted | 2026-12-03 |
 | [0019](0019-helper-agents.md) | Two read-only helper agents (`retrieval`, `reviewer`) are provisioned by the app | accepted | 2026-12-05 |
+| [0020](0020-orchestrator.md) | An optional orchestrator and two execution agents are provisioned by the app | accepted | 2026-12-05 |
+| [0021](0021-review-gate.md) | A review gate binds a commit and a pull request to a reviewer verdict | accepted | 2026-12-05 |
+| [0022](0022-web-reading.md) | The `retrieval` helper reads the public web (`webfetch`, `websearch`) | accepted | 2026-12-05 |

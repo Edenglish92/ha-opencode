@@ -25,6 +25,9 @@ RUN apt-get update \
 COPY config/assist-agent.json /etc/assist-agent.json
 COPY config/retrieval-agent.json /etc/retrieval-agent.json
 COPY config/reviewer-agent.json /etc/reviewer-agent.json
+COPY config/orchestrator-agent.json /etc/orchestrator-agent.json
+COPY config/coder-agent.json /etc/coder-agent.json
+COPY config/ha-writer-agent.json /etc/ha-writer-agent.json
 COPY run.sh /run.sh
 RUN chmod +x /run.sh
 
