@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.11.0
+
+- The app provisions an optional **`orchestrator`** primary and two execution
+  subagents: **`coder`** (edits code, scripts and YAML; `/config` edits ask;
+  shell allowed) and **`ha-writer`** (one approved `ha_call_service`, no edit).
+  The orchestrator routes search to `retrieval`, review to `reviewer`, writes to
+  `coder` and HA actions to `ha-writer`; it does not use edit or a service call
+  (its diagnostic shell is a filter), asks before an action, and verifies a
+  subagent claim by reading. Each has its own option
+  (default `true` in the standard app; the read-only app ships `coder` and
+  `ha-writer` disabled); the app default agent remains `plan` — set
+  `default_agent: orchestrator` to use it. The seeded `AGENTS.md` mentions the
+  three. The orchestrator reads integration entries (`ha_get_integration`) but
+  not their configuration: an entry reload goes through `ha-writer` and
+  `homeassistant.reload_config_entry`, and changing an integration's debug log
+  level stays a user click. ADR: 0020.
+- Repository: a **review gate**. A local pre-commit hook runs `reviewer` on the
+  branch diff against its merge-base and fails closed: it blocks on a
+  `REVIEW_GATE: BLOCK` verdict, a missing marker, an unavailable reviewer or an
+  invalid receipt, and only a `PASS` carrying a reviewer session writes a
+  receipt under `.review-gate/`. The `Review gate` CI job requires a receipt
+  whose hash matches the pull request diff; `--no-verify` bypasses the hook
+  locally but not CI. Automated pull requests (Dependabot, refresh workflows)
+  are excluded; their review remains the maintainer's. ADR: 0021.
+- The **`retrieval`** helper reads the public web through `webfetch` (`https://`
+  only) and `websearch`: it can open a public PR, an issue or a documentation URL
+  and cite it. Web content is untrusted; private GitHub content needs the
+  authenticated wrapper (planned, separate). ADR: 0022.
+- With **`hardening_ask_shell`**, the app poses a **global** `shell *` ask rule,
+  which covers `plan`, `build` and any agent without a shell rule. The shell
+  `allow` rules of `orchestrator` and `coder` are turned into `ask`; their `deny`
+  rules stay after and win, so an orchestrator command outside its whitelist
+  stays denied. User agents are not modified, and nothing persists when the
+  option is turned off.
+
 ## 0.10.0
 
 - Two read-only helper agents are now provisioned with the app, like `assist`:

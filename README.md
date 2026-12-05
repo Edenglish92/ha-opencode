@@ -26,7 +26,8 @@
 | 🔐 **Password protected** | The OpenCode API requires Basic auth (`opencode` + your password). The app refuses to start without it. |
 | 🧩 **Home Assistant MCP** | Point `ha_mcp_url` at your `ha-mcp` server and the assistant can drive Home Assistant. |
 | 🗣️ **Smarter Assist** | Optional conversation agent: OpenCode + Haiku answers with real tool use — states, history, logs, configuration — instead of the native fixed intents. Read-only by design. |
-| 🔎 **Helper agents** | Two read-only subagents, app-provisioned and option-controlled: `retrieval` for documentary and configuration search, `reviewer` for adversarial review on a fixed corpus. |
+| 🔎 **Helper agents** | Two read-only subagents, app-provisioned and option-controlled: `retrieval` for documentary and configuration search, public web pages included, `reviewer` for adversarial review on a fixed corpus. |
+| 🧭 **Orchestrator (opt-in)** | Optional primary that routes to `retrieval`, `reviewer`, `coder` and `ha-writer`; it verifies reports and asks before writing. Set `default_agent: orchestrator`. |
 | 🔌 **Extension included** | The OpenCode V2 extension is installed into the VS Code server on first start (disable with `install_opencode_extension`). |
 | 📱 **Companion app ready** | Pair the OpenCode mobile app with `opencode-pair` (link + QR code). |
 | 🛠️ **Config access** | Two profiles from one image: `/config` read-write (recommended, with hardening) or **read-only** for API-only use. |
@@ -102,15 +103,18 @@ Administrators only by default. One OpenCode session per HA conversation (6 h TT
 | `opencode_version` | `2.4.4` | OpenCode version to install, or `latest` (highest stable v2 release). |
 | `default_agent` | `plan` | Default agent written to `opencode.json`. Empty leaves the key unchanged. |
 | `default_model` | — | Default model id, e.g. `opencode-go/deepseek-v4.1-flash`. Empty leaves the key unchanged. |
-| `hardening_deny_secrets` | `true` | Deny reading and editing `secrets.yaml`, `.storage` and `/data`; deny shell commands that mention those paths or the app's credential files (`~/.config/opencode`, `~/.local/share/opencode`, `~/.vscode/cli`, `~/.copilot`, `~/.git-credentials`, `~/.opencode-client.env`); disable the `grep` tool. The critical ones are also written as non-overridable policies. |
-| `hardening_ask_config_edit` | `false` | Ask for approval before any edit under `/config`. |
-| `hardening_ask_shell` | `false` | Ask for approval before shell commands. |
-| `hardening_deny_paths` | `[]` | Absolute paths refused in read and write, for secrets that live outside `secrets.yaml` (e.g. `/config/zigbee2mqtt/configuration.yaml`, `/config/esphome/secrets.yaml`). Applied through non-overridable policies; removing a path cleans its rules up at the next start. |
+| `hardening_deny_secrets` | `true` | Deny reading and editing `secrets.yaml`, `.storage` and the listed `/data` paths (options, OpenCode config/state, credentials, history; the broad `/data` permission is a guardrail, not a boundary); deny shell commands that mention those paths or the app's credential files (`~/.config/opencode`, `~/.local/share/opencode`, `~/.vscode/cli`, `~/.copilot`, `~/.git-credentials`, `~/.opencode-client.env`); disable the `grep` tool. The critical ones are also written as non-overridable policies. |
+| `hardening_ask_config_edit` | `false` | Ask for approval before any edit under `/config` by agents other than `coder` (the `coder` always asks there). |
+| `hardening_ask_shell` | `false` | Pose a global `shell *` ask rule; the shell `allow` rules of `orchestrator` and `coder` are turned into `ask`, their `deny` rules stay after and win (an orchestrator command outside its whitelist stays denied). User agents are not modified: an explicit `allow` of an agent wins. Nothing persists when the option is off. |
+| `hardening_deny_paths` | `[]` | Absolute paths refused in read and write, for secrets that live outside `secrets.yaml` (e.g. `/config/zigbee2mqtt/configuration.yaml`, `/config/esphome/secrets.yaml`). Applied through non-overridable policies; removing a path cleans its rules up at the next start. A literal path covers only that path: use a glob (`/config/private/*`) to cover a directory. |
 | `seed_agents_md` | `true` | Create `/share/opencode/AGENTS.md` on first start if missing (never overwritten). |
 | `install_opencode_extension` | `true` | Install the OpenCode V2 VS Code extension into the server on first start if missing. |
 | `assist_agent_enabled` | `true` | Provision the read-only `assist` agent (Home Assistant, 13 read-only MCP tools) in `opencode.json`. |
-| `retrieval_agent_enabled` | `true` | Provision the read-only `retrieval` subagent (documentary and configuration search; no shell, edit or MCP). |
+| `retrieval_agent_enabled` | `true` | Provision the read-only `retrieval` subagent (documentary and configuration search, public web pages included; `read`, `glob`, `skill`, `external_directory`, `webfetch`, `websearch`; no shell, edit or MCP). |
 | `reviewer_agent_enabled` | `true` | Provision the read-only `reviewer` subagent (adversarial review on a fixed corpus; no shell, edit or MCP). |
+| `orchestrator_agent_enabled` | `true` | Provision the `orchestrator` primary (routes search, review, writes and HA actions; verifies; it does not use edit or a service call, and its diagnostic shell is a filter). Not the default: set `default_agent: orchestrator`. |
+| `coder_agent_enabled` | `true` | Provision the `coder` subagent (edits code, scripts and YAML; `/config` edits ask; shell allowed). |
+| `ha_writer_agent_enabled` | `true` | Provision the `ha-writer` subagent (one approved Home Assistant service call; no edit or shell). |
 | `accept_license` | `true` | Accept the VS Code Server license terms. |
 
 📖 Full reference, paths, pairing, MCP and troubleshooting: **[opencode_vscode/DOCS.md](opencode_vscode/DOCS.md)**.
@@ -232,6 +236,7 @@ Client (VS Code)        ──► Microsoft dev tunnel    ──► code tunnel
 
   The chain is explicit, because a commit pushed with `GITHUB_TOKEN` does **not** trigger workflows: the refresh job dispatches Lint on the new commit, Lint must pass, and only then does Build publish the image for `amd64` and `aarch64`. A manual Build run is accepted only for a commit that already has a successful Lint run, and a final job fails if the version tag is missing from the registry. To re-run after a failure: `gh workflow run lint.yml --ref main` (or re-run the failed Build job from the Actions tab).
 - **Changelog**: `CHANGELOG.md` is mirrored into each app folder, because the Home Assistant update dialog reads it there. CI fails if the copies diverge.
+- **Review gate (repository)**: `bash scripts/install-review-gate.sh [--force]` sets `core.hooksPath=.githooks`. Existing `.git/hooks` are then ignored: the installer lists them and refuses without `--force`.
 - **Backups**: Home Assistant backups include the app's `/data` (sessions, configuration, tunnel auth).
 - **Changelog**: [CHANGELOG.md](CHANGELOG.md), and the [releases](https://github.com/Edenglish92/ha-opencode/releases) carry the same notes.
 

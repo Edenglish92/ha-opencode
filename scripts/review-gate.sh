@@ -1,0 +1,174 @@
+#!/usr/bin/env bash
+# Review gate: relit un diff avec l'agent `reviewer` et bloque si le verdict est
+# BLOCK (ou si la revue est indisponible). Un reçu lié au hash du diff est écrit
+# dans .review-gate/ et committé ; le job CI `Review gate` vérifie le diff de la
+# PR (merge-base -> head), pas chaque commit.
+#
+# Usage :
+#   bash scripts/review-gate.sh precommit          # diff branche vs merge-base (hook)
+#   bash scripts/review-gate.sh range origin/main  # diff commite vs base (manuel)
+#
+# Le hash exclut .review-gate/ pour que le reçu puisse être ajouté au commit.
+#
+# Portee du hash : le hook hache le diff de l'INDEX, la CI hache l'arbre du
+# COMMIT ; les deux coincident pour un commit complet. Un commit partiel
+# (`git commit -- <chemins>`) fait hacher a la CI un sous-ensemble : le recu ne
+# correspond plus. Preferer un commit complet, ou lancer
+# `bash scripts/review-gate.sh range <base>` apres le commit, puis amender avec
+# le recu.
+set -uo pipefail
+umask 077
+
+REPO="$(git rev-parse --show-toplevel 2>/dev/null)" || {
+  echo "review-gate: hors d'un depot git" >&2
+  exit 1
+}
+cd "$REPO" || exit 1
+
+MODE="${1:-precommit}"
+BASE="${2:-${REVIEW_GATE_BASE:-origin/main}}"
+case "$BASE" in
+  origin/*)
+    if ! git fetch --quiet --no-tags origin "${BASE#origin/}"; then
+      if git rev-parse --verify --quiet "$BASE^{commit}" >/dev/null; then
+        echo "review-gate: fetch impossible, base locale $BASE utilisee (diff peut etre perime)" >&2
+      else
+        echo "review-gate: base $BASE absente — fetch impossible et aucune reference locale : commit bloque" >&2
+        exit 1
+      fi
+    fi
+    ;;
+esac
+case "$MODE" in
+  precommit)
+    mb="$(git merge-base HEAD "$BASE" 2>/dev/null)" || {
+      echo "review-gate: merge-base introuvable avec $BASE — commit bloque" >&2
+      exit 1
+    }
+    DIFF=(--cached "$mb") ; LABEL="precommit vs $BASE"
+    ;;
+  range)
+    DIFF=("$BASE"...HEAD) ; LABEL="$BASE...HEAD"
+    ;;
+  *) echo "usage: $0 [precommit|range] [base]" >&2; exit 2 ;;
+esac
+
+command -v jq >/dev/null || { echo "review-gate: jq introuvable" >&2; exit 1; }
+command -v opencode >/dev/null || { echo "review-gate: opencode introuvable — commit bloque" >&2; exit 1; }
+command -v timeout >/dev/null || { echo "review-gate: timeout introuvable — commit bloque" >&2; exit 1; }
+if command -v sha256sum >/dev/null 2>&1; then
+  hash_of() { sha256sum "$1" | cut -d' ' -f1; }
+elif command -v shasum >/dev/null 2>&1; then
+  hash_of() { shasum -a 256 "$1" | cut -d' ' -f1; }
+else
+  echo "review-gate: ni sha256sum ni shasum — commit bloque" >&2
+  exit 1
+fi
+
+tmp="$(mktemp /tmp/review-gate.XXXXXX)" || exit 1
+err="$(mktemp /tmp/review-gate-err.XXXXXX)" || exit 1
+GIT_DIFF=(--no-color --no-ext-diff --no-textconv --no-renames --full-index --unified=3 --src-prefix=a/ --dst-prefix=b/ --diff-algorithm=myers)
+git diff "${GIT_DIFF[@]}" "${DIFF[@]}" -- . ':(exclude).review-gate' >"$tmp" 2>"$err"
+rc=$?
+if [ "$rc" -ne 0 ]; then
+  echo "review-gate: git diff a echoue (code $rc) — commit bloque" >&2
+  tail -10 "$err" >&2
+  rm -f "$tmp" "$err"
+  exit 1
+fi
+if [ ! -s "$tmp" ]; then
+  echo "review-gate: diff vide — rien a relire"
+  rm -f "$tmp" "$err"
+  exit 0
+fi
+
+hash="$(hash_of "$tmp")"
+receipt=".review-gate/$hash.json"
+if [ -f "$receipt" ] && jq -e --arg h "$hash" '.verdict == "PASS" and .hash == $h and ((.session | type) == "string") and (.session | startswith("ses_"))' "$receipt" >/dev/null 2>&1; then
+  echo "review-gate: PASS (recu existant) — $receipt"
+  rm -f "$tmp" "$err"
+  if [ "$MODE" = "precommit" ]; then
+    if ! git add "$receipt"; then
+      echo "review-gate: indexation du recu impossible — commit bloque" >&2
+      exit 1
+    fi
+  fi
+  exit 0
+fi
+
+out="$(mktemp /tmp/review-gate-out.XXXXXX)" || exit 1
+out_err="$(mktemp /tmp/review-gate-out-err.XXXXXX)" || exit 1
+timeout "${REVIEW_GATE_TIMEOUT:-1200}" opencode run --agent reviewer --archived --format json \
+  --title "[review-gate] $hash" --file "$tmp" \
+  "Relis le diff joint. Cherche les defauts reels : erreur de logique, cas limite, permission trop large ou incoherente, contradiction avec le code ou la documentation, version incoherente. Pour chaque constat : fichier:ligne, gravite, pourquoi ca compte. Pas de style. Maximum 10 constats. Risques deja acceptes (ne pas les re-signaler comme bloquants) : le shell de l'orchestrateur est un filtre, pas un sandbox (ADR-0020) ; le coder a shell/edit larges ; le ha-writer peut appeler tout service ; read /data/* est un garde-fou ; webfetch https://* inclut l'HTTPS interne (ADR-0022) ; quand hardening_ask_shell est actif, une regle shell * ask globale est posee et les allow shell de orchestrator/coder sont convertis en ask ; leurs deny restent apres et gagnent, une commande hors liste blanche de l orchestrateur reste deny ; les agents utilisateur ne sont pas modifies. Signale une regression par rapport a ces decisions, pas la decision elle-meme. Termine par une ligne commencant par REVIEW_GATE: puis un espace et PASS ou BLOCK, sans autre texte. Ne modifie rien." \
+  >"$out" 2>"$out_err"
+rc=$?
+
+json_ok=1
+jq -e . "$out" >/dev/null 2>&1 || json_ok=0
+if [ "$json_ok" = "1" ]; then
+  text="$(jq -r 'select(.type == "text") | .part.text' "$out" 2>/dev/null | tail -n 100)"
+  session="$(jq -r 'select(.sessionID) | .sessionID' "$out" 2>/dev/null | head -1)"
+else
+  text=""
+  session=""
+fi
+last_line="$(printf '%s\n' "$text" | awk 'NF { line=$0 } END { print line }')"
+verdict="$(printf '%s\n' "$last_line" | sed -nE 's/^[[:space:]]*REVIEW_GATE:?[[:space:]]+(PASS|BLOCK)[[:space:]]*$/\1/p')"
+
+if [ "$rc" -ne 0 ] || [ "$json_ok" = "0" ] || [ -z "$verdict" ]; then
+  echo "review-gate: revue indisponible ou verdict absent (code $rc) — commit bloque" >&2
+  printf '%s\n' "$text" | tail -30 >&2
+  if [ -s "$out_err" ]; then tail -10 "$out_err" >&2; fi
+  rm -f "$tmp" "$err" "$out" "$out_err"
+  exit 1
+fi
+
+if [ "$verdict" = "BLOCK" ]; then
+  echo "review-gate: BLOCK ($LABEL)" >&2
+  printf '%s\n' "$text" | tail -50 >&2
+  rm -f "$tmp" "$err" "$out" "$out_err"
+  exit 1
+fi
+
+if [ -z "$session" ]; then
+  echo "review-gate: verdict PASS sans identifiant de session — commit bloque" >&2
+  rm -f "$tmp" "$err" "$out" "$out_err"
+  exit 1
+fi
+
+if ! mkdir -p .review-gate; then
+  echo "review-gate: repertoire .review-gate impossible — commit bloque" >&2
+  rm -f "$tmp" "$err" "$out" "$out_err"
+  exit 1
+fi
+
+if ! jq -n \
+  --arg hash "$hash" \
+  --arg session "$session" \
+  --arg text "$text" \
+  --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  '{verdict:"PASS", hash:$hash, session:$session, agent:"reviewer", created_at:$date, findings:$text}' \
+  > "$receipt"; then
+  echo "review-gate: ecriture du recu impossible — commit bloque" >&2
+  rm -f "$receipt" "$tmp" "$err" "$out" "$out_err"
+  exit 1
+fi
+
+if ! jq -e --arg h "$hash" '.verdict == "PASS" and .hash == $h and ((.session | type) == "string") and (.session | startswith("ses_"))' "$receipt" >/dev/null 2>&1; then
+  echo "review-gate: recu invalide — commit bloque" >&2
+  rm -f "$receipt" "$tmp" "$err" "$out" "$out_err"
+  exit 1
+fi
+
+if [ "$MODE" = "precommit" ]; then
+  if ! git add "$receipt"; then
+    echo "review-gate: indexation du recu impossible — commit bloque" >&2
+    rm -f "$tmp" "$err" "$out" "$out_err"
+    exit 1
+  fi
+fi
+
+echo "review-gate: PASS ($LABEL) — $receipt"
+rm -f "$tmp" "$err" "$out" "$out_err"
+exit 0

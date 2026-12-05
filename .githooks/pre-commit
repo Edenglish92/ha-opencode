@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Hook pre-commit du review gate. Installe par scripts/install-review-gate.sh.
+set -euo pipefail
+
+repo="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 1
+cd "$repo" || exit 1
+exec bash scripts/review-gate.sh precommit
