@@ -26,6 +26,7 @@
 | 🔐 **Password protected** | The OpenCode API requires Basic auth (`opencode` + your password). The app refuses to start without it. |
 | 🧩 **Home Assistant MCP** | Point `ha_mcp_url` at your `ha-mcp` server and the assistant can drive Home Assistant. |
 | 🗣️ **Smarter Assist** | Optional conversation agent: OpenCode + Haiku answers with real tool use — states, history, logs, configuration — instead of the native fixed intents. Read-only by design. |
+| 🔎 **Helper agents** | Two read-only subagents, app-provisioned and option-controlled: `retrieval` for documentary and configuration search, `reviewer` for adversarial review on a fixed corpus. |
 | 🔌 **Extension included** | The OpenCode V2 extension is installed into the VS Code server on first start (disable with `install_opencode_extension`). |
 | 📱 **Companion app ready** | Pair the OpenCode mobile app with `opencode-pair` (link + QR code). |
 | 🛠️ **Config access** | Two profiles from one image: `/config` read-write (recommended, with hardening) or **read-only** for API-only use. |
@@ -108,6 +109,8 @@ Administrators only by default. One OpenCode session per HA conversation (6 h TT
 | `seed_agents_md` | `true` | Create `/share/opencode/AGENTS.md` on first start if missing (never overwritten). |
 | `install_opencode_extension` | `true` | Install the OpenCode V2 VS Code extension into the server on first start if missing. |
 | `assist_agent_enabled` | `true` | Provision the read-only `assist` agent (Home Assistant, 13 read-only MCP tools) in `opencode.json`. |
+| `retrieval_agent_enabled` | `true` | Provision the read-only `retrieval` subagent (documentary and configuration search; no shell, edit or MCP). |
+| `reviewer_agent_enabled` | `true` | Provision the read-only `reviewer` subagent (adversarial review on a fixed corpus; no shell, edit or MCP). |
 | `accept_license` | `true` | Accept the VS Code Server license terms. |
 
 📖 Full reference, paths, pairing, MCP and troubleshooting: **[opencode_vscode/DOCS.md](opencode_vscode/DOCS.md)**.

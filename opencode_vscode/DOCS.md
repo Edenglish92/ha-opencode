@@ -73,6 +73,8 @@ Both apps can coexist: they have their own `/data`, and different default tunnel
 | `seed_agents_md` | boolean | `true` | Creates `/share/opencode/AGENTS.md` on first start **if absent**; never overwrites it. |
 | `install_opencode_extension` | boolean | `true` | Installs the **OpenCode V2** VS Code extension in the server on first start if missing. |
 | `assist_agent_enabled` | boolean | `true` | Provisions the **`assist`** agent (read-only, 13 read-only MCP tools) in `opencode.json`. |
+| `retrieval_agent_enabled` | boolean | `true` | Provisions the read-only **`retrieval`** subagent (documentary and configuration search: `read`, `glob`, `skill`, `external_directory`; no shell, edit, MCP or subagents). |
+| `reviewer_agent_enabled` | boolean | `true` | Provisions the read-only **`reviewer`** subagent (adversarial review on a fixed corpus, `steps: 12`; no shell, edit, MCP or subagents). |
 
 The password and the MCP URL are never shown in the logs.
 
@@ -286,6 +288,26 @@ The repository also ships the `opencode_assist` HA component, which connects Ass
 Administrators only by default. One OpenCode session per HA conversation (6 h TTL), 60 s response timeout. Removal: `deploy/install-assist.sh --uninstall` then restart.
 
 On failure, the agent answers with an explicit message: server unavailable, password rejected, or timeout.
+
+## Helper agents
+
+Two read-only subagents are provisioned in `opencode.json`, like `assist`:
+
+| Agent | Purpose | Tools |
+| --- | --- | --- |
+| `retrieval` | Find a verifiable fact in the workspace, `/config` or the app documentation and cite it (path, section, line). | `read`, `glob`, `skill`, `external_directory`; no `shell`, `edit`, MCP or subagents. |
+| `reviewer` | Adversarial review of a diff, a script or a claim, on a fixed corpus. | the same, plus `steps: 12` and a rule to read only the named files. |
+
+Both use `mode: subagent`: the parent launches them, they never write. The app
+**owns** `agents.retrieval` and `agents.reviewer`; the keys are rewritten at
+every start and removed when the matching option is `false`. Other user-defined
+agents are preserved. Remove any workspace agent with the same id: the app
+reserves these ids.
+
+A subagent report is a **claim, not evidence**. The parent verifies by a targeted
+read every figure or line number it repeats; the seeded `AGENTS.md` carries that
+rule. The decision, the measurement and its limits are in
+[ADR-0019](../docs/adr/0019-helper-agents.md).
 
 ## Security
 

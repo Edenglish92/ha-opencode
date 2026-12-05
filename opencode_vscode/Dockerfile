@@ -23,6 +23,8 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY config/assist-agent.json /etc/assist-agent.json
+COPY config/retrieval-agent.json /etc/retrieval-agent.json
+COPY config/reviewer-agent.json /etc/reviewer-agent.json
 COPY run.sh /run.sh
 RUN chmod +x /run.sh
 

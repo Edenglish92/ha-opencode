@@ -17,6 +17,8 @@ HARDEN_ASK_SHELL="$(jq -r 'if .hardening_ask_shell == true then "true" else "fal
 SEED_AGENTS_MD="$(jq -r 'if .seed_agents_md == false then "false" else "true" end' "$OPTIONS")"
 INSTALL_OC_EXT="$(jq -r 'if .install_opencode_extension == false then "false" else "true" end' "$OPTIONS")"
 ASSIST_AGENT="$(jq -r 'if .assist_agent_enabled == false then "false" else "true" end' "$OPTIONS")"
+RETRIEVAL_AGENT="$(jq -r 'if .retrieval_agent_enabled == false then "false" else "true" end' "$OPTIONS")"
+REVIEWER_AGENT="$(jq -r 'if .reviewer_agent_enabled == false then "false" else "true" end' "$OPTIONS")"
 # Chemins sensibles propres a l'installation (fichiers de secrets d'autres
 # add-ons, par exemple) : refuses en lecture et en ecriture. Seuls les chemins
 # absolus sont acceptes ; les autres sont signales et ignores.
@@ -383,7 +385,9 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
    || [ "$EXTRA_COUNT" -gt 0 ] \
    || [ "$PREV_COUNT" -gt 0 ] \
    || [ "$ASSIST_AGENT" = "true" ] \
-   || { [ -f "$CFG" ] && jq -e '.agents.assist' "$CFG" >/dev/null 2>&1; }; then
+   || [ "$RETRIEVAL_AGENT" = "true" ] \
+   || [ "$REVIEWER_AGENT" = "true" ] \
+   || { [ -f "$CFG" ] && jq -e '.agents.assist // .agents.retrieval // .agents.reviewer' "$CFG" >/dev/null 2>&1; }; then
   if jq \
       --arg agent "$DEFAULT_AGENT_OPT" \
       --arg model "$DEFAULT_MODEL_OPT" \
@@ -393,7 +397,11 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
       --argjson extra_paths "$EXTRA_DENY_PATHS" \
       --argjson previous_paths "$EXTRA_DENY_PREVIOUS" \
       --argjson assist "$ASSIST_AGENT" \
-      --slurpfile assistfile /etc/assist-agent.json '
+      --argjson retrieval "$RETRIEVAL_AGENT" \
+      --argjson reviewer "$REVIEWER_AGENT" \
+      --slurpfile assistfile /etc/assist-agent.json \
+      --slurpfile retrievalfile /etc/retrieval-agent.json \
+      --slurpfile reviewerfile /etc/reviewer-agent.json '
         def items($v): ($v // []) | if type == "array" then .[] else empty end;
         def managed_rules:
           [ {action:"shell", resource:"*"},
@@ -560,6 +568,12 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
         | (if $assist and ($assistfile | length) > 0 then
              .agents.assist = $assistfile[0]
            else del(.agents.assist) end)
+        | (if $retrieval and ($retrievalfile | length) > 0 then
+             .agents.retrieval = $retrievalfile[0]
+           else del(.agents.retrieval) end)
+        | (if $reviewer and ($reviewerfile | length) > 0 then
+             .agents.reviewer = $reviewerfile[0]
+           else del(.agents.reviewer) end)
         | (if (.agents // {}) == {} then del(.agents) else . end)
       ' "$CFG" > "$CFG.tmp"; then
       mv "$CFG.tmp" "$CFG"
@@ -611,6 +625,11 @@ if [ "$SEED_AGENTS_MD" = "true" ] && [ ! -f /share/opencode/AGENTS.md ]; then
 - Avant une modification : cible, changement, effet attendu, retour arriere ;
   attendre l'accord explicite.
 - Apres une modification : verifier par une lecture ou un controle de sante.
+- Pour une recherche documentaire ou de configuration, delegue au sous-agent
+  `retrieval` ; son rapport est une allegation, pas une preuve : verifie par une
+  lecture ciblee tout chiffre ou numero de ligne que tu repetes.
+- Pour une relecture adversariale, utilise le sous-agent `reviewer` sur un corpus
+  fixe ; il juge, il n'execute pas les tests.
 - `/share/opencode` = espace de travail, `/config` = configuration Home Assistant,
   `/data` = etat prive de l'app.
 
