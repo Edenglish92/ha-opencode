@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.10.0
+
+- Two read-only helper agents are now provisioned with the app, like `assist`:
+  **`retrieval`** (documentary and configuration search: `read`, `glob`,
+  `skill`, `external_directory`; no shell, edit, MCP or subagents) and
+  **`reviewer`** (adversarial review on a fixed corpus, `steps: 12`, reads only
+  the named files). They are controlled by `retrieval_agent_enabled` and
+  `reviewer_agent_enabled` (default `true`); disabling removes only the matching
+  key. A subagent report is a claim, verified by the parent, and the seeded
+  `AGENTS.md` carries the delegation and review rules. ADR: 0019.
+
 ## 0.9.12
 
 - New weekly workflow **OpenCode refresh**: it resolves the highest stable
