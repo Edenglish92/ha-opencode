@@ -29,6 +29,8 @@ github-api.sh pr      <owner/repo> --head <branch> --base <branch> --title <text
 ```
 
 For `github-api.sh`, `--dry-run` is the default and `--apply` is explicit.
+The agent opens the pull request; merging into `main` stays a human decision:
+the wrapper exposes `read`, `comment` and `pr` only, never `merge`.
 
 ## Verifiable bounds
 
@@ -72,6 +74,8 @@ and the secrets are refused. This is not an isolation boundary.
   `fetch`, `checkout`, `switch` or push to `main`, and offers no push-only
   path.
 - Neither agent has direct `git`; both act only through their wrapper.
+- `github-api.sh` exposes no `merge` subcommand: opening a pull request is the
+  agent's last step, merging into `main` stays a human decision.
 
 ## Accepted risk
 

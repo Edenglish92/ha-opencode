@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Verifie les deux agents d'ecriture 0.11.2 :
+# Verifie les agents et la gate livres :
 #   - git-writer : un seul shell allow /etc/git-writer.sh ; aucun read/glob/
 #     external/edit/skill ; aucun git direct ;
 #   - github-writer : un seul shell allow /etc/github-api.sh ; deny git
 #     credential ; read limite a /share/opencode/* et /tmp/opencode/* (pas de
 #     read *, pas de glob), denies /etc, /proc, /config, /data et secrets apres
-#     les allows ; aucun edit, aucun skill.
+#     les allows ; aucun edit, aucun skill ; aucune sous-commande merge ;
+#   - docs-checker : read-only borne aux arbres /share/opencode et
+#     /share/ha-opencode, skill seul, aucun shell/edit/MCP/web/sous-agent ;
 #   - aucun --push dans le wrapper ni dans la documentation ; le bloc
 #     d'assainissement de l'environnement est present a l'identique dans les
 #     deux wrappers.
@@ -20,6 +22,7 @@ cd "$(git rev-parse --show-toplevel)"
 
 gw=opencode_vscode/config/git-writer-agent.json
 gh=opencode_vscode/config/github-writer-agent.json
+dc=opencode_vscode/config/docs-checker-agent.json
 fail=0
 
 err() {
@@ -72,7 +75,7 @@ expect_read_effect() {
   [ "$got" = "$want" ] || err "$label: '$path' -> $got (attendu $want)"
 }
 
-for f in "$gw" "$gh"; do
+for f in "$gw" "$gh" "$dc"; do
   if [ ! -f "$f" ]; then
     err "$f absent"
   elif ! jq -e . "$f" >/dev/null 2>&1; then
@@ -161,6 +164,66 @@ if [ "$fail" -eq 0 ]; then
   expect_read_effect "$gh" '/data/x' deny "github-writer read data"
   expect_read_effect "$gh" '/etc/passwd' deny "github-writer read etc"
   expect_read_effect "$gh" '/proc/self/environ' deny "github-writer read proc"
+
+  # --- docs-checker : lecture bornee aux deux arbres, aucune ecriture ------
+  jq -e '.mode == "subagent"' "$dc" >/dev/null || err "docs-checker: mode subagent attendu"
+  jq -e '.steps == 12' "$dc" >/dev/null || err "docs-checker: steps 12 attendu"
+  jq -e '.permissions[0] == {"action":"*","resource":"*","effect":"deny"}' "$dc" >/dev/null \
+    || err "docs-checker: deny global absent en tete"
+  # Aucun shell, edit, sous-agent, MCP ni web : uniquement read/glob/skill/
+  # external_directory, bornes plus bas.
+  jq -e '[.permissions[] | select(.action == "shell" or .action == "edit" or .action == "subagent" or (.action | startswith("ha-mcp_")) or (.action | startswith("web")))] | length == 0' "$dc" >/dev/null \
+    || err "docs-checker: shell/edit/MCP/web/sous-agent present"
+  jq -e '[.permissions[] | select(.action == "read" and .effect == "allow")] | length == 2' "$dc" >/dev/null \
+    || err "docs-checker: le read n'est pas limite aux deux arbres"
+  jq -e '[.permissions[] | select(.action == "glob" and .effect == "allow")] | length == 2' "$dc" >/dev/null \
+    || err "docs-checker: le glob n'est pas limite aux deux arbres"
+  jq -e '[.permissions[] | select(.action == "external_directory" and .effect == "allow")] | length == 2' "$dc" >/dev/null \
+    || err "docs-checker: external_directory n'est pas limite aux deux arbres"
+  jq -e '[.permissions[] | select(.action == "skill" and .effect == "allow" and .resource == "*")] | length == 1' "$dc" >/dev/null \
+    || err "docs-checker: allow skill * absent"
+  jq -e '[.permissions[] | select(.action == "read" and .effect == "allow" and .resource == "*")] | length == 0' "$dc" >/dev/null \
+    || err "docs-checker: allow read * present"
+  for tree in '/share/opencode/*' '/share/ha-opencode/*'; do
+    jq -e --arg r "$tree" 'any(.permissions[]; .action == "read" and .effect == "allow" and .resource == $r)' "$dc" >/dev/null \
+      || err "docs-checker: allow read $tree absent"
+    jq -e --arg r "$tree" 'any(.permissions[]; .action == "glob" and .effect == "allow" and .resource == $r)' "$dc" >/dev/null \
+      || err "docs-checker: allow glob $tree absent"
+    jq -e --arg r "$tree" 'any(.permissions[]; .action == "external_directory" and .effect == "allow" and .resource == $r)' "$dc" >/dev/null \
+      || err "docs-checker: allow external_directory $tree absent"
+  done
+  for deny in '/config/*' '/data/*' '*secrets.yaml' '*/secrets.yaml' '*/.storage' '*/.storage/*' '*/.git-credentials' '/data/home/.git-credentials'; do
+    jq -e --arg r "$deny" 'any(.permissions[]; .action == "read" and .effect == "deny" and .resource == $r)' "$dc" >/dev/null \
+      || err "docs-checker: deny read $deny absent"
+  done
+  expect_read_effect "$dc" '/share/opencode/doc.md' allow "docs-checker read workspace"
+  expect_read_effect "$dc" '/share/ha-opencode/DOCS.md' allow "docs-checker read depot"
+  expect_read_effect "$dc" '/config/secrets.yaml' deny "docs-checker read config"
+  expect_read_effect "$dc" '/data/options.json' deny "docs-checker read data"
+  expect_read_effect "$dc" '/share/opencode/secrets.yaml' deny "docs-checker read secret workspace"
+  expect_read_effect "$dc" '/share/ha-opencode/.storage/x' deny "docs-checker read storage"
+  expect_read_effect "$dc" '/share/opencode/.git-credentials' deny "docs-checker read credentials"
+  expect_read_effect "$dc" '/data/home/.git-credentials' deny "docs-checker read credentials data"
+  grep -Fq 'DOC_CHECK: PASS' "$dc" || err "docs-checker: sortie DOC_CHECK: PASS absente"
+  grep -Fq 'DOC_CHECK: BLOCK' "$dc" || err "docs-checker: sortie DOC_CHECK: BLOCK absente"
+  grep -Fq 'AUCUNE PREUVE' "$dc" || err "docs-checker: regle AUCUNE PREUVE absente"
+  grep -Fq 'fichier:ligne' "$dc" || err "docs-checker: regle fichier:ligne absente"
+
+  # --- merge non expose ---------------------------------------------------
+  # Etiquette de case `merge)`, `merge|m)`, `"merge")`, avec ou sans espaces.
+  merge_label_re='^[[:space:]]*"?(merge)"?[[:space:]]*[|)]'
+  if grep -Eq "$merge_label_re" opencode_vscode/github-api.sh; then
+    err "github-api.sh: etiquette de case merge presente (la fusion reste humaine)"
+  fi
+  # Ni dans l'usage, ni dans la liste des sous-commandes.
+  if grep -Eqi '\bmerge\b' opencode_vscode/github-api.sh; then
+    err "github-api.sh: 'merge' present dans l'usage ou les sous-commandes (la fusion reste humaine)"
+  fi
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  grep -Fq 'sans `cd` ni `workdir`' "$gw" \
+    || err "git-writer: phrase d'invocation du wrapper absente"
+  grep -Fq 'il se place lui-même dans le dépôt' "$gw" \
+    || err "git-writer: phrase « se place lui-même dans le dépôt » absente"
 
   # --- wrapper et Dockerfile ----------------------------------------------
   [ -f opencode_vscode/git-writer.sh ] || err "opencode_vscode/git-writer.sh absent"
@@ -339,6 +402,20 @@ if [ "$fail" -eq 0 ]; then
     || err "Dockerfile: COPY review-gate.sh absent"
   grep -Fq 'chmod +x /run.sh /etc/git-writer.sh /etc/github-api.sh /etc/review-gate.sh' opencode_vscode/Dockerfile \
     || err "Dockerfile: chmod des wrappers et de la gate absent"
+  grep -Fq 'COPY config/docs-checker-agent.json /etc/docs-checker-agent.json' opencode_vscode/Dockerfile \
+    || err "Dockerfile: COPY docs-checker-agent.json absent"
+  grep -Fq 'COPY review-gate-risks.txt /etc/review-gate-risks.txt' opencode_vscode/Dockerfile \
+    || err "Dockerfile: COPY review-gate-risks.txt absent"
+  [ -f opencode_vscode/review-gate-risks.txt ] || err "opencode_vscode/review-gate-risks.txt absent"
+  grep -Fq 'review-gate-risks.txt' opencode_vscode/review-gate.sh \
+    || err "review-gate.sh: fichier de risques non reference"
+  # Retry de la gate et statut local.
+  grep -Fq 'REVIEW_GATE_RETRY' opencode_vscode/review-gate.sh \
+    || err "review-gate.sh: REVIEW_GATE_RETRY absent"
+  grep -Fq '.review-gate/last.json' opencode_vscode/review-gate.sh \
+    || err "review-gate.sh: last.json absent"
+  grep -Fq '.review-gate/last.json' .gitignore \
+    || err ".gitignore: .review-gate/last.json non ignore"
 
   # --- --push retire de la documentation ----------------------------------
   for doc in docs/adr/0024-git-github-writers.md opencode_vscode/DOCS.md \
@@ -354,14 +431,27 @@ if [ "$fail" -eq 0 ]; then
     || err "run.sh: variable GIT_WRITER_AGENT absente"
   grep -Fq 'GITHUB_WRITER_AGENT=' opencode_vscode/run.sh \
     || err "run.sh: variable GITHUB_WRITER_AGENT absente"
+  grep -Fq 'DOCS_CHECKER_AGENT=' opencode_vscode/run.sh \
+    || err "run.sh: variable DOCS_CHECKER_AGENT absente"
   grep -Fq -- '--slurpfile git_writerfile /etc/git-writer-agent.json' opencode_vscode/run.sh \
     || err "run.sh: slurpfile git-writer absent"
   grep -Fq -- '--slurpfile github_writerfile /etc/github-writer-agent.json' opencode_vscode/run.sh \
     || err "run.sh: slurpfile github-writer absent"
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  grep -Fq -- '--slurpfile docs_checkerfile /etc/docs-checker-agent.json' opencode_vscode/run.sh \
+    || err "run.sh: slurpfile docs-checker absent"
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  grep -Fq -- '--argjson docs_checker "$DOCS_CHECKER_AGENT"' opencode_vscode/run.sh \
+    || err "run.sh: argjson docs_checker absent"
   grep -Fq '.agents["git-writer"]' opencode_vscode/run.sh \
     || err "run.sh: fusion git-writer absente"
   grep -Fq '.agents["github-writer"]' opencode_vscode/run.sh \
     || err "run.sh: fusion github-writer absente"
+  grep -Fq '.agents["docs-checker"]' opencode_vscode/run.sh \
+    || err "run.sh: fusion docs-checker absente"
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  grep -Fq 'or (.resource == "docs-checker" and $docs_checker)' opencode_vscode/run.sh \
+    || err "run.sh: gate_subagents docs-checker absent"
 
   grep -Eq '^[[:space:]]*git_writer_agent_enabled:[[:space:]]*true[[:space:]]*$' opencode_vscode/config.yaml \
     || err "config.yaml: git_writer_agent_enabled n'est pas true"
@@ -371,6 +461,10 @@ if [ "$fail" -eq 0 ]; then
     || err "config.yaml ro: git_writer_agent_enabled n'est pas false"
   grep -Eq '^[[:space:]]*github_writer_agent_enabled:[[:space:]]*false[[:space:]]*$' opencode_vscode_ro/config.yaml \
     || err "config.yaml ro: github_writer_agent_enabled n'est pas false"
+  grep -Eq '^[[:space:]]*docs_checker_agent_enabled:[[:space:]]*true[[:space:]]*$' opencode_vscode/config.yaml \
+    || err "config.yaml: docs_checker_agent_enabled n'est pas true"
+  grep -Eq '^[[:space:]]*docs_checker_agent_enabled:[[:space:]]*true[[:space:]]*$' opencode_vscode_ro/config.yaml \
+    || err "config.yaml ro: docs_checker_agent_enabled n'est pas true"
 fi
 
 if [ "$fail" -ne 0 ]; then

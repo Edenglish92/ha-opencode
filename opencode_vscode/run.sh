@@ -48,6 +48,8 @@ CODER_AGENT="$(jq -r --argjson d "$CODER_DEFAULT" 'if .coder_agent_enabled == nu
 HA_WRITER_AGENT="$(jq -r --argjson d "$HA_WRITER_DEFAULT" 'if .ha_writer_agent_enabled == null then $d elif .ha_writer_agent_enabled == false then false else true end' "$OPTIONS")"
 GIT_WRITER_AGENT="$(jq -r --argjson d "$GIT_WRITER_DEFAULT" 'if .git_writer_agent_enabled == null then $d elif .git_writer_agent_enabled == false then false else true end' "$OPTIONS")"
 GITHUB_WRITER_AGENT="$(jq -r --argjson d "$GITHUB_WRITER_DEFAULT" 'if .github_writer_agent_enabled == null then $d elif .github_writer_agent_enabled == false then false else true end' "$OPTIONS")"
+# Le verificateur de doc n'ecrit rien : livre dans les deux profils.
+DOCS_CHECKER_AGENT="$(jq -r 'if .docs_checker_agent_enabled == false then "false" else "true" end' "$OPTIONS")"
 # Chemins sensibles propres a l'installation (fichiers de secrets d'autres
 # add-ons, par exemple) : refuses en lecture et en ecriture. Seuls les chemins
 # absolus sont acceptes ; les autres sont signales et ignores.
@@ -429,8 +431,9 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
    || [ "$HA_WRITER_AGENT" = "true" ] \
    || [ "$GIT_WRITER_AGENT" = "true" ] \
    || [ "$GITHUB_WRITER_AGENT" = "true" ] \
+   || [ "$DOCS_CHECKER_AGENT" = "true" ] \
    || [ "$HA_WRITE_RULES" = "true" ] \
-   || { [ -f "$CFG" ] && jq -e '.agents.assist // .agents.retrieval // .agents.reviewer // .agents.orchestrator // .agents.coder // .agents["ha-writer"] // .agents["git-writer"] // .agents["github-writer"]' "$CFG" >/dev/null 2>&1; }; then
+   || { [ -f "$CFG" ] && jq -e '.agents.assist // .agents.retrieval // .agents.reviewer // .agents.orchestrator // .agents.coder // .agents["ha-writer"] // .agents["git-writer"] // .agents["github-writer"] // .agents["docs-checker"]' "$CFG" >/dev/null 2>&1; }; then
   if jq \
       --arg agent "$DEFAULT_AGENT_OPT" \
       --arg model "$DEFAULT_MODEL_OPT" \
@@ -447,6 +450,7 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
       --argjson ha_writer "$HA_WRITER_AGENT" \
       --argjson git_writer "$GIT_WRITER_AGENT" \
       --argjson github_writer "$GITHUB_WRITER_AGENT" \
+      --argjson docs_checker "$DOCS_CHECKER_AGENT" \
       --slurpfile assistfile /etc/assist-agent.json \
       --slurpfile retrievalfile /etc/retrieval-agent.json \
       --slurpfile reviewerfile /etc/reviewer-agent.json \
@@ -454,7 +458,8 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
       --slurpfile coderfile /etc/coder-agent.json \
       --slurpfile ha_writerfile /etc/ha-writer-agent.json \
       --slurpfile git_writerfile /etc/git-writer-agent.json \
-      --slurpfile github_writerfile /etc/github-writer-agent.json '
+      --slurpfile github_writerfile /etc/github-writer-agent.json \
+      --slurpfile docs_checkerfile /etc/docs-checker-agent.json '
         # BEGIN JQ PROGRAM
         def items($v): ($v // []) | if type == "array" then .[] else empty end;
         def managed_rules:
@@ -628,6 +633,7 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
             or (.resource == "ha-writer" and $ha_writer)
             or (.resource == "git-writer" and $git_writer)
             or (.resource == "github-writer" and $github_writer)
+            or (.resource == "docs-checker" and $docs_checker)
           ) ];
 
         # Chemins ajoutes via hardening_deny_paths
@@ -731,6 +737,9 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
          | (if $github_writer and ($github_writerfile | length) > 0 then
              .agents["github-writer"] = $github_writerfile[0]
            else del(.agents["github-writer"]) end)
+         | (if $docs_checker and ($docs_checkerfile | length) > 0 then
+             .agents["docs-checker"] = $docs_checkerfile[0]
+           else del(.agents["docs-checker"]) end)
         # Le ask global (permissions racine) couvre plan/build et les agents sans
         # regle shell. Pour orchestrator, coder, git-writer et github-writer,
         # seuls agents a declarer leur propre allow shell, l option convertit ces
@@ -783,6 +792,9 @@ if [ "$SEED_AGENTS_MD" = "true" ] && [ ! -f /share/opencode/AGENTS.md ]; then
 - Le `CHANGELOG.md` racine de `ha-opencode` est la source ; les deux copies se
   mettent a jour par copie, jamais a la main.
 - Une decision structurante se note dans `PLAN-ADDON.md` §2.x le jour meme.
+- Toute affirmation de comportement (bloque, autorise, only, always, never, par
+  defaut) cite la ligne de code ; sinon, ne l'ecris pas. Le `docs-checker` le
+  verifie avant le `reviewer`.
 - `scripts/etat.sh` donne l'instantane (version installee vs depot, coherence
   des CHANGELOG, compteurs de regles).
 
@@ -801,10 +813,12 @@ if [ "$SEED_AGENTS_MD" = "true" ] && [ ! -f /share/opencode/AGENTS.md ]; then
   lecture ciblee tout chiffre ou numero de ligne que tu repetes.
 - Pour une relecture adversariale, utilise le sous-agent `reviewer` sur un corpus
   fixe ; il juge, il n'execute pas les tests.
-- Les agents `orchestrator`, `coder`, `ha-writer`, `git-writer` et
-  `github-writer` sont fournis par l'app : l'orchestrator route, le coder ecrit,
-  le ha-writer appelle un service approuve, le git-writer committe et pousse une
-  branche, le github-writer passe par `/etc/github-api.sh` (dry-run d'abord).
+- Les agents `orchestrator`, `coder`, `ha-writer`, `git-writer`,
+  `github-writer` et `docs-checker` sont fournis par l'app : l'orchestrator
+  route, le coder ecrit, le ha-writer appelle un service approuve, le
+  git-writer committe et pousse une branche, le github-writer passe par
+  `/etc/github-api.sh` (dry-run d'abord), le docs-checker verifie la doc avant
+  le reviewer.
   Pour utiliser l'orchestrator par defaut : option `default_agent: orchestrator`.
 - `/share/opencode` = espace de travail, `/config` = configuration Home Assistant,
   `/data` = etat prive de l'app.

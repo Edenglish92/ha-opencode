@@ -34,6 +34,7 @@ run_prog() {
     --argjson assist true --argjson retrieval true --argjson reviewer true \
     --argjson orchestrator true --argjson coder true --argjson ha_writer true \
     --argjson git_writer true --argjson github_writer true \
+    --argjson docs_checker true \
     --slurpfile assistfile opencode_vscode/config/assist-agent.json \
     --slurpfile retrievalfile opencode_vscode/config/retrieval-agent.json \
     --slurpfile reviewerfile opencode_vscode/config/reviewer-agent.json \
@@ -42,6 +43,7 @@ run_prog() {
     --slurpfile ha_writerfile opencode_vscode/config/ha-writer-agent.json \
     --slurpfile git_writerfile opencode_vscode/config/git-writer-agent.json \
     --slurpfile github_writerfile opencode_vscode/config/github-writer-agent.json \
+    --slurpfile docs_checkerfile opencode_vscode/config/docs-checker-agent.json \
     "$input" > "$output"
 }
 

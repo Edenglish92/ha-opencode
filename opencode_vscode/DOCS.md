@@ -80,6 +80,7 @@ Both apps can coexist: they have their own `/data`, and different default tunnel
 | `ha_writer_agent_enabled` | boolean | `true` | Provisions the **`ha-writer`** subagent (one approved `ha_call_service`, reads state before/after; no edit or shell). |
 | `git_writer_agent_enabled` | boolean | `true` | Provisions the **`git-writer`** subagent (one `shell` allow on `/etc/git-writer.sh`, a substring rule: a guardrail, not isolation; the repository must already be on the working branch, the wrapper creates no branch; it pins `#!/bin/bash -p` and its `PATH`, assainit l'environnement (toutes les variables exportées sauf `PATH`/`PWD`/`SHLVL`/`OLDPWD`/`_` sont supprimées par énumération, les fonctions exportées retirées, `HOME` fixé à `/data/home` (valeur de `run.sh`), jamais lu depuis l'environnement ni depuis `/etc/passwd`, `GIT_CONFIG_NOSYSTEM=1` posé ; le wrapper ne pose pas `GIT_CONFIG_GLOBAL` (héritée, elle est supprimée : git utilise `$HOME/.gitconfig` et `~/.git-credentials`)), validates the branch and files, stages with `--literal-pathspecs`, runs the image gate `/etc/review-gate.sh precommit` with `REVIEW_GATE_NO_REUSE=1` (via `env`, jamais exporté), accepts only the receipt named by that gate output, commits and pushes `origin`; si `git push` échoue après le commit, le commit reste local et le push se fait à la main ; le wrapper n'offre pas de chemin de push seul, pour qu'aucun commit non gaté ne soit publié par l'agent; no `read`/`glob`/`external_directory`/`skill`/`edit`, no direct git). |
 | `github_writer_agent_enabled` | boolean | `true` | Provisions the **`github-writer`** subagent (only `/etc/github-api.sh`: read, comment or PR on `Edenglish92/ha-opencode`; `--dry-run` default, `--apply` explicit; `read` covers `/share/opencode/*` and `/tmp/opencode/*` because the body path is free, with `/etc`, `/proc`, `/config`, `/data` and the secrets denied; no `glob`; the PAT never reaches the context, `argv` or a log). |
+| `docs_checker_agent_enabled` | boolean | `true` | Provisions the read-only **`docs-checker`** subagent (checks that every behavioural claim in a modified document is proved by a line of code or configuration; `read`, `glob` and `external_directory` limited to `/share/opencode/*` and `/share/ha-opencode/*`, `skill`; `/config/*`, `/data/*` and the secrets denied; no `shell`, `edit`, MCP, web or subagents; `steps: 12`; ends with `DOC_CHECK: PASS\|BLOCK`). Advisory: it writes no receipt, the gate keeps the decision. |
 
 The password and the MCP URL are never shown in the logs.
 
@@ -313,23 +314,25 @@ On failure, the agent answers with an explicit message: server unavailable, pass
 
 ## Helper agents
 
-Two read-only subagents are provisioned in `opencode.json`, like `assist`:
+Three read-only subagents are provisioned in `opencode.json`, like `assist`:
 
 | Agent | Purpose | Tools |
 | --- | --- | --- |
 | `retrieval` | Find a verifiable fact in the workspace, `/config` or the app documentation and cite it (path, section, line). | `read`, `glob`, `skill`, `external_directory`, `webfetch` on `https://*`, `websearch`; no `shell`, `edit`, MCP or subagents; `steps: 15`. |
 | `reviewer` | Adversarial review of a diff, a script or a claim, on a fixed corpus. | `read`, `glob`, `skill`, `external_directory`; no `shell`, `edit`, MCP, subagents or web; `steps: 12`, and a rule to read only the named files. |
+| `docs-checker` | Check that every behavioural claim of a modified document is proved by a line of code or configuration, before the reviewer. | `read`, `glob` and `external_directory` on `/share/opencode/*` and `/share/ha-opencode/*` only; `skill`; `/config/*`, `/data/*` and the secrets denied; no `shell`, `edit`, MCP, web or subagents; `steps: 12`; ends with `DOC_CHECK: PASS\|BLOCK`. |
 
 `retrieval` can also open a public URL (a pull request, an issue, a
 documentation page) through `webfetch`, `https://` only, and search with
 `websearch`; it cites the URL and the date and treats the page as untrusted
 input ([ADR-0022](../docs/adr/0022-web-reading.md)).
 
-Both use `mode: subagent`: the parent launches them, they never write. The app
-**owns** `agents.retrieval` and `agents.reviewer`; the keys are rewritten at
-every start and removed when the matching option is `false`. Other user-defined
-agents are preserved, and `hardening_ask_shell` leaves them untouched. Remove any
-workspace agent with the same id: the app reserves these ids.
+All three use `mode: subagent`: the parent launches them, they never write. The app
+**owns** `agents.retrieval`, `agents.reviewer` and `agents["docs-checker"]`; the
+keys are rewritten at every start and removed when the matching option is
+`false`. Other user-defined agents are preserved, and `hardening_ask_shell`
+leaves them untouched. Remove any workspace agent with the same id: the app
+reserves these ids.
 
 A subagent report is a **claim, not evidence**. The parent verifies by a targeted
 read every figure or line number it repeats; the seeded `AGENTS.md` carries that
@@ -343,11 +346,22 @@ subagents, each behind its own option (default `true`):
 
 | Agent | Role | Tools |
 | --- | --- | --- |
-| `orchestrator` | Routes search to `retrieval`, review to `reviewer`, writes to `coder` and HA actions to `ha-writer`; verifies a report by reading; asks before a write. | `read`, `external_directory`, `subagent`, `question`, `skill`, MCP read-only, diagnostic shell whitelist (a filter, not a sandbox); no `edit`, no service call. |
+| `orchestrator` | Routes search to `retrieval`, review to `reviewer`, documentation proof to `docs-checker`, writes to `coder` and HA actions to `ha-writer`; verifies a report by reading; asks before a write. | `read`, `external_directory`, `subagent`, `question`, `skill`, MCP read-only, diagnostic shell whitelist (a filter, not a sandbox); no `edit`, no service call. |
+| `docs-checker` | Verifies that each behavioural claim of a modified document is proved by a line of code or configuration; advisory, before the reviewer. | `read`, `glob` and `external_directory` on `/share/opencode/*` and `/share/ha-opencode/*` only; `skill`; no `shell`, `edit`, MCP, web or subagents; `steps: 12`; `DOC_CHECK: PASS\|BLOCK`. |
 | `coder` | Applies a precise change in the workspace, the app repository or `/config`. | `read`, `glob`, `external_directory`, `skill`, `edit`, shell; HA reads; `/config` edits **ask**; no MCP write. |
 | `ha-writer` | Calls the one approved Home Assistant service. | `ha_call_service`, `ha_get_state`, `ha_get_entity`, `ha_get_skill_guide`; no edit, no shell. |
 | `git-writer` | Calls the image wrapper, which pins `#!/bin/bash -p` and `PATH`, validates the current branch and files, stages literally, runs the image review gate `/etc/review-gate.sh` with `REVIEW_GATE_NO_REUSE=1`, accepts only the receipt named by that gate output, commits and pushes `origin`; no direct git. Verifiable bounds: `--no-renames` in the index check, `.git` refused as a file or a directory, roots resolved with `realpath` before comparison, timeouts (API 10/60 s, push 120 s). | one `shell` allow: `/etc/git-writer.sh` (matched by substring: a guardrail, not isolation, ADR-0020); no `read`, `glob`, `external_directory`, `skill` or `edit`; no direct git, no `git credential`. |
 | `github-writer` | Reads, comments or opens a pull request on the app repository. | one `shell` allow: `/etc/github-api.sh` (substring rule); `read` covers `/share/opencode/*` and `/tmp/opencode/*` because the body path is free (no `read *`, no `glob`), with `/etc`, `/proc`, `/config`, `/data` and the secrets denied; `external_directory` limited to `/tmp/opencode/*`; no `edit`, no `skill`, no free shell, no direct `git`. |
+
+After a documentation change, the orchestrator runs `docs-checker`: a
+`DOC_CHECK: BLOCK` goes back to the `coder`, then the `reviewer`/gate decides.
+The `coder` and the seeded `AGENTS.md` carry the same rule: a behavioural claim
+cites the line of code that proves it, or it is not written. `docs-checker` is
+advisory and writes no receipt (ADR-0025).
+
+`github-api.sh` exposes `read`, `comment` and `pr` only: the agent opens the
+pull request, and merging into `main` stays a human decision — there is no
+`merge` subcommand (ADR-0024).
 
 Every `ha-mcp` write tool is denied globally: `plan`, `build` and user agents
 keep the reads (`ha_get_*`, `ha_config_get_*`, `ha_config_list_*`, `ha_list_*`,
@@ -361,7 +375,7 @@ to the policies. `ha-writer` is the shipped agent that re-allows
 ([ADR-0023](../docs/adr/0023-ha-write-tools.md)).
 
 The app owns `agents.orchestrator`, `agents.coder`, `agents["ha-writer"]`,
-`agents["git-writer"]` and `agents["github-writer"]`;
+`agents["git-writer"]`, `agents["github-writer"]` and `agents["docs-checker"]`;
 the keys are rewritten at every start and removed when the option is `false`.
 Other user-defined agents are preserved, and `hardening_ask_shell` leaves them
 untouched: it poses a global ask and, for `orchestrator`/`coder`/`git-writer`/
@@ -443,7 +457,7 @@ cosign verify-attestation ghcr.io/edenglish92/amd64-opencode-vscode-tunnel:<vers
 - **Download integrity**: both binaries are checked against the `sha256` published by the vendor (release asset digest from GitHub for OpenCode, VS Code update API for the CLI) before extraction. A mismatch rejects the archive and keeps the installed binary; on first start, a mismatch stops the app.
 - **App update**: after changing `config.yaml`, `Check for updates` then `Update`. For a code change without a version change, `Rebuild`.
 - **Versions**: both apps share the same image and the same version; the monthly workflow updates both `config.yaml` files.
-- **Review gate (repository)**: `bash scripts/install-review-gate.sh [--force]` points `core.hooksPath` at `.githooks`. Once `core.hooksPath` is set, git ignores any hook in `.git/hooks`: the installer lists them and refuses without `--force`, which proceeds after a warning. The hook and the CI call `scripts/review-gate.sh`, a shim that relays to the **repository copy** `opencode_vscode/review-gate.sh`; inside the container, the `git-writer` wrapper calls `/etc/review-gate.sh` directly (a constant, not a repository script) and passes `REVIEW_GATE_NO_REUSE=1` on that call, so a receipt pre-written by the coder is ignored and only the receipt named by that run's gate output is accepted. The immutability argument therefore covers the wrapper only: a dev machine or a CI runner has no `/etc/review-gate.sh`, and the hook/CI gate is the repository script. The hook hashes the index diff, CI the commit tree: use a full commit, or `scripts/review-gate.sh range <base>` then amend with the receipt (ADR-0021). En mode `precommit`, la gate hache l'index : lancer la gate sans `git add` rend un `PASS (recu existant)` sur l'ancien arbre, qui ne vaut rien pour le commit à venir. The verdict is mechanical: BLOCK if and only if at least one finding is classified `bloquant`; `scripts/test-review-gate-verdict.sh` covers the verdict parser; a timeout prints `revue expiree` and blocks. The default timeout is 1800 s (`REVIEW_GATE_TIMEOUT`), aligned with the `git-writer` wrapper.
+- **Review gate (repository)**: `bash scripts/install-review-gate.sh [--force]` points `core.hooksPath` at `.githooks`. Once `core.hooksPath` is set, git ignores any hook in `.git/hooks`: the installer lists them and refuses without `--force`, which proceeds after a warning. The hook and the CI call `scripts/review-gate.sh`, a shim that relays to the **repository copy** `opencode_vscode/review-gate.sh`; inside the container, the `git-writer` wrapper calls `/etc/review-gate.sh` directly (a constant, not a repository script) and passes `REVIEW_GATE_NO_REUSE=1` on that call, so a receipt pre-written by the coder is ignored and only the receipt named by that run's gate output is accepted. The immutability argument therefore covers the wrapper only: a dev machine or a CI runner has no `/etc/review-gate.sh`, and the hook/CI gate is the repository script. The hook hashes the index diff, CI the commit tree: use a full commit, or `scripts/review-gate.sh range <base>` then amend with the receipt (ADR-0021). En mode `precommit`, la gate hache l'index : lancer la gate sans `git add` rend un `PASS (recu existant)` sur l'ancien arbre, qui ne vaut rien pour le commit à venir. The verdict is mechanical: BLOCK if and only if at least one finding is classified `bloquant`; `scripts/test-review-gate-verdict.sh` covers the verdict parser; a timeout prints `revue expiree` and blocks. The default timeout is 1800 s (`REVIEW_GATE_TIMEOUT`), aligned with the `git-writer` wrapper. When an attempt returns no verdict (empty output, invalid JSON, missing `REVIEW_GATE` line), the gate retries once (`REVIEW_GATE_RETRY`, default `1`; `0` disables) after 2 s, then fails closed. A present verdict ends the loop: a `BLOCK` is never replayed, and a `PASS` with a non-zero exit code or invalid JSON is refused, with no receipt. After the last attempt it writes `.review-gate/last.json` (`{verdict, hash, session, at, attempts}`), which is git-ignored and never committed; CI does not run the gate — the `Review gate` job recomputes the diff hash and checks the committed receipt (ADR-0026).
 - **Backups**: HA backups include the app data (`/data`), hence OpenCode sessions and configuration.
 
 ## Troubleshooting
