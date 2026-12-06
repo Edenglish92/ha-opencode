@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.11.6
+
+- **`reviewer` reasoning budget**: pinned to
+  `opencode-go/deepseek-v4.1-flash#low`. On a frozen 0.11.4 diff, two
+  order-inverted pairs: duration 2.2–2.7× and reasoning tokens 2.7–3.2× lower,
+  four findings shared by the second pair, no blocking finding in any run. The
+  measurement proves the cost, not the sensitivity to blocking defects: none
+  occurred. ADR 0028.
+- **`REVIEW_GATE_RETRY` reaches the gate**: the wrapper captures it before the
+  environment sanitisation and passes it on, as it already did for
+  `REVIEW_GATE_TIMEOUT`; `0` disables the retry as documented since 0.11.4, and
+  an invalid value falls back to `1`.
+- **`merge` check narrowed**: `scripts/check-writer-agents.sh` no longer rejects
+  the word anywhere in `github-api.sh`; the assertion reads the usage block and
+  the subcommand dispatch, so a comment may say "merging stays human" while a
+  `merge)` label or a usage line still fails. The two new assertions read a
+  here-string, not a pipe (SC2337).
+- **ShellCheck in the image**: the image ships ShellCheck `v0.12.0`, the version
+  `Lint` pins, verified by SHA-256 per architecture, so a local run and the CI
+  agree. `hadolint` is clean on the added `RUN`.
+- **Agent surface test**: `scripts/check-writer-agents.sh` asserts the reviewer's
+  `model` and refuses `variant` or `request`, and asserts that neither
+  `config.yaml` carries `agent_reasoning_effort`.
+- ADR: 0028.
+
 ## 0.11.5
 
 - **`reviewer` and the HA skill**: the reviewer may call `ha_get_skill_guide`,

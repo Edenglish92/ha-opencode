@@ -219,6 +219,13 @@ if [ "$fail" -eq 0 ]; then
   # --- reviewer : un seul outil MCP, en lecture (ADR-0027) ----------------
   jq -e '.mode == "subagent"' "$rv" >/dev/null || err "reviewer: mode subagent attendu"
   jq -e '.steps == 12' "$rv" >/dev/null || err "reviewer: steps 12 attendu"
+  # Modele fige (0.11.6) : la variante est portee par le suffixe `#low` de
+  # l'identifiant, et aucun autre champ de modele (`variant`, `request`) ne doit
+  # la doubler.
+  jq -e '.model == "opencode-go/deepseek-v4.1-flash#low"' "$rv" >/dev/null \
+    || err "reviewer: model opencode-go/deepseek-v4.1-flash#low absent"
+  jq -e '((has("variant") or has("request")) | not)' "$rv" >/dev/null \
+    || err "reviewer: champ de modele concurrent (variant/request) present"
   jq -e '.permissions[0] == {"action":"*","resource":"*","effect":"deny"}' "$rv" >/dev/null \
     || err "reviewer: deny global absent en tete"
   # La surface MCP est exactement d'une action : la skill HA servie par ha-mcp.
@@ -258,9 +265,24 @@ if [ "$fail" -eq 0 ]; then
   if grep -Eq "$merge_label_re" opencode_vscode/github-api.sh; then
     err "github-api.sh: etiquette de case merge presente (la fusion reste humaine)"
   fi
-  # Ni dans l'usage, ni dans la liste des sous-commandes.
-  if grep -Eqi '\bmerge\b' opencode_vscode/github-api.sh; then
-    err "github-api.sh: 'merge' present dans l'usage ou les sous-commandes (la fusion reste humaine)"
+  # Une sous-commande ne s'expose qu'a deux endroits : une etiquette de case
+  # (ci-dessus) et les deux blocs qui decrivent le contrat, le texte d'usage et
+  # la liste des sous-commandes. Un motif cherche sur tout le fichier
+  # refuserait un simple commentaire (« merging stays human ») ; il est donc
+  # restreint a ces blocs, extraits explicitement pour que l'assertion morde
+  # sur une ligne d'usage ou une entree de la liste.
+  api=opencode_vscode/github-api.sh
+  usage_body="$(awk 'index($0, "usage() {") == 1 {on=1} on {print} on && /^\}$/ {exit}' "$api")"
+  subcmds_body="$(awk 'index($0, "case \"$sub\" in") == 1 {on=1} on {print} on && /^esac$/ {exit}' "$api")"
+  if [ -z "$usage_body" ] || [ -z "$subcmds_body" ]; then
+    err "$api: bloc usage ou liste des sous-commandes introuvable (extraction impossible)"
+  else
+    if grep -Eqi '\bmerge\b' <<<"$usage_body"; then
+      err "$api: 'merge' nomme dans l'usage (la fusion reste humaine)"
+    fi
+    if grep -Eqi '\bmerge\b' <<<"$subcmds_body"; then
+      err "$api: 'merge' present dans la liste des sous-commandes (la fusion reste humaine)"
+    fi
   fi
   # shellcheck disable=SC2016  # motif litteral, sans expansion
   grep -Fq 'sans `cd` ni `workdir`' "$gw" \
@@ -380,8 +402,11 @@ if [ "$fail" -eq 0 ]; then
   # capturee avant, et seul GATE_TIMEOUT doit ensuite etre utilise (dry-run et
   # appel reel). Sans cela la valeur par defaut vaudrait toujours.
   # shellcheck disable=SC2016  # motifs litteraux, sans expansion
-  capture_ln="$(grep -nF 'GATE_TIMEOUT="${REVIEW_GATE_TIMEOUT:-1800}"' opencode_vscode/git-writer.sh | cut -d: -f1)"
-  sanitize_ln="$(grep -nF 'done < <(compgen -e)' opencode_vscode/git-writer.sh | cut -d: -f1)"
+  # `|| true` sur les deux captures : sous `set -euo pipefail`, un motif qui
+  # disparait ferait sortir le script en rc=1 sans message. Le controle
+  # ci-dessous, lui, nomme l'assertion qui a lache.
+  capture_ln="$(grep -nF 'GATE_TIMEOUT="${REVIEW_GATE_TIMEOUT:-1800}"' opencode_vscode/git-writer.sh | cut -d: -f1 || true)"
+  sanitize_ln="$(grep -nF 'done < <(compgen -e)' opencode_vscode/git-writer.sh | cut -d: -f1 || true)"
   if [ -z "$capture_ln" ] || [ -z "$sanitize_ln" ] || [ "$capture_ln" -ge "$sanitize_ln" ]; then
     err "git-writer.sh: REVIEW_GATE_TIMEOUT n'est pas capture avant l'assainissement"
   fi
@@ -392,6 +417,25 @@ if [ "$fail" -eq 0 ]; then
   # shellcheck disable=SC2016  # motif litteral, sans expansion
   if [ "$(grep -cF '${REVIEW_GATE_TIMEOUT:-' opencode_vscode/git-writer.sh)" -ne 1 ]; then
     err "git-writer.sh: REVIEW_GATE_TIMEOUT encore relu apres l'assainissement"
+  fi
+  # REVIEW_GATE_RETRY suit le meme chemin que le timeout : capture avant
+  # l'assainissement (sinon la gate retombe toujours sur 1), validation
+  # numerique, puis transmission sur les deux appels `env` (dry-run et reel).
+  # shellcheck disable=SC2016  # motifs litteraux, sans expansion
+  retry_capture_ln="$(grep -nF 'GATE_RETRY="${REVIEW_GATE_RETRY:-1}"' opencode_vscode/git-writer.sh | cut -d: -f1 || true)"
+  if [ -z "$retry_capture_ln" ] || [ -z "$sanitize_ln" ] || [ "$retry_capture_ln" -ge "$sanitize_ln" ]; then
+    err "git-writer.sh: REVIEW_GATE_RETRY n'est pas capture avant l'assainissement"
+  fi
+  if ! grep -Fq '*[!0-9]*) GATE_RETRY=1 ;; esac' opencode_vscode/git-writer.sh; then
+    err "git-writer.sh: GATE_RETRY n'est pas valide numeriquement (retour a 1)"
+  fi
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  if [ "$(grep -cF '"REVIEW_GATE_RETRY=$GATE_RETRY"' opencode_vscode/git-writer.sh)" -ne 2 ]; then
+    err "git-writer.sh: GATE_RETRY n'est pas transmis au dry-run et a l'appel reel de la gate"
+  fi
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  if [ "$(grep -cF '${REVIEW_GATE_RETRY:-' opencode_vscode/git-writer.sh)" -ne 1 ]; then
+    err "git-writer.sh: REVIEW_GATE_RETRY encore relu apres l'assainissement"
   fi
   grep -Fq 'GIT_ASKPASS=/bin/false' opencode_vscode/git-writer.sh \
     || err "git-writer.sh: askpass non neutralise"
@@ -508,6 +552,12 @@ if [ "$fail" -eq 0 ]; then
     || err "config.yaml: docs_checker_agent_enabled n'est pas true"
   grep -Eq '^[[:space:]]*docs_checker_agent_enabled:[[:space:]]*true[[:space:]]*$' opencode_vscode_ro/config.yaml \
     || err "config.yaml ro: docs_checker_agent_enabled n'est pas true"
+  # 0.11.6 : l'effort de raisonnement est porte par le modele (`#low`), pas par
+  # une option d'app. Une option agent_reasoning_effort serait un second reglage
+  # concurrent, qui pourrait contredire le modele du reviewer.
+  if grep -q 'agent_reasoning_effort' opencode_vscode/config.yaml opencode_vscode_ro/config.yaml; then
+    err "config.yaml: option agent_reasoning_effort presente"
+  fi
 fi
 
 if [ "$fail" -ne 0 ]; then

@@ -1,6 +1,7 @@
 {
   "description": "Relecture adversariale en lecture seule. À lancer sur un diff, un script ou une affirmation pour trouver les défauts réels ; ne modifie rien, n'exécute rien.",
   "mode": "subagent",
+  "model": "opencode-go/deepseek-v4.1-flash#low",
   "steps": 12,
   "permissions": [
     { "action": "*", "resource": "*", "effect": "deny" },

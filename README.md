@@ -113,7 +113,7 @@ Administrators only by default. One OpenCode session per HA conversation (6 h TT
 | `install_opencode_extension` | `true` | Install the OpenCode V2 VS Code extension into the server on first start if missing. |
 | `assist_agent_enabled` | `true` | Provision the read-only `assist` agent (Home Assistant, 13 read-only MCP tools) in `opencode.json`. |
 | `retrieval_agent_enabled` | `true` | Provision the read-only `retrieval` subagent (documentary and configuration search, public web pages included; `read`, `glob`, `skill`, `external_directory`, `webfetch`, `websearch`; no shell, edit or MCP). |
-| `reviewer_agent_enabled` | `true` | Provision the read-only `reviewer` subagent (adversarial review on a fixed corpus; one read-only MCP tool, ha_get_skill_guide, asked only for a /config or Home Assistant YAML diff; no shell, no edit, no subagent, no web). |
+| `reviewer_agent_enabled` | `true` | Provision the read-only `reviewer` subagent (adversarial review on a fixed corpus, pinned to `opencode-go/deepseek-v4.1-flash#low`; one read-only MCP tool, ha_get_skill_guide, asked only for a /config or Home Assistant YAML diff; no shell, no edit, no subagent, no web). |
 | `orchestrator_agent_enabled` | `true` | Provision the `orchestrator` primary (routes search, review, writes and HA actions; verifies; it does not use edit or a service call, and its diagnostic shell is a filter). Not the default: set `default_agent: orchestrator`. |
 | `coder_agent_enabled` | `true` | Provision the `coder` subagent (edits code, scripts and YAML; `/config` edits ask; shell allowed). |
 | `ha_writer_agent_enabled` | `true` | Provision the `ha-writer` subagent (one approved Home Assistant service call; no edit or shell). |
