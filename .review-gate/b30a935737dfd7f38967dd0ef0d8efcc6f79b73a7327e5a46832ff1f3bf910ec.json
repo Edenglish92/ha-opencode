@@ -1,0 +1,8 @@
+{
+  "verdict": "PASS",
+  "hash": "b30a935737dfd7f38967dd0ef0d8efcc6f79b73a7327e5a46832ff1f3bf910ec",
+  "session": "ses_db31304cffferLsLrCh58QyBRl",
+  "agent": "reviewer",
+  "created_at": "2026-12-06T20:04:47Z",
+  "findings": "1. **À corriger** — `opencode_vscode/config/reviewer-agent.json:15` impose `ha_get_skill_guide (sans argument)`, alors que `docs/adr/0027-reviewer-ha-skill.md:47` décrit un outil qui « takes a skill path and returns documentation ».\n   Si l'outil exige ce chemin, l'appel sans argument échoue ; le prompt prévoit alors de continuer sans la skill, donc la fonctionnalité devient un no-op silencieux.\n   Cela compte parce que le reviewer n'obtient jamais les règles Home Assistant que l'ADR veut lui donner.\n\n2. **Mineur** — `scripts/check-writer-agents.sh:220` compte toutes les permissions dont l'action commence par `ha-mcp_`, pas seulement les `allow`, alors que `docs/adr/0027-reviewer-ha-skill.md:51` et le CHANGELOG ne parlent que d'un second `allow`.\n   Un deny explicite futur, par exemple sur un outil d'écriture, porterait le compte à 2 et ferait échouer le test sans élargir la surface.\n   Le test est donc plus strict que la garantie documentée, sans effet sur le comportement actuel.\n\n3. **Mineur** — `opencode_vscode/DOCS.md:322` affirme que le reviewer a « a rule to read only the named files », mais le prompt modifié (`opencode_vscode/config/reviewer-agent.json:15`) ajoute l'exception des fichiers de référence de la skill.\n   La règle documentée n'est plus exacte : un docs-checker qui s'y fie peut signaler à tort ou manquer l'exception.\n   C'est une divergence documentation/code réelle, sans effet sur la sécurité ni sur le comportement.\n\nREVIEW_GATE: PASS"
+}

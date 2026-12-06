@@ -8,7 +8,10 @@
 #   (f) REVIEW_GATE_RETRY=0, sortie vide             -> une tentative, rc 1 ;
 #   (g) BLOCK avec rc=1                              -> une seule tentative, échec ;
 #   (h) BLOCK puis rc=124                            -> une seule tentative, aucun rejeu ;
-#   (i) PASS avec rc=1                               -> échec fermé, aucun reçu.
+#   (i) PASS avec rc=1                               -> échec fermé, aucun reçu, last.json nul + reported PASS ;
+#   (j) timeout (rc 124, sortie vide) avec retry     -> une seule tentative, aucun reçu ;
+#   (k) PASS annoncé avec un code non nul            -> échec fermé, last.json nul + reported PASS ;
+#   (l) PASS accepté mais reçu non indexable          -> last.json nul + reported PASS.
 #
 # Et des assertions statiques sur `opencode_vscode/review-gate.sh` : phrase de
 # périmètre, phrase de suffisance, « Maximum 8 constats », le timeout par
@@ -261,8 +264,63 @@ calls="$(wc -l < "$FAKE_LOG")"
 [ -z "$(find "$repo/.review-gate" -name '*.json' ! -name 'last.json' 2>/dev/null)" ] \
   || fail "(i) reçu écrit pour un PASS avec rc=1"
 grep -q 'revue indisponible' "$tmpdir/err" || fail "(i) message « revue indisponible » absent"
-jq -e '.verdict == "PASS" and .attempts == 1' "$repo/.review-gate/last.json" >/dev/null \
-  || fail "(i) last.json ne reflète pas le PASS refusé"
+jq -e '.verdict == null and .reported == "PASS" and .attempts == 1' "$repo/.review-gate/last.json" >/dev/null \
+  || fail "(i) last.json ne reflète pas le PASS refusé (verdict nul, reported PASS)"
 echo "OK  (i) PASS avec rc=1 -> échec fermé, aucun reçu"
+
+# (j) Timeout avec REVIEW_GATE_RETRY=1 : un rc 124 n'est pas une absence de
+# verdict, il n'est pas rejoué. Une seule tentative, plafond 1800 s et non
+# 2 x 1800 s, last.json nul/nul.
+reset_receipt
+export FAKE_MODE=timeout
+unset FAKE_REPORT
+: > "$FAKE_LOG"
+run_gate 1 1
+[ "$rc" -eq 1 ] || fail "(j) rc=$rc attendu 1"
+calls="$(wc -l < "$FAKE_LOG")"
+[ "$calls" -eq 1 ] || fail "(j) $calls appel(s), un timeout ne se rejoue pas"
+[ -z "$(find "$repo/.review-gate" -name '*.json' ! -name 'last.json' 2>/dev/null)" ] \
+  || fail "(j) reçu écrit après un timeout"
+grep -q 'revue expiree (timeout 1s) — commit bloque (tentatives 1)' "$tmpdir/err" \
+  || fail "(j) message « revue expiree » absent ou tentatives != 1"
+jq -e '.verdict == null and .reported == null and .attempts == 1' "$repo/.review-gate/last.json" >/dev/null \
+  || fail "(j) last.json ne porte pas verdict nul / reported nul / attempts 1"
+echo "OK  (j) timeout non rejoué -> une seule tentative, last.json nul"
+
+# (k) PASS annoncé mais code de sortie non nul : le verdict est refusé, aucun
+# reçu, et last.json garde la trace du verdict rapporté (reported PASS).
+reset_receipt
+export FAKE_MODE=pass_rc1
+export FAKE_REPORT=$'Aucun défaut.\n\nREVIEW_GATE: PASS'
+: > "$FAKE_LOG"
+run_gate 10
+[ "$rc" -eq 1 ] || fail "(k) rc=$rc attendu 1"
+calls="$(wc -l < "$FAKE_LOG")"
+[ "$calls" -eq 1 ] || fail "(k) $calls appel(s) attendu 1"
+[ -z "$(find "$repo/.review-gate" -name '*.json' ! -name 'last.json' 2>/dev/null)" ] \
+  || fail "(k) reçu écrit malgré un PASS refusé"
+jq -e '.verdict == null and .reported == "PASS"' "$repo/.review-gate/last.json" >/dev/null \
+  || fail "(k) last.json ne porte pas verdict nul / reported PASS"
+echo "OK  (k) PASS refusé -> last.json verdict nul, reported PASS"
+
+# (l) PASS accepté, reçu écrit et validé, mais `git add` du reçu échoue (index
+# verrouillé) : la gate sort en erreur, et last.json ne doit pas annoncer PASS.
+# Il garde la trace du verdict rapporté (reported PASS).
+reset_receipt
+export FAKE_MODE=report
+export FAKE_REPORT=$'Aucun défaut.\n\nREVIEW_GATE: PASS'
+: > "$FAKE_LOG"
+: > "$repo/.git/index.lock"
+run_gate 10
+rm -f "$repo/.git/index.lock"
+[ "$rc" -eq 1 ] || fail "(l) rc=$rc attendu 1"
+grep -q 'indexation du recu impossible' "$tmpdir/err" || fail "(l) message d'indexation absent"
+staged="$(git diff --cached --name-only)"
+if grep -q '^\.review-gate/' <<<"$staged"; then
+  fail "(l) reçu indexé malgré l'échec de git add"
+fi
+jq -e '.verdict == null and .reported == "PASS"' "$repo/.review-gate/last.json" >/dev/null \
+  || fail "(l) last.json porte PASS alors que le reçu n'a pas été indexé"
+echo "OK  (l) reçu non indexé -> last.json verdict nul, reported PASS"
 
 echo "review-gate verdict: tous les cas passent"

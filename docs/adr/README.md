@@ -62,3 +62,4 @@ Four digits, assigned at creation, never reused. No file is deleted.
 | [0024](0024-git-github-writers.md) | `git-writer` and `github-writer` delegate commit/push and the authenticated GitHub API, with the PAT outside the context | accepted | 2026-12-06 |
 | [0025](0025-docs-checker.md) | A read-only `docs-checker` verifies documentation claims against the code, before the reviewer | accepted | 2026-12-06 |
 | [0026](0026-review-gate-retry.md) | The review gate retries a missing verdict once, and records `last.json` locally | accepted | 2026-12-06 |
+| [0027](0027-reviewer-ha-skill.md) | The `reviewer` may call one read-only MCP tool, `ha_get_skill_guide`, to read the Home Assistant skill | accepted | 2026-12-06 |

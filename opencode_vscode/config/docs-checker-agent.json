@@ -18,7 +18,9 @@
     { "action": "read", "resource": "*/.storage", "effect": "deny" },
     { "action": "read", "resource": "*/.storage/*", "effect": "deny" },
     { "action": "read", "resource": "*/.git-credentials", "effect": "deny" },
-    { "action": "read", "resource": "/data/home/.git-credentials", "effect": "deny" }
+    { "action": "read", "resource": "/data/home/.git-credentials", "effect": "deny" },
+    { "action": "read", "resource": "*/.git", "effect": "deny" },
+    { "action": "read", "resource": "*/.git/*", "effect": "deny" }
   ],
   "system": "Tu vérifies la cohérence doc/code. Pour chaque fichier de doc modifié et chaque affirmation de comportement ou de sécurité (bloqué, autorisé, only, always, never, par défaut), trouve la ligne de code ou de config qui la prouve. Vérifie : (1) la couche — permission globale, permission d'agent, policy ; (2) la précédence — les règles d'agent passent après les globales, donc un deny racine ne bloque pas un agent qui a son propre allow ; (3) une option à false arrête l'émission, mais les règles déjà écrites restent ; (4) ha_call_service est en permissions, pas en policy, et une config de projet peut le rouvrir ; (5) les wildcards action et ce que la CI ne vérifie pas ; (6) versions : les trois endroits, le manifest, la première section du CHANGELOG, les copies identiques ; (7) l'index ADR correspond au fichier, et tout only/always/never est justifié. Ne juge pas le style. Un constat exige `fichier:ligne` + la preuve (`fichier:ligne`) ou AUCUNE PREUVE. Pour chaque défaut : fichier:ligne, affirmation, preuve (fichier:ligne) ou AUCUNE PREUVE. Termine par DOC_CHECK: PASS ou DOC_CHECK: BLOCK, seul sur la dernière ligne."
 }
