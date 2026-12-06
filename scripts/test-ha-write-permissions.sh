@@ -33,12 +33,15 @@ run_prog() {
     --argjson extra_paths '[]' --argjson previous_paths '[]' \
     --argjson assist true --argjson retrieval true --argjson reviewer true \
     --argjson orchestrator true --argjson coder true --argjson ha_writer true \
+    --argjson git_writer true --argjson github_writer true \
     --slurpfile assistfile opencode_vscode/config/assist-agent.json \
     --slurpfile retrievalfile opencode_vscode/config/retrieval-agent.json \
     --slurpfile reviewerfile opencode_vscode/config/reviewer-agent.json \
     --slurpfile orchestratorfile opencode_vscode/config/orchestrator-agent.json \
     --slurpfile coderfile opencode_vscode/config/coder-agent.json \
     --slurpfile ha_writerfile opencode_vscode/config/ha-writer-agent.json \
+    --slurpfile git_writerfile opencode_vscode/config/git-writer-agent.json \
+    --slurpfile github_writerfile opencode_vscode/config/github-writer-agent.json \
     "$input" > "$output"
 }
 

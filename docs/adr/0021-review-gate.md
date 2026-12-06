@@ -25,7 +25,9 @@ Two layers, both bound to the diff:
    `scripts/install-review-gate.sh`): `scripts/review-gate.sh precommit`
    computes the diff of the index against the merge-base with the base branch,
    runs `reviewer` on it, and blocks the commit unless the agent ends with
-   `REVIEW_GATE: PASS`. On a pass it writes `.review-gate/<sha256>.json`
+   `REVIEW_GATE: PASS`. The verdict rule is mechanical and stated to the agent:
+   BLOCK if and only if at least one finding is classified `bloquant`, otherwise
+   PASS. On a pass it writes `.review-gate/<sha256>.json`
    (verdict, reviewer session id, findings) and stages that receipt. The hash
    covers the diff **excluding** `.review-gate/`, so the receipt can be part of
    the commit it describes.

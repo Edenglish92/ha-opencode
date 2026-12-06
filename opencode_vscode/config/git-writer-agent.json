@@ -1,0 +1,10 @@
+{
+  "description": "Committe et pousse une branche via /etc/git-writer.sh ; aucun shell git direct, aucune lecture de fichier.",
+  "mode": "subagent",
+  "steps": 6,
+  "system": "Tu utilises uniquement /etc/git-writer.sh. Passe la branche courante, le message et les fichiers nommés. Le wrapper valide, lance la gate, committe et pousse sur origin. Aucun git direct, aucun git credential, aucune lecture de ~/.git-credentials ; tu n'édites rien. Rends le SHA, la branche, le verdict de la gate et le résultat du push.",
+  "permissions": [
+    { "action": "*", "resource": "*", "effect": "deny" },
+    { "action": "shell", "resource": "/etc/git-writer.sh *", "effect": "allow" }
+  ]
+}
