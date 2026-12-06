@@ -11,9 +11,9 @@ Variant of **OpenCode VS Code Tunnel** built from the **same image** and the **s
 
 ## What changes
 
-- **For the agent**: it can still read the Home Assistant configuration and act through the API and MCP (automations, scripts, dashboards, helpers, apps, backups). It cannot modify `configuration.yaml`, `esphome/`, `custom_components/`, `custom_templates/` or `www/`.
+- **For the agent**: it can read the Home Assistant configuration and read through the API and MCP; MCP writes are refused by the app since 0.11.1, and `ha-writer` is disabled in this profile. It cannot modify `configuration.yaml`, `esphome/`, `custom_components/`, `custom_templates/` or `www/`.
 - **For you**: in this app, **VS Code and its terminal cannot write to `/config` either**. The whole container is read-only. To edit files, use Samba (`config`), File Editor or Studio Code Server — or install the standard app.
-- A dashboard declared in YAML cannot be edited; dashboards in *storage* mode go through the API and remain editable.
+- A dashboard declared in YAML cannot be edited; dashboards in *storage* mode are read-only through MCP; `ha_config_set_dashboard` is refused.
 - A component to copy into `/config/custom_components` (such as the `opencode_assist` integration) cannot be deployed **from this app**: install it through Samba or File Editor. Once installed, it works with this app since it communicates over HTTP.
 
 This app is a choice of **reading and acting through the API**, not a "remote VS Code on the config". If you want to keep manual editing in VS Code, take the standard app with `hardening_deny_secrets`.
@@ -30,9 +30,9 @@ Both apps can coexist: `/data` is separate and the default tunnel names differ.
 
 The `hardening_*` options remain available. In read-only mode, `hardening_ask_config_edit` has no effect (writes fail anyway), and `hardening_deny_secrets` keeps protecting `secrets.yaml`, `.storage` and `/data` on **both** read and write, and disables the `grep` tool.
 
-⚠️ The read-only mount protects **integrity**, not **confidentiality**: the agent still reads `/config`, including through a symlink placed in the workspace or a `grep` search. See "What these rules do not protect" in [`opencode_vscode/DOCS.md`](https://github.com/Edenglish92/ha-opencode/blob/main/opencode_vscode/DOCS.md).
+⚠️ The read-only mount protects **integrity**, not **confidentiality**: the agent still reads `/config`, including through a symlink placed in the workspace or, on a fresh install with `hardening_deny_secrets` off, a shell search (`rg`); if the option was on, the written shell rules stay and must be removed manually. The `grep` tool itself is disabled by default. See "What these rules do not protect" in [`opencode_vscode/DOCS.md`](https://github.com/Edenglish92/ha-opencode/blob/main/opencode_vscode/DOCS.md).
 
-Hardening of writes **through MCP** is configured in HA-MCP: *Read Only Mode*, per-tool policies (`ha_manage_security_policy`) or the `/readonly` endpoint.
+Hardening of writes **through MCP** is configured in HA-MCP: *Read Only Mode*, per-tool policies (`ha_manage_security_policy`) or the `/readonly` endpoint. Since 0.11.1 the app also refuses the HA-MCP write tools globally; in this read-only profile `ha-writer` is disabled in the shipped configuration, so there is no MCP write path; `ha_writer_agent_enabled` can re-enable it, and an agent-level `allow` can reopen `ha_call_service` (ADR-0023).
 
 ## Full documentation
 

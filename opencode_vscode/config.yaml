@@ -1,5 +1,5 @@
 name: OpenCode VS Code Tunnel
-version: "0.11.0"
+version: "0.11.1"
 slug: opencode_vscode
 description: VS Code tunnel (GitHub auth) and OpenCode server on Home Assistant
 url: https://github.com/Edenglish92/ha-opencode/tree/main/opencode_vscode

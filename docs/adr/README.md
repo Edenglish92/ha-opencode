@@ -58,3 +58,4 @@ Four digits, assigned at creation, never reused. No file is deleted.
 | [0020](0020-orchestrator.md) | An optional orchestrator and two execution agents are provisioned by the app | accepted | 2026-12-05 |
 | [0021](0021-review-gate.md) | A review gate binds a commit and a pull request to a reviewer verdict | accepted | 2026-12-05 |
 | [0022](0022-web-reading.md) | The `retrieval` helper reads the public web (`webfetch`, `websearch`) | accepted | 2026-12-05 |
+| [0023](0023-ha-write-tools.md) | HA write tools are denied globally; `ha-writer` is the only re-allowed path among the shipped agents | accepted | 2026-12-05 |

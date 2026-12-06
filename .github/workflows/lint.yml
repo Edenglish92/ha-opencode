@@ -90,6 +90,11 @@ jobs:
             jq -e . "$f" >/dev/null
           done
 
+      - name: HA write rules emitted for ha-writer only
+        run: |
+          bash scripts/check-ha-write-permissions.sh
+          bash scripts/test-ha-write-permissions.sh
+
       - name: Compare component version
         run: |
           app="$(sed -n 's/^version:[[:space:]]*"\(.*\)"$/\1/p' opencode_vscode/config.yaml | head -n1)"

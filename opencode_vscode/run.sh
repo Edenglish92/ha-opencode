@@ -47,6 +47,12 @@ HA_WRITER_AGENT="$(jq -r --argjson d "$HA_WRITER_DEFAULT" 'if .ha_writer_agent_e
 EXTRA_DENY_PATHS="$(jq -c '[ (.hardening_deny_paths // [])[] | select(type == "string" and startswith("/")) ]' "$OPTIONS")"
 EXTRA_DENY_DROPPED="$(jq -c '[ (.hardening_deny_paths // [])[] | select(type != "string" or (startswith("/") | not)) ]' "$OPTIONS")"
 
+# Le refus des ecritures ha-mcp doit etre ecrit a chaque demarrage, meme si
+# toutes les options sont desactivees : c est la barriere qui empeche une
+# session Plan d ecrire via ha-mcp. Sans ce declencheur, le bloc jq serait
+# saute et le refus absent.
+HA_WRITE_RULES=true
+
 if [ -z "$PASSWORD" ]; then
   echo "[erreur] Renseigne 'opencode_password' dans la configuration de l'app, puis redemarre."
   exit 1
@@ -391,8 +397,10 @@ fi
 
 # ---------------------------------------------------------------------------
 # Configuration OpenCode : agent et modele par defaut, permissions et policies
-# gerees. Les regles gerees sont reecrites a chaque demarrage (l'option fait
-# foi) ; les regles portant sur d'autres actions ou chemins sont conservees.
+# gerees. L option controle l emission ; les regles deja ecrites restent dans
+# opencode.json quand elle passe a false (l app ne peut pas les distinguer
+# d une regle utilisateur identique) ; les regles portant sur d autres actions
+# ou chemins sont conservees.
 #
 # Deux niveaux, volontairement :
 #   permissions -> `ask` / `deny`, surchargeables (config de projet, agent) ;
@@ -412,6 +420,7 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
    || [ "$ORCHESTRATOR_AGENT" = "true" ] \
    || [ "$CODER_AGENT" = "true" ] \
    || [ "$HA_WRITER_AGENT" = "true" ] \
+   || [ "$HA_WRITE_RULES" = "true" ] \
    || { [ -f "$CFG" ] && jq -e '.agents.assist // .agents.retrieval // .agents.reviewer // .agents.orchestrator // .agents.coder // .agents["ha-writer"]' "$CFG" >/dev/null 2>&1; }; then
   if jq \
       --arg agent "$DEFAULT_AGENT_OPT" \
@@ -433,6 +442,7 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
       --slurpfile orchestratorfile /etc/orchestrator-agent.json \
       --slurpfile coderfile /etc/coder-agent.json \
       --slurpfile ha_writerfile /etc/ha-writer-agent.json '
+        # BEGIN JQ PROGRAM
         def items($v): ($v // []) | if type == "array" then .[] else empty end;
         def managed_rules:
           [ {action:"shell", resource:"*secrets.yaml*"},
@@ -475,12 +485,25 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
             # Motif 0.9.1, conserve pour le nettoyage uniquement : le prune le
             # supprime et il n est plus emis (le motif sans slash le couvre).
             {action:"shell", resource:"*.opencode/*"} ];
+        # Outils ha-mcp : toute ecriture est refusee, seules les lectures sont
+        # autorisees. ha-writer re-autorise ha_call_service dans sa propre
+        # definition (regles d agent ajoutees apres les regles globales).
+        def ha_write_deny:
+          [ {action:"ha-mcp_*", resource:"*", effect:"deny"} ];
+        def ha_read_allows:
+          [ {action:"ha-mcp_ha_get_*", resource:"*", effect:"allow"},
+            {action:"ha-mcp_ha_config_get_*", resource:"*", effect:"allow"},
+            {action:"ha-mcp_ha_config_list_*", resource:"*", effect:"allow"},
+            {action:"ha-mcp_ha_list_*", resource:"*", effect:"allow"},
+            {action:"ha-mcp_ha_search", resource:"*", effect:"allow"},
+            {action:"ha-mcp_ha_eval_template", resource:"*", effect:"allow"} ];
+        def ha_write_rules: ha_write_deny + ha_read_allows;
         def is_managed($r):
-          ((any(managed_rules[]; .action == $r.action and .resource == $r.resource)
-            and ($deny_secrets or $r.effect == "deny"
-                 or ($r.action == "read" and $r.resource == "/data/home/.opencode/plan/*" and $r.effect == "allow")))
-           or ($r.action == "shell" and $r.resource == "*" and $r.effect == "ask")
-           or ($r.action == "edit" and $r.resource == "/config/*" and $r.effect == "ask"));
+          (any(ha_write_rules[]; .action == $r.action and .resource == $r.resource and .effect == $r.effect)
+           or ($deny_secrets
+               and any(managed_rules[]; .action == $r.action and .resource == $r.resource))
+           or ($ask_shell and $r.action == "shell" and $r.resource == "*" and $r.effect == "ask")
+           or ($ask_config and $r.action == "edit" and $r.resource == "/config/*" and $r.effect == "ask"));
 
         def managed_policies:
           [ {action:"tool.use", resource:"read:/config/secrets.yaml"},
@@ -533,13 +556,49 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
         def legacy_policies:
           [ {action:"tool.use", resource:"shell:*.opencode/*"},
             {action:"tool.use", resource:"shell:*/share/opencode/.opencode/*"} ];
+        # Ecritures ha-mcp hors ha_call_service : refusees aussi en policies,
+        # donc non surchargeables par une config de projet ou un allow d agent.
+        # ha_call_service reste en permissions : une policy ne peut pas
+        # l autoriser a ha-writer.
+        def ha_write_policies:
+          [ {action:"tool.use", resource:"ha-mcp_ha_set_integration:*", effect:"deny"},
+            {action:"tool.use", resource:"ha-mcp_ha_reload_core:*", effect:"deny"},
+            {action:"tool.use", resource:"ha-mcp_ha_config_set_automation:*", effect:"deny"},
+            {action:"tool.use", resource:"ha-mcp_ha_config_set_script:*", effect:"deny"},
+            {action:"tool.use", resource:"ha-mcp_ha_config_set_scene:*", effect:"deny"},
+            {action:"tool.use", resource:"ha-mcp_ha_config_set_helper:*", effect:"deny"},
+            {action:"tool.use", resource:"ha-mcp_ha_config_set_dashboard:*", effect:"deny"},
+            {action:"tool.use", resource:"ha-mcp_ha_config_remove_automation:*", effect:"deny"},
+            {action:"tool.use", resource:"ha-mcp_ha_config_remove_script:*", effect:"deny"},
+            {action:"tool.use", resource:"ha-mcp_ha_config_remove_scene:*", effect:"deny"},
+            {action:"tool.use", resource:"ha-mcp_ha_config_remove_helper:*", effect:"deny"},
+            {action:"tool.use", resource:"ha-mcp_ha_config_remove_dashboard:*", effect:"deny"},
+            {action:"tool.use", resource:"ha-mcp_ha_remove_entity:*", effect:"deny"},
+            {action:"tool.use", resource:"ha-mcp_ha_remove_helpers_integrations:*", effect:"deny"},
+            {action:"tool.use", resource:"ha-mcp_ha_set_entity:*", effect:"deny"},
+            {action:"tool.use", resource:"ha-mcp_ha_manage_updates:*", effect:"deny"},
+            {action:"tool.use", resource:"ha-mcp_ha_manage_backup:*", effect:"deny"},
+            {action:"tool.use", resource:"ha-mcp_ha_manage_radio:*", effect:"deny"},
+            {action:"tool.use", resource:"ha-mcp_ha_manage_logs:*", effect:"deny"},
+            {action:"tool.use", resource:"ha-mcp_ha_manage_energy_prefs:*", effect:"deny"},
+            {action:"tool.use", resource:"ha-mcp_ha_manage_theme:*", effect:"deny"},
+            {action:"tool.use", resource:"ha-mcp_ha_manage_security_policy:*", effect:"deny"},
+            {action:"tool.use", resource:"ha-mcp_ha_dev_manage_settings:*", effect:"deny"},
+            {action:"tool.use", resource:"ha-mcp_ha_dev_manage_server:*", effect:"deny"},
+            {action:"tool.use", resource:"ha-mcp_ha_report_issue:*", effect:"deny"} ];
         def is_managed_policy($p):
-          any(managed_policies[]; .action == $p.action and .resource == $p.resource);
+          (($p.resource | type) == "string")
+          and ( ($deny_secrets and any(managed_policies[]; .action == $p.action and .resource == $p.resource))
+                or any(ha_write_policies[];
+                       .action == $p.action
+                       and ((.resource | sub(":\\*$"; "")) == ($p.resource | sub(":\\*$"; "")))) );
 
         # hardening_ask_shell : convertit en ask les allow shell de l agent, sur
         # place. Les deny restent apres et gagnent ; pour l orchestrateur, une
         # commande hors liste blanche reste deny. Agents reecrits a chaque
-        # demarrage, donc option off restaure la source.
+        # demarrage ; l option controle l emission, les regles deja ecrites
+        # restent dans opencode.json quand elle passe a false (l app ne peut pas
+        # les distinguer d une regle utilisateur identique).
         def with_ask_shell($obj):
           if (($obj.permissions // []) | type) == "array" then
             $obj | .permissions = [ .permissions[]
@@ -568,10 +627,19 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
               {action:"tool.use", resource:("shell:*" + $p + "*"), effect:"deny"} ];
         def in_list($r; $list):
           any($list[]; .action == $r.action and .resource == $r.resource);
+        # Un deny/ask utilisateur qui doit passer apres les read allows de
+        # l app : uniquement les actions HA. Un deny non-HA reste a sa place.
+        # Le garde de type evite un test() sur une action absente/non textuelle.
+        def is_user_read_override($r):
+          ( if ($r.action | type) == "string"
+            then (($r.action | startswith("ha-mcp_")) and $r.effect == "deny")
+                 or (($r.action | test("^ha-mcp_(ha_get_|ha_config_get_|ha_config_list_|ha_list_|ha_search$|ha_eval_template$)")) and $r.effect == "ask")
+            else false end );
 
         . as $cfg
-        | ([ items($cfg.permissions)
-             | select((is_managed(.) or in_list(.; extra_perms($previous_paths))) | not) ]
+        | ([ items($cfg.permissions) | select((is_managed(.) or in_list(.; extra_perms($previous_paths))) | not) ]) as $existing
+        | ([ $existing[] | select(is_user_read_override(.)) ]) as $user_read_overrides
+        | ([ $existing[] | select(is_user_read_override(.) | not) ]
            + (if $ask_shell then [{action:"shell", resource:"*", effect:"ask"}] else [] end)
            + (if $ask_config then [{action:"edit", resource:"/config/*", effect:"ask"}] else [] end)
            + (if $deny_secrets then [
@@ -609,10 +677,14 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
                 {action:"shell", resource:"*opencode.json*", effect:"deny"},
                 {action:"shell", resource:"*.opencode*", effect:"deny"}
               ] else [] end)
+           + ha_write_deny
+           + ha_read_allows
+           + $user_read_overrides
            + extra_perms($extra_paths)) as $rules
         | ([ items($cfg.policies)
              | select((is_managed_policy(.) or in_list(.; legacy_policies) or in_list(.; extra_policies($previous_paths))) | not) ]
            + (if $deny_secrets then [ managed_policies[] | .effect = "deny" ] else [] end)
+           + ha_write_policies
            + extra_policies($extra_paths)) as $pol
         | (if ($rules | length) > 0 then .permissions = $rules else del(.permissions) end)
         | (if ($pol | length) > 0 then .policies = $pol else del(.policies) end)
@@ -641,13 +713,16 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
         # Le ask global (permissions racine) couvre plan/build et les agents sans
         # regle shell. Pour orchestrator et coder, seuls agents a declarer leur
         # propre allow shell, l option convertit ces allow en ask sur place : les
-        # deny restent et gagnent. Reecrits a chaque demarrage, donc option off
-        # restaure la source. Les agents utilisateur ne sont pas modifies.
+        # deny restent et gagnent. Le shell * ask racine reste quand l option
+        # repasse a false ; la conversion orchestrator/coder est reevaluee a
+        # chaque demarrage et disparait avec l option (definitions reecrites
+        # depuis l image). Les agents utilisateur ne sont pas modifies.
         | (if $ask_shell then
              (if (.agents.orchestrator // null) != null then .agents.orchestrator |= with_ask_shell(.) else . end)
              | (if (.agents.coder // null) != null then .agents.coder |= with_ask_shell(.) else . end)
            else . end)
         | (if (.agents // {}) == {} then del(.agents) else . end)
+        # END JQ PROGRAM
       ' "$CFG" > "$CFG.tmp"; then
       mv "$CFG.tmp" "$CFG"
       chmod 600 "$CFG"

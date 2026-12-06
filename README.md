@@ -28,6 +28,7 @@
 | 🗣️ **Smarter Assist** | Optional conversation agent: OpenCode + Haiku answers with real tool use — states, history, logs, configuration — instead of the native fixed intents. Read-only by design. |
 | 🔎 **Helper agents** | Two read-only subagents, app-provisioned and option-controlled: `retrieval` for documentary and configuration search, public web pages included, `reviewer` for adversarial review on a fixed corpus. |
 | 🧭 **Orchestrator (opt-in)** | Optional primary that routes to `retrieval`, `reviewer`, `coder` and `ha-writer`; it verifies reports and asks before writing. Set `default_agent: orchestrator`. |
+| 🚫 **HA writes gated** | Every HA-MCP write tool is refused by the emitted rules; an agent-level `allow` can override (only `ha-writer` does, for `ha_call_service`). The 25 named write tools are held by non-overridable policies; a future write tool is refused by default by the global permission, but an agent `allow` can reopen it until it is added to the policies. The CI test models the last-match order on the emitted rules; the runtime order is verified after installation (`plan` refuses `ha_call_service`, `ha_get_state` works, `ha-writer` performs an approved service). |
 | 🔌 **Extension included** | The OpenCode V2 extension is installed into the VS Code server on first start (disable with `install_opencode_extension`). |
 | 📱 **Companion app ready** | Pair the OpenCode mobile app with `opencode-pair` (link + QR code). |
 | 🛠️ **Config access** | Two profiles from one image: `/config` read-write (recommended, with hardening) or **read-only** for API-only use. |
@@ -64,7 +65,7 @@ The read-only mount applies to the **whole container**: VS Code, its terminal an
 
 Both can be installed side by side: each has its own `/data` (and therefore its own session history) and a different default tunnel name (`opencode` and `opencode-ro`). The read-only app does not require a rebuild or a fork — it pulls the exact same image and version.
 
-What changes **through HA-MCP** is configured in HA-MCP itself, not in this app: see [Security](#-security).
+What the agent may change **through HA-MCP** is configured in HA-MCP; since 0.11.1 the app also refuses the HA-MCP write tools globally — among the shipped agents, only `ha-writer` keeps `ha_call_service`; an agent-level `allow` can override it (ADR-0023). See [Security](#-security).
 
 ## 🧠 Assist integration (optional)
 
@@ -103,9 +104,9 @@ Administrators only by default. One OpenCode session per HA conversation (6 h TT
 | `opencode_version` | `2.4.4` | OpenCode version to install, or `latest` (highest stable v2 release). |
 | `default_agent` | `plan` | Default agent written to `opencode.json`. Empty leaves the key unchanged. |
 | `default_model` | — | Default model id, e.g. `opencode-go/deepseek-v4.1-flash`. Empty leaves the key unchanged. |
-| `hardening_deny_secrets` | `true` | Deny reading and editing `secrets.yaml`, `.storage` and the listed `/data` paths (options, OpenCode config/state, credentials, history; the broad `/data` permission is a guardrail, not a boundary); deny shell commands that mention those paths or the app's credential files (`~/.config/opencode`, `~/.local/share/opencode`, `~/.vscode/cli`, `~/.copilot`, `~/.git-credentials`, `~/.opencode-client.env`); disable the `grep` tool. The critical ones are also written as non-overridable policies. |
-| `hardening_ask_config_edit` | `false` | Ask for approval before any edit under `/config` by agents other than `coder` (the `coder` always asks there). |
-| `hardening_ask_shell` | `false` | Pose a global `shell *` ask rule; the shell `allow` rules of `orchestrator` and `coder` are turned into `ask`, their `deny` rules stay after and win (an orchestrator command outside its whitelist stays denied). User agents are not modified: an explicit `allow` of an agent wins. Nothing persists when the option is off. |
+| `hardening_deny_secrets` | `true` | Deny reading and editing `secrets.yaml`, `.storage` and the listed `/data` paths (options, OpenCode config/state, credentials, history; the broad `/data` permission is a guardrail, not a boundary); deny shell commands that mention those paths or the app's credential files (`~/.config/opencode`, `~/.local/share/opencode`, `~/.vscode/cli`, `~/.copilot`, `~/.git-credentials`, `~/.opencode-client.env`); disable the `grep` tool. The critical ones are also written as non-overridable policies. Disabling stops writing the rules; the rules already written stay in `opencode.json` and must be removed manually (an identical user rule cannot be told apart). |
+| `hardening_ask_config_edit` | `false` | Ask for approval before any edit under `/config` by agents other than `coder` (the `coder` always asks there). Disabling stops writing the rules; the rules already written stay in `opencode.json` and must be removed manually (an identical user rule cannot be told apart). |
+| `hardening_ask_shell` | `false` | Pose a global `shell *` ask rule; the shell `allow` rules of `orchestrator` and `coder` are turned into `ask`, their `deny` rules stay after and win (an orchestrator command outside its whitelist stays denied). User agents are not modified: an explicit `allow` of an agent wins. Disabling stops writing the rules; the rules already written stay in `opencode.json` and must be removed manually (an identical user rule cannot be told apart). The root `shell * ask` stays in `opencode.json` when the option is off; the `orchestrator`/`coder` conversion is re-evaluated at each start and disappears with the option (their definitions are rewritten from the image). |
 | `hardening_deny_paths` | `[]` | Absolute paths refused in read and write, for secrets that live outside `secrets.yaml` (e.g. `/config/zigbee2mqtt/configuration.yaml`, `/config/esphome/secrets.yaml`). Applied through non-overridable policies; removing a path cleans its rules up at the next start. A literal path covers only that path: use a glob (`/config/private/*`) to cover a directory. |
 | `seed_agents_md` | `true` | Create `/share/opencode/AGENTS.md` on first start if missing (never overwritten). |
 | `install_opencode_extension` | `true` | Install the OpenCode V2 VS Code extension into the server on first start if missing. |
@@ -125,6 +126,8 @@ This app is a powerful tool: it can edit your Home Assistant configuration and, 
 
 The reasoning behind these choices — and what they deliberately do not protect — is recorded in **[docs/adr](docs/adr/)**.
 
+Every HA-MCP write tool is refused by the emitted rules; `ha_call_service` is the exception, permission-gated for `ha-writer`; a project configuration can re-allow it — accepted residual (ADR-0023).
+
 ### Four layers
 
 | Layer | What it does | Enforced by |
@@ -139,10 +142,11 @@ The reasoning behind these choices — and what they deliberately do not protect
 
 ### Managed permissions
 
-When a `hardening_*` option is enabled, the app writes the matching rules into `/data/home/.config/opencode/opencode.json` **at every start**: an `permissions` array for `ask`/`deny`, and a `policies` array for the hard denies.
+When a `hardening_*` option is enabled, the app writes the matching rules into `/data/home/.config/opencode/opencode.json` **at every start**. The HA-MCP deny and its read allows (`permissions`) and the 25 HA-MCP write policies (`ha-mcp_<tool>:*`, `policies`) are **unconditional** — written on every start whatever the options. The options control what is **written**; rules already written stay in `opencode.json` when an option goes back to false (an identical user rule cannot be told apart).
 
 ```jsonc
 "policies": [
+  { "action": "tool.use", "resource": "ha-mcp_ha_set_integration:*", "effect": "deny" },
   { "action": "tool.use", "resource": "read:/config/secrets.yaml", "effect": "deny" },
   { "action": "tool.use", "resource": "edit:/config/secrets.yaml", "effect": "deny" },
   { "action": "tool.use", "resource": "read:/config/.storage/*", "effect": "deny" },
@@ -156,7 +160,7 @@ Policies are evaluated after the permission rules, after agent rules and after s
 
 The workspace `opencode.json`, `opencode.jsonc` and the `.opencode/` directory are themselves **refused in read and write**. A project configuration is not just a set of rules: its variables support `{file:…}` substitution, which the loader resolves outside every tool permission and can inject into an agent's system prompt; and `.opencode/` holds the project's skills, whose text is injected into the agent's own context. Denying them removes the assistant's ability to author that input. A configuration or skill you write yourself is of course still loaded — the deny covers the tools, not the runtime.
 
-`grep` is denied under `hardening_deny_secrets` because its permission resource is the search **pattern**, not the path: a path-based rule is never consulted, so the tool could quietly pull secret values into the model context. Use the shell (`rg`) when you need a search; `hardening_ask_shell` is the real control there.
+`grep` is denied under `hardening_deny_secrets` because its permission resource is the search **pattern**, not the path: a path-based rule is never consulted, so the tool could quietly pull secret values into the model context. On a fresh install with `hardening_deny_secrets` off, use the shell (`rg`) for a search; if the option was on, the written shell rules stay and must be removed manually. `hardening_ask_shell` is the real control there.
 
 `hardening_deny_paths` covers the secrets that live outside `secrets.yaml`: a Zigbee2MQTT `configuration.yaml`, an ESPHome `secrets.yaml`, anything readable under `/config`. Each absolute path gets `read`/`edit` denies, the matching non-overridable `tool.use` policies, and a shell pattern on the literal path. The app keeps a record of the paths it applied (`.ha-opencode-extra-paths.json`, mode `600`, under `/data`) so that **removing a path from the option also removes its rules** at the next start — otherwise they would stay active, invisible, and you would keep being denied a file you thought you had released.
 
@@ -176,11 +180,27 @@ If a secret was ever displayed to the model, no permission change makes it safe 
 
 ### Home Assistant side (HA-MCP)
 
-What the assistant may change **through HA-MCP** is configured in **HA-MCP**, not in this app:
+What the assistant may change **through HA-MCP** is configured in HA-MCP; since 0.11.1 the app also refuses the HA-MCP write tools globally — among the shipped agents, only `ha-writer` keeps `ha_call_service`; an agent-level `allow` can override it (ADR-0023):
 
 - enable **Read Only Mode**;
 - define per-tool approval policies (`ha_manage_security_policy`);
 - or point `ha_mcp_url` at the `/readonly` endpoint of your server.
+
+Effectively, every HA-MCP write tool is refused by the emitted rules;
+`ha_call_service` is the exception, permission-gated for `ha-writer`; a project
+configuration can re-allow it — accepted residual (ADR-0023).
+
+To **block** HA reads, use a `ha-mcp_ha_*` **deny**: it is effective for `plan`,
+`build` and an agent without a read allow. The shipped `assist`, `coder`,
+`orchestrator` and `ha-writer` agents redeclare their own reads and are **not**
+blocked by a root deny; to block them, disable the agent (`*_agent_enabled`) or
+edit its definition. To **gate** (ask) HA reads, name a read pattern explicitly
+— `ha-mcp_ha_get_*`, `ha-mcp_ha_config_get_*`, `ha-mcp_ha_config_list_*`,
+`ha-mcp_ha_list_*`, `ha-mcp_ha_search` or `ha-mcp_ha_eval_template`; gating has
+the same limit: the agent read allows win for the shipped agents, and a broad
+`ha-mcp_ha_*` ask is not a gate. A global `* ask` becomes `allow` on HA reads
+and `deny` on HA writes; a `* deny` is overridden on HA reads. None of these
+globals is a reliable HA control.
 
 ### Other precautions
 
