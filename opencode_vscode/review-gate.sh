@@ -104,63 +104,81 @@ receipt=".review-gate/$hash.json"
 # peut pas etre calculee, elle vaut {} et le delta est desactive — la gate ne
 # doit jamais echouer pour autant.
 blobs='{}'
-names_list="$(mktemp /tmp/review-gate-names.XXXXXX)" || names_list=""
-if [ -n "$names_list" ] && git diff "${DIFF[@]}" --name-only -z -- . ':(exclude).review-gate' >"$names_list" 2>/dev/null; then
-  # Un objet JSON par chemin, construit par `jq --arg` : le nom du fichier ne
-  # passe jamais par une concatenation de chaines. Le flux NUL tolere les noms
-  # qui contiennent un espace ou un retour a la ligne.
-  blobs="$(
-    while IFS= read -r -d '' p; do
-      b="$(git rev-parse --verify --quiet ":$p" 2>/dev/null)" || b=""
-      jq -cn --arg k "$p" --arg v "$b" '{($k): $v}'
-    done <"$names_list" | jq -s 'add // {}'
-  )" || blobs='{}'
-fi
-[ -n "$names_list" ] && rm -f "$names_list"
-if ! jq -e 'type == "object"' >/dev/null 2>&1 <<<"$blobs"; then
-  blobs='{}'
-fi
-
-# Delta : le recu le plus recent (hors celui de ce diff et hors last.json) qui
-# porte une carte de blobs. Absent, illisible ou invalide : pas de delta. Sans
-# recu precedent, sans chemin change ou avec un delta vide, l'appel a opencode
-# garde exactement un `--file`.
-prev_receipt=""
-while IFS= read -r f; do
-  [ -n "$f" ] || continue
-  [ "$f" = "$receipt" ] && continue
-  [ "$f" = ".review-gate/last.json" ] && continue
-  case "$f" in .review-gate/*.json) ;; *) continue ;; esac
-  if jq -e '.blobs | type == "object"' "$f" >/dev/null 2>&1; then
-    prev_receipt="$f"
-    break
-  fi
-done < <(ls -1t -- .review-gate/*.json 2>/dev/null)
-
 tmp_delta=""
 delta_list=""
 delta_count=0
-if [ -n "$prev_receipt" ]; then
-  tmp_delta="$(mktemp /tmp/review-gate-delta.XXXXXX)" || tmp_delta=""
-  delta_list="$(mktemp /tmp/review-gate-delta-list.XXXXXX)" || delta_list=""
-  if [ -n "$tmp_delta" ] && [ -n "$delta_list" ]; then
-    # Les chemins dont le blob a change (ou qui n'existaient pas), separes par
-    # NUL pour qu'aucun nom ne puisse casser la liste.
-    jq -jn --argjson old "$(jq -c '.blobs' "$prev_receipt" 2>/dev/null || echo '{}')" --argjson new "$blobs" \
-      '($new | keys_unsorted) as $ks | $ks[] | select(($old[.] // null) != $new[.]) | ., "\u0000"' \
-      >"$delta_list" 2>/dev/null || true
-    # Les chemins sont relus en tableau : ni concaténation ni redécoupage, un nom
-    # avec espace ou retour a la ligne reste un seul pathspec.
-    delta_paths=()
-    while IFS= read -r -d '' p; do delta_paths+=("$p"); done <"$delta_list"
-    delta_count="${#delta_paths[@]}"
-    if [ "$delta_count" -gt 0 ]; then
-      if ! git diff "${GIT_DIFF[@]}" --cached -- "${delta_paths[@]}" >"$tmp_delta" 2>/dev/null || [ ! -s "$tmp_delta" ]; then
-        delta_count=0
+prev_blobs='{}'
+
+# Le mode delta ne s'active qu'en `precommit`. En `range`, le diff relu est
+# BASE...HEAD alors que `git diff --cached` compare l'index a HEAD : le second
+# fichier porterait du contenu non commite, etranger au range, et le prompt
+# restreindrait les constats a ce delta. `range` garde donc le comportement
+# 0.11.6 : un seul `--file`, delta 0 dans last.json, carte blobs vide au recu.
+if [ "$MODE" = "precommit" ]; then
+  names_list="$(mktemp /tmp/review-gate-names.XXXXXX)" || names_list=""
+  if [ -n "$names_list" ] && git diff "${DIFF[@]}" --name-only -z -- . ':(exclude).review-gate' >"$names_list" 2>/dev/null; then
+    # Un objet JSON par chemin, construit par `jq --arg` : le nom du fichier ne
+    # passe jamais par une concatenation de chaines. Le flux NUL tolere les noms
+    # qui contiennent un espace ou un retour a la ligne.
+    blobs="$(
+      while IFS= read -r -d '' p; do
+        b="$(git rev-parse --verify --quiet ":$p" 2>/dev/null)" || b=""
+        jq -cn --arg k "$p" --arg v "$b" '{($k): $v}'
+      done <"$names_list" | jq -s 'add // {}'
+    )" || blobs='{}'
+  fi
+  [ -n "$names_list" ] && rm -f "$names_list"
+  if ! jq -e 'type == "object"' >/dev/null 2>&1 <<<"$blobs"; then
+    blobs='{}'
+  fi
+
+  # Delta : la reference ne peut venir que de HEAD. Un recu non commite vit dans
+  # l'arbre de travail, ou le `coder` a `edit` : il pourrait y deposer un faux
+  # recu dont la carte blobs ecarte un chemin du delta. Seuls les recus suivis
+  # dans HEAD comptent — leur contenu est lu dans HEAD, pas dans l'arbre de
+  # travail — et le `created_at` le plus recent l'emporte (comparaison de
+  # chaines ISO), a condition que `.blobs` soit un objet. Sans recu precedent,
+  # sans chemin change ou avec un delta vide, l'appel a opencode garde
+  # exactement un `--file`.
+  prev_receipt=""
+  prev_created=""
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    [ "$f" = "$receipt" ] && continue
+    [ "$f" = ".review-gate/last.json" ] && continue
+    case "$f" in .review-gate/*.json) ;; *) continue ;; esac
+    content="$(git show "HEAD:$f" 2>/dev/null)" || continue
+    jq -e '.blobs | type == "object"' >/dev/null 2>&1 <<<"$content" || continue
+    created="$(jq -r '.created_at // ""' <<<"$content" 2>/dev/null)" || created=""
+    if [ -z "$prev_receipt" ] || [[ "$created" > "$prev_created" ]]; then
+      prev_receipt="$f"
+      prev_created="$created"
+      prev_blobs="$(jq -c '.blobs' <<<"$content" 2>/dev/null)" || prev_blobs='{}'
+    fi
+  done < <(git ls-tree -r --name-only HEAD -- .review-gate/ 2>/dev/null)
+
+  if [ -n "$prev_receipt" ]; then
+    tmp_delta="$(mktemp /tmp/review-gate-delta.XXXXXX)" || tmp_delta=""
+    delta_list="$(mktemp /tmp/review-gate-delta-list.XXXXXX)" || delta_list=""
+    if [ -n "$tmp_delta" ] && [ -n "$delta_list" ]; then
+      # Les chemins dont le blob a change (ou qui n'existaient pas), separes par
+      # NUL pour qu'aucun nom ne puisse casser la liste.
+      jq -jn --argjson old "$prev_blobs" --argjson new "$blobs" \
+        '($new | keys_unsorted) as $ks | $ks[] | select(($old[.] // null) != $new[.]) | ., "\u0000"' \
+        >"$delta_list" 2>/dev/null || true
+      # Les chemins sont relus en tableau : ni concaténation ni redécoupage, un nom
+      # avec espace ou retour a la ligne reste un seul pathspec.
+      delta_paths=()
+      while IFS= read -r -d '' p; do delta_paths+=("$p"); done <"$delta_list"
+      delta_count="${#delta_paths[@]}"
+      if [ "$delta_count" -gt 0 ]; then
+        if ! git diff "${GIT_DIFF[@]}" --cached -- "${delta_paths[@]}" >"$tmp_delta" 2>/dev/null || [ ! -s "$tmp_delta" ]; then
+          delta_count=0
+        fi
       fi
     fi
+    [ -n "$delta_list" ] && rm -f "$delta_list"
   fi
-  [ -n "$delta_list" ] && rm -f "$delta_list"
 fi
 
 # Statut local du dernier run, pour que l'orchestrateur suive un run sans lire
@@ -328,7 +346,7 @@ else
 fi
 
 if [ -z "$session" ]; then
-  write_last "" "" "$attempts" PASS "" "$delta_count"
+  write_last "" "" "$attempts" PASS "$delta_count"
   echo "review-gate: verdict PASS sans identifiant de session — commit bloque" >&2
   rm -f "$tmp" "$err" "$out" "$out_err" "$tmp_delta"
   exit 1
