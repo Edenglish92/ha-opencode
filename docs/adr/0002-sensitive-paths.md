@@ -3,7 +3,7 @@
 - Status: accepted
 - Date: 2026-11-16
 - Release: 0.8.6
-- Supersedes: — · Superseded by: —
+- Supersedes: — · Superseded by: ADR-0030 (shell matching clause)
 
 ## Context
 

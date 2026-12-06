@@ -14,15 +14,20 @@
 #     apres l'allow `opencode api get*` (derniere regle gagnante) ;
 #   - retrieval : lecture seule (read/glob/external_directory/skill sur `*`),
 #     webfetch https://* et websearch en allow, aucun shell/edit/sous-agent ;
+#   - coder : ecriture (edit en allow, `/config/*` en ask), shell en allow
+#     global, git interdit : commit/push/add avec et sans `-C`, plus les
+#     destructifs (clean, restore, checkout --, reset) et `git -c ... commit|push` ;
 #   - aucun --push dans le wrapper ni dans la documentation ; le bloc
 #     d'assainissement de l'environnement est present a l'identique dans les
 #     deux wrappers.
-# Les regles `shell` sont evaluees par sous-chaine (DOCS « Security ») et les
-# regles `read` en « last match wins » sur un motif de chemin.
+# Les regles `shell` sont evaluees par ancre de debut de commande (mesure du
+# 2026-12-06, ADR-0030) et les regles `read` en « last match wins » sur un motif
+# de chemin.
 # Verifie aussi l'interpreteur et le PATH figes des deux wrappers, la
 # neutralisation askpass, REVIEW_GATE_NO_REUSE et l'extraction du recu, le
 # wrapper et le Dockerfile, les options et les fusions run.sh, et que le profil
-# ro livre les deux agents desactives.
+# ro livre les deux agents desactives. Le bloc `coder` verifie la porte
+# destructive du shell (clean/restore/checkout --/reset) et `git -c`.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
@@ -31,6 +36,7 @@ gh=opencode_vscode/config/github-writer-agent.json
 dc=opencode_vscode/config/docs-checker-agent.json
 rv=opencode_vscode/config/reviewer-agent.json
 orch=opencode_vscode/config/orchestrator-agent.json
+coder=opencode_vscode/config/coder-agent.json
 fail=0
 
 err() {
@@ -38,19 +44,23 @@ err() {
   fail=1
 }
 
-# Motif glob -> regex : echappe les metacaracteres, puis `*` devient `.*`.
-# Sert a modeliser la semantique documentee des regles `shell` : une
-# correspondance par sous-chaine (DOCS, section Security), pas une egalite de
-# chemin.
+# Motif glob -> regex : echappe les metacaracteres, puis `*` devient `.*`, et
+# le motif est ancre au debut de la commande (`^`). Sert a modeliser la
+# semantique des regles `shell` mesuree le 2026-12-06 : l'ancre de debut, pas
+# une correspondance par sous-chaine (ADR-0030, qui supersede la clause
+# « sous-chaine » d'ADR-0002 et ADR-0005).
 glob_to_regex() {
-  printf '%s' "$1" | sed -e 's/[][\.^$*+?(){}|]/\\&/g' -e 's/\\\*/.*/g'
+  printf '^%s' "$(printf '%s' "$1" | sed -e 's/[][\.^$*+?(){}|]/\\&/g' -e 's/\\\*/.*/g')"
 }
 
 # Derniere regle gagnante pour une commande shell (modele du scanner : les
 # regles sont appliquees aux sous-commandes ; ici on evalue un segment).
-# Le motif matche par sous-chaine : `*` est le seul joker, tout le reste est
-# litteral, et un chemin copie ailleurs (ex. /tmp/x/etc/git-writer.sh) matche
-# aussi le allow -- c'est un garde-fou, pas une frontiere (ADR-0020).
+# Le motif est ancre au debut (`^`, ADR-0030) : `*` est le seul joker, tout le
+# reste est litteral. Une copie du wrapper ailleurs (ex.
+# /tmp/x/etc/git-writer.sh) ne matche donc plus l'allow ; en revanche un `*`
+# qui suit le chemin accepte tous les arguments, et c'est la que reste le
+# risque. Un prefixe (`bash`, `cd`, `env`, `PATH=`) sort de l'ancre et tombe
+# sur le deny global.
 shell_effect() {
   local file="$1" cmd="$2" res eff effect=deny re
   while IFS=$'\t' read -r res eff; do
@@ -83,7 +93,7 @@ expect_read_effect() {
   [ "$got" = "$want" ] || err "$label: '$path' -> $got (attendu $want)"
 }
 
-for f in "$gw" "$gh" "$dc" "$rv" "$orch"; do
+for f in "$gw" "$gh" "$dc" "$rv" "$orch" "$coder"; do
   if [ ! -f "$f" ]; then
     err "$f absent"
   elif ! jq -e . "$f" >/dev/null 2>&1; then
@@ -106,10 +116,20 @@ if [ "$fail" -eq 0 ]; then
   expect_effect "$gw" 'git push origin feat' deny "git-writer git direct"
   expect_effect "$gw" 'git credential fill' deny "git-writer credential"
   expect_effect "$gw" '/etc/git-writer.sh --branch feat/x --message m --file README.md --dry-run' allow "git-writer wrapper"
-  # ADR-0020 : les regles `shell` matchent par sous-chaine, donc une copie
-  # `.../etc/git-writer.sh` ailleurs matche aussi le allow. Risque accepte : la
-  # validation qui compte est celle du wrapper (branche, fichiers, index, gate),
-  # pas le chemin d'invocation. Aucune assertion ne pretend le contraire.
+  # Mesure du 2026-12-06 (ADR-0030) : le motif est ancre au debut de la
+  # commande. Le risque « une copie ailleurs matche aussi » disparait : un
+  # /tmp/x/etc/git-writer.sh ne matche plus l'allow. Le risque residuel est
+  # l'inverse : le `*` qui suit le chemin accepte TOUS les arguments, donc la
+  # validation qui compte reste celle du wrapper (branche, fichiers, index,
+  # gate), pas le chemin d'invocation.
+  expect_effect "$gw" 'bash /etc/git-writer.sh --branch x --message m --file README.md --dry-run' deny "git-writer prefixe bash"
+  expect_effect "$gw" '/etc/git-writer.sh --branch x --message m --file README.md --dry-run' allow "git-writer sans prefixe"
+  # Meme mesure (ADR-0030) pour les deux autres prefixes cites par le DOCS :
+  # `cd … &&` et `PATH=…` sortent de l'ancre et tombent sur le deny global, ce
+  # qui rend vraies les phrases « cd refuse » et « PATH= refuse ».
+  expect_effect "$gw" 'cd /tmp && /etc/git-writer.sh --branch x --message m --file README.md --dry-run' deny "git-writer prefixe cd"
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  expect_effect "$gw" 'PATH=/tmp/x:$PATH /etc/git-writer.sh --branch x --message m --file README.md --dry-run' deny "git-writer prefixe PATH="
 
   # --- github-writer : wrapper API + denies credential/read ----------------
   jq -e '.mode == "subagent"' "$gh" >/dev/null || err "github-writer: mode subagent attendu"
@@ -161,6 +181,10 @@ if [ "$fail" -eq 0 ]; then
   expect_effect "$gh" 'git credential fill' deny "github-writer credential"
   expect_effect "$gh" 'git push origin feat' deny "github-writer git direct"
   expect_effect "$gh" '/etc/github-api.sh read Edenglish92/ha-opencode pulls' allow "github-writer wrapper"
+  # Meme mesure (ADR-0030) cote github-writer : le prefixe `bash` sort de
+  # l'ancre et tombe sur le deny global ; la meme commande sans prefixe passe.
+  expect_effect "$gh" 'bash /etc/github-api.sh read Edenglish92/ha-opencode README.md --dry-run' deny "github-writer prefixe bash"
+  expect_effect "$gh" '/etc/github-api.sh read Edenglish92/ha-opencode README.md --dry-run' allow "github-writer sans prefixe"
   expect_read_effect "$gh" '/data/home/.git-credentials' deny "github-writer read credentials"
   expect_read_effect "$gh" '/share/opencode/body.md' allow "github-writer read corps"
   expect_read_effect "$gh" '/tmp/opencode/body.md' allow "github-writer read corps tmp"
@@ -205,17 +229,21 @@ if [ "$fail" -eq 0 ]; then
   # external_directory, bornes plus bas.
   jq -e '[.permissions[] | select(.action == "shell" or .action == "edit" or .action == "subagent" or (.action | startswith("ha-mcp_")) or (.action | startswith("web")))] | length == 0' "$dc" >/dev/null \
     || err "docs-checker: shell/edit/MCP/web/sous-agent present"
-  jq -e '[.permissions[] | select(.action == "read" and .effect == "allow")] | length == 2' "$dc" >/dev/null \
-    || err "docs-checker: le read n'est pas limite aux deux arbres"
-  jq -e '[.permissions[] | select(.action == "glob" and .effect == "allow")] | length == 2' "$dc" >/dev/null \
-    || err "docs-checker: le glob n'est pas limite aux deux arbres"
-  jq -e '[.permissions[] | select(.action == "external_directory" and .effect == "allow")] | length == 2' "$dc" >/dev/null \
-    || err "docs-checker: external_directory n'est pas limite aux deux arbres"
+  jq -e '[.permissions[] | select(.action == "read" and .effect == "allow")] | length == 4' "$dc" >/dev/null \
+    || err "docs-checker: le read n'est pas limite aux deux arbres, forme nue incluse"
+  jq -e '[.permissions[] | select(.action == "glob" and .effect == "allow")] | length == 4' "$dc" >/dev/null \
+    || err "docs-checker: le glob n'est pas limite aux deux arbres, forme nue incluse"
+  jq -e '[.permissions[] | select(.action == "external_directory" and .effect == "allow")] | length == 4' "$dc" >/dev/null \
+    || err "docs-checker: external_directory n'est pas limite aux deux arbres, forme nue incluse"
+  # Les quatre allow external_directory (deux arbres x deux formes) : la forme
+  # nue est celle qui ouvre la racine elle-meme, `/*` ne couvre que les enfants.
+  jq -e '[.permissions[] | select(.action == "external_directory" and .effect == "allow" and (.resource == "/share/opencode" or .resource == "/share/opencode/*" or .resource == "/share/ha-opencode" or .resource == "/share/ha-opencode/*"))] | length == 4' "$dc" >/dev/null \
+    || err "docs-checker: les quatre allow external_directory (deux arbres, deux formes) ne sont pas tous presents"
   jq -e '[.permissions[] | select(.action == "skill" and .effect == "allow" and .resource == "*")] | length == 1' "$dc" >/dev/null \
     || err "docs-checker: allow skill * absent"
   jq -e '[.permissions[] | select(.action == "read" and .effect == "allow" and .resource == "*")] | length == 0' "$dc" >/dev/null \
     || err "docs-checker: allow read * present"
-  for tree in '/share/opencode/*' '/share/ha-opencode/*'; do
+  for tree in '/share/opencode/*' '/share/ha-opencode/*' '/share/opencode' '/share/ha-opencode'; do
     jq -e --arg r "$tree" 'any(.permissions[]; .action == "read" and .effect == "allow" and .resource == $r)' "$dc" >/dev/null \
       || err "docs-checker: allow read $tree absent"
     jq -e --arg r "$tree" 'any(.permissions[]; .action == "glob" and .effect == "allow" and .resource == $r)' "$dc" >/dev/null \
@@ -229,6 +257,11 @@ if [ "$fail" -eq 0 ]; then
   done
   expect_read_effect "$dc" '/share/opencode/doc.md' allow "docs-checker read workspace"
   expect_read_effect "$dc" '/share/ha-opencode/DOCS.md' allow "docs-checker read depot"
+  # Forme nue (le repertoire lui-meme) : `/*` ne couvre que les enfants, et un
+  # `glob`/`read` sur la racine tombait sur le deny global alors que l'autre
+  # arbre passait. Les deux racines doivent etre en allow pour les trois actions.
+  expect_read_effect "$dc" '/share/opencode' allow "docs-checker read racine workspace"
+  expect_read_effect "$dc" '/share/ha-opencode' allow "docs-checker read racine depot"
   expect_read_effect "$dc" '/config/secrets.yaml' deny "docs-checker read config"
   expect_read_effect "$dc" '/data/options.json' deny "docs-checker read data"
   expect_read_effect "$dc" '/share/opencode/secrets.yaml' deny "docs-checker read secret workspace"
@@ -302,6 +335,37 @@ if [ "$fail" -eq 0 ]; then
   jq -e '.system | contains("ha_get_skill_guide")' "$rv" >/dev/null \
     || err "reviewer: regle ha_get_skill_guide absente du prompt"
 
+  # --- coder : ecriture, git interdit -------------------------------------
+  # L'executant ecrit dans le workspace, demande confirmation sous /config, et
+  # n'a aucun droit git : ni commit/push/add (avec ou sans `-C`), ni les
+  # destructifs qui effacent des fichiers non suivis, ni `git -c`.
+  jq -e '.mode == "subagent"' "$coder" >/dev/null || err "coder: mode subagent attendu"
+  jq -e '.permissions[0] == {"action":"*","resource":"*","effect":"deny"}' "$coder" >/dev/null \
+    || err "coder: deny global absent en tete"
+  jq -e 'any(.permissions[]; .action == "edit" and .effect == "allow" and .resource == "*")' "$coder" >/dev/null \
+    || err "coder: allow edit * absent"
+  jq -e 'any(.permissions[]; .action == "edit" and .effect == "ask" and .resource == "/config/*")' "$coder" >/dev/null \
+    || err "coder: ask edit /config/* absent"
+  jq -e 'any(.permissions[]; .action == "shell" and .effect == "allow" and .resource == "*")' "$coder" >/dev/null \
+    || err "coder: allow shell * absent"
+  for r in '*git commit*' '*git push*' '*git -C * commit*' '*git -C * push*' \
+           '*git add*' '*git -C * add*' '*git clean*' '*git restore*' \
+           '*git checkout --*' '*git reset*' '*git -c * commit*' '*git -c * push*'; do
+    jq -e --arg r "$r" 'any(.permissions[]; .action == "shell" and .effect == "deny" and .resource == $r)' "$coder" >/dev/null \
+      || err "coder: deny shell $r absent"
+  done
+  expect_effect "$coder" 'git clean -fd' deny "coder git clean"
+  expect_effect "$coder" 'git restore .' deny "coder git restore"
+  expect_effect "$coder" 'git checkout -- README.md' deny "coder git checkout"
+  expect_effect "$coder" 'git reset --hard' deny "coder git reset"
+  expect_effect "$coder" 'git -c user.email=x commit -m y' deny "coder git -c commit"
+  expect_effect "$coder" 'git -c user.email=x push' deny "coder git -c push"
+  expect_effect "$coder" 'git commit -m x' deny "coder git commit"
+  expect_effect "$coder" 'git push origin feat' deny "coder git push"
+  expect_effect "$coder" 'git add -A' deny "coder git add"
+  expect_effect "$coder" 'ls -l' allow "coder commande legitime"
+  expect_effect "$coder" 'git status' allow "coder git status"
+
   # --- merge non expose ---------------------------------------------------
   # Etiquette de case `merge)`, `merge|m)`, `"merge")`, avec ou sans espaces.
   merge_label_re='^[[:space:]]*"?(merge)"?[[:space:]]*[|)]'
@@ -366,9 +430,10 @@ if [ "$fail" -eq 0 ]; then
   # ne publierait aucun fichier nomme. Le garde doit exister dans le wrapper.
   grep -Fq "aucun fichier nomme n'est modifie" opencode_vscode/git-writer.sh \
     || err "git-writer.sh: garde « aucun fichier nomme modifie » absent"
-  # Interpreteur et PATH figes : `#!/usr/bin/env bash` et un PATH herite
-  # permettraient a `PATH=/tmp/x:$PATH /etc/git-writer.sh ...` de resoudre un
-  # faux bash/git/curl (allow par sous-chaine).
+  # Interpreteur et PATH figes. Depuis l'ancrage (ADR-0030) un prefixe
+  # `PATH=/tmp/x:$PATH /etc/git-writer.sh ...` tombe sur le deny global ; le
+  # PATH epingle reste la ceinture pour tout chemin d'execution qui echapperait
+  # a la regle (defense en profondeur, pas seule barriere).
   grep -Fqx '#!/bin/bash -p' opencode_vscode/git-writer.sh \
     || err "git-writer.sh: shebang '#!/bin/bash -p' absent"
   grep -Fqx 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/data/bin' opencode_vscode/git-writer.sh \

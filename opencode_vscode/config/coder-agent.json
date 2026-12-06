@@ -16,6 +16,12 @@
     { "action": "shell", "resource": "*git -C * push*", "effect": "deny" },
     { "action": "shell", "resource": "*git add*", "effect": "deny" },
     { "action": "shell", "resource": "*git -C * add*", "effect": "deny" },
+    { "action": "shell", "resource": "*git clean*", "effect": "deny" },
+    { "action": "shell", "resource": "*git restore*", "effect": "deny" },
+    { "action": "shell", "resource": "*git checkout --*", "effect": "deny" },
+    { "action": "shell", "resource": "*git reset*", "effect": "deny" },
+    { "action": "shell", "resource": "*git -c * commit*", "effect": "deny" },
+    { "action": "shell", "resource": "*git -c * push*", "effect": "deny" },
     { "action": "ha-mcp_ha_get_skill_guide", "resource": "*", "effect": "allow" },
     { "action": "ha-mcp_ha_get_state", "resource": "*", "effect": "allow" },
     { "action": "ha-mcp_ha_get_entity", "resource": "*", "effect": "allow" }
