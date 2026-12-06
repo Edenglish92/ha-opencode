@@ -21,12 +21,23 @@ changes.
 
 - **`ha-mcp_*` is denied globally** in the `permissions` the app writes to
   `opencode.json`.
-- An existing `{"action":"ha-mcp_*","effect":"deny"}` is the app's own rule, so
-  `is_managed` treats it as managed: it cannot be kept as a user override. A
-  narrower glob such as `ha-mcp_ha_*` is not the app's rule; it is preserved and
-  emitted after the read allows, so it denies the reads.
-- The **reads stay allowed** for every agent: `ha_get_*`, `ha_config_get_*`,
-  `ha_config_list_*`, `ha_list_*`, `ha_search`, `ha_eval_template`.
+- An existing `{"action":"ha-mcp_*","resource":"*","effect":"deny"}` is the app's
+  own rule, so `is_managed` treats it as managed: it cannot be kept as a user
+  override. A narrower glob such as `ha-mcp_ha_*` is not the app's rule; it is
+  preserved and emitted after the read allows. It is effective for `plan`,
+  `build` and an agent without a read allow; the shipped `assist`, `coder`,
+  `orchestrator` and `ha-writer` redeclare their reads at agent level and are
+  not blocked by it — disable the agent or edit its definition.
+- A `*` deny is **not** moved after the read allows: the app's read allows win
+  on HA reads, and the wildcard denial still applies elsewhere. To block HA
+  reads, use a `ha-mcp_ha_*` deny, which is preserved and emitted after the
+  read allows (effective for `plan`, `build` and an agent without a read
+  allow; the shipped agents redeclare their reads and are not blocked).
+- The **reads stay allowed** for `plan`, `build` and user agents:
+  `ha_get_*`, `ha_config_get_*`, `ha_config_list_*`, `ha_list_*`, `ha_search`,
+  `ha_eval_template`. The shipped subagents keep their own lists — `ha-writer`
+  keeps its four (`ha_call_service`, `ha_get_state`, `ha_get_entity`,
+  `ha_get_skill_guide`).
 - **`ha-writer` re-allows `ha_call_service`** in its own definition. Agent rules
   are appended after the global rules and the last matching rule wins, so the
   agent's `allow` overrides the global `deny`.
@@ -46,24 +57,33 @@ changes.
   Policies are evaluated after permissions and after agent rules, and cannot be
   overridden. Each policy resource is `<tool>:<resource>`; here
   `ha-mcp_<tool>:*` (for example `ha-mcp_ha_set_integration:*`).
-  `ha_call_service` stays in `permissions` only: a policy can only
-  deny, so it could not re-allow the tool for `ha-writer`.
+  `ha_call_service` stays in `permissions` only: a policy can only deny, so it
+  could not re-allow the tool for `ha-writer`. A project configuration can
+  therefore re-open `ha_call_service`; this is the accepted residual, because
+  `ha-writer` needs it.
 - **Tool rules apply to nested calls.** OpenCode states that "a deny removes
   Code Mode and lists its tools directly, while nested tools enforce their
   rules": a tool reached inside `execute` still hits its own permission and
   policy entries.
-- **The CI test checks emission, not application.** The script reads the output
-  of the jq program; it does not run OpenCode's permission engine. Runtime
+- **The CI test models the last-match order on the emitted rules.** It does not
+  run OpenCode's permission engine or a project configuration. Runtime
   application is verified after installation: in `plan` mode,
   `ha_call_service` is refused and `ha_get_state` must succeed and return a
   state (confirms `ha_write_deny` before `ha_read_allows` did not break reads);
-  with `ha-writer`, an approved service call
+  in `build` mode, `ha_call_service` must be refused too (no agent allow opens
+  it); if `build` carries a broad built-in rule, note it as a limitation — do
+  not assert the refusal without checking; with `ha-writer`, an approved
+  service call
   succeeds (positive control) — if the runtime order were reversed, the agent's
   `{*, *, deny}` would win and the call would fail. Then create a temporary
   agent with `{"action":"ha-mcp_ha_set_integration","resource":"*","effect":"allow"}`
   and call `ha_set_integration` with valid arguments; the refusal must come from
   the policy (the agent `allow` passes the permission layer), not from an
-  argument error. The CI test does not cover either runtime order.
+  argument error. The action wildcards (`ha-mcp_*`, `ha-mcp_ha_get_*`) rely on
+  OpenCode's documented whole-value wildcards; the runtime check must show
+  `plan` refusing `ha_call_service` — otherwise the wildcard is not applied and
+  the barrier is absent. The manual test therefore covers both the order and
+  the wildcard. The CI test does not cover either runtime order.
 
 ## Consequences
 
@@ -79,8 +99,9 @@ changes.
   gated by the orchestrator's approval.
 - `assist`, `retrieval`, `reviewer`, `coder` and `orchestrator` keep their reads.
 - `ha_call_service` is a permission, not a policy: an **agent-level** `allow`
-  for `ha_call_service` overrides the global deny; a root-level `allow` is
-  itself overridden (tested). A tool held by a policy cannot be reopened.
+  for `ha_call_service` overrides the global deny; a root-level `allow` in the
+  same `opencode.json` is overridden (tested); a project-level configuration is
+  not covered by the test. A tool held by a policy cannot be reopened.
 
 ## Rejected alternatives
 
@@ -104,7 +125,7 @@ filtered, and no longer emitted. The deny disappears without breaking jq.
 
 Also remove `scripts/check-ha-write-permissions.sh`,
 `scripts/test-ha-write-permissions.sh` and the
-`HA write tools are denied outside ha-writer` step from
+`HA write rules emitted for ha-writer only` step from
 `.github/workflows/lint.yml`: otherwise `Lint` fails on assertions that expect
 the deny.
 

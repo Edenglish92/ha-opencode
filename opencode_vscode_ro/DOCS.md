@@ -30,7 +30,7 @@ Both apps can coexist: `/data` is separate and the default tunnel names differ.
 
 The `hardening_*` options remain available. In read-only mode, `hardening_ask_config_edit` has no effect (writes fail anyway), and `hardening_deny_secrets` keeps protecting `secrets.yaml`, `.storage` and `/data` on **both** read and write, and disables the `grep` tool.
 
-⚠️ The read-only mount protects **integrity**, not **confidentiality**: the agent still reads `/config`, including through a symlink placed in the workspace or a shell search (`rg`) when `hardening_deny_secrets` is disabled; the `grep` tool itself is disabled by default. See "What these rules do not protect" in [`opencode_vscode/DOCS.md`](https://github.com/Edenglish92/ha-opencode/blob/main/opencode_vscode/DOCS.md).
+⚠️ The read-only mount protects **integrity**, not **confidentiality**: the agent still reads `/config`, including through a symlink placed in the workspace or, on a fresh install with `hardening_deny_secrets` off, a shell search (`rg`); if the option was on, the written shell rules stay and must be removed manually. The `grep` tool itself is disabled by default. See "What these rules do not protect" in [`opencode_vscode/DOCS.md`](https://github.com/Edenglish92/ha-opencode/blob/main/opencode_vscode/DOCS.md).
 
 Hardening of writes **through MCP** is configured in HA-MCP: *Read Only Mode*, per-tool policies (`ha_manage_security_policy`) or the `/readonly` endpoint. Since 0.11.1 the app also refuses the HA-MCP write tools globally; in this read-only profile `ha-writer` is disabled in the shipped configuration, so there is no MCP write path; `ha_writer_agent_enabled` can re-enable it, and an agent-level `allow` can reopen `ha_call_service` (ADR-0023).
 

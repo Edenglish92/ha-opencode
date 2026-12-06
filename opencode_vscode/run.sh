@@ -397,8 +397,10 @@ fi
 
 # ---------------------------------------------------------------------------
 # Configuration OpenCode : agent et modele par defaut, permissions et policies
-# gerees. Les regles gerees sont reecrites a chaque demarrage (l'option fait
-# foi) ; les regles portant sur d'autres actions ou chemins sont conservees.
+# gerees. L option controle l emission ; les regles deja ecrites restent dans
+# opencode.json quand elle passe a false (l app ne peut pas les distinguer
+# d une regle utilisateur identique) ; les regles portant sur d autres actions
+# ou chemins sont conservees.
 #
 # Deux niveaux, volontairement :
 #   permissions -> `ask` / `deny`, surchargeables (config de projet, agent) ;
@@ -498,11 +500,10 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
         def ha_write_rules: ha_write_deny + ha_read_allows;
         def is_managed($r):
           (any(ha_write_rules[]; .action == $r.action and .resource == $r.resource and .effect == $r.effect)
-           or ((any(managed_rules[]; .action == $r.action and .resource == $r.resource)
-                and ($deny_secrets or $r.effect == "deny"
-                     or ($r.action == "read" and $r.resource == "/data/home/.opencode/plan/*" and $r.effect == "allow")))
-               or ($r.action == "shell" and $r.resource == "*" and $r.effect == "ask")
-               or ($r.action == "edit" and $r.resource == "/config/*" and $r.effect == "ask")));
+           or ($deny_secrets
+               and any(managed_rules[]; .action == $r.action and .resource == $r.resource))
+           or ($ask_shell and $r.action == "shell" and $r.resource == "*" and $r.effect == "ask")
+           or ($ask_config and $r.action == "edit" and $r.resource == "/config/*" and $r.effect == "ask"));
 
         def managed_policies:
           [ {action:"tool.use", resource:"read:/config/secrets.yaml"},
@@ -586,15 +587,18 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
             {action:"tool.use", resource:"ha-mcp_ha_dev_manage_server:*", effect:"deny"},
             {action:"tool.use", resource:"ha-mcp_ha_report_issue:*", effect:"deny"} ];
         def is_managed_policy($p):
-          (any(managed_policies[]; .action == $p.action and .resource == $p.resource)
-           or any(ha_write_policies[];
-                  .action == $p.action
-                  and ((.resource | sub(":\\*$"; "")) == ($p.resource | sub(":\\*$"; "")))));
+          (($p.resource | type) == "string")
+          and ( ($deny_secrets and any(managed_policies[]; .action == $p.action and .resource == $p.resource))
+                or any(ha_write_policies[];
+                       .action == $p.action
+                       and ((.resource | sub(":\\*$"; "")) == ($p.resource | sub(":\\*$"; "")))) );
 
         # hardening_ask_shell : convertit en ask les allow shell de l agent, sur
         # place. Les deny restent apres et gagnent ; pour l orchestrateur, une
         # commande hors liste blanche reste deny. Agents reecrits a chaque
-        # demarrage, donc option off restaure la source.
+        # demarrage ; l option controle l emission, les regles deja ecrites
+        # restent dans opencode.json quand elle passe a false (l app ne peut pas
+        # les distinguer d une regle utilisateur identique).
         def with_ask_shell($obj):
           if (($obj.permissions // []) | type) == "array" then
             $obj | .permissions = [ .permissions[]
@@ -623,19 +627,19 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
               {action:"tool.use", resource:("shell:*" + $p + "*"), effect:"deny"} ];
         def in_list($r; $list):
           any($list[]; .action == $r.action and .resource == $r.resource);
+        # Un deny/ask utilisateur qui doit passer apres les read allows de
+        # l app : uniquement les actions HA. Un deny non-HA reste a sa place.
+        # Le garde de type evite un test() sur une action absente/non textuelle.
+        def is_user_read_override($r):
+          ( if ($r.action | type) == "string"
+            then (($r.action | startswith("ha-mcp_")) and $r.effect == "deny")
+                 or (($r.action | test("^ha-mcp_(ha_get_|ha_config_get_|ha_config_list_|ha_list_|ha_search$|ha_eval_template$)")) and $r.effect == "ask")
+            else false end );
 
         . as $cfg
         | ([ items($cfg.permissions) | select((is_managed(.) or in_list(.; extra_perms($previous_paths))) | not) ]) as $existing
-        | ([ $existing[] | select(
-              .effect == "deny"
-              or ( (.action | test("^ha-mcp_(ha_get_|ha_config_get_|ha_config_list_|ha_list_|ha_search$|ha_eval_template$)"))
-                   and .effect == "ask" )
-            ) ]) as $user_read_overrides
-        | ([ $existing[] | select(((
-              .effect == "deny"
-              or ( (.action | test("^ha-mcp_(ha_get_|ha_config_get_|ha_config_list_|ha_list_|ha_search$|ha_eval_template$)"))
-                   and .effect == "ask" )
-            )) | not) ]
+        | ([ $existing[] | select(is_user_read_override(.)) ]) as $user_read_overrides
+        | ([ $existing[] | select(is_user_read_override(.) | not) ]
            + (if $ask_shell then [{action:"shell", resource:"*", effect:"ask"}] else [] end)
            + (if $ask_config then [{action:"edit", resource:"/config/*", effect:"ask"}] else [] end)
            + (if $deny_secrets then [
@@ -709,8 +713,10 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
         # Le ask global (permissions racine) couvre plan/build et les agents sans
         # regle shell. Pour orchestrator et coder, seuls agents a declarer leur
         # propre allow shell, l option convertit ces allow en ask sur place : les
-        # deny restent et gagnent. Reecrits a chaque demarrage, donc option off
-        # restaure la source. Les agents utilisateur ne sont pas modifies.
+        # deny restent et gagnent. Le shell * ask racine reste quand l option
+        # repasse a false ; la conversion orchestrator/coder est reevaluee a
+        # chaque demarrage et disparait avec l option (definitions reecrites
+        # depuis l image). Les agents utilisateur ne sont pas modifies.
         | (if $ask_shell then
              (if (.agents.orchestrator // null) != null then .agents.orchestrator |= with_ask_shell(.) else . end)
              | (if (.agents.coder // null) != null then .agents.coder |= with_ask_shell(.) else . end)

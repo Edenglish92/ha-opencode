@@ -7,14 +7,22 @@
   `ha_list_*`, `ha_search`, `ha_eval_template`) but can no longer call a service,
   set an integration or reload the core by default, directly or through Code
   Mode; an agent that explicitly re-allows `ha_call_service` overrides it; the
-  other write tools are held by non-overridable policies and cannot be
-  reopened. `ha-writer` re-allows `ha_call_service` and remains the shipped HA
-  write path.
-  A new write tool is denied by default. ADR: 0023.
+  25 named write tools are held by non-overridable policies; a future write
+  tool is refused by default by the global permission, but an agent `allow` can
+  reopen it until it is added to the policies. `ha-writer` re-allows
+  `ha_call_service` and remains the shipped HA write path. ADR: 0023.
   Verify after install: `plan` refuses `ha_call_service`; `ha-writer` still
   performs an approved service call (the CI checks the emitted rules, not the
   runtime order); an agent that explicitly allows `ha_set_integration` is still
-  refused (policy layer).
+  refused (policy layer). In the read-only app, `ha-writer` is disabled by
+  default; enable `ha_writer_agent_enabled` to restore the service-call path.
+- Disabling `hardening_deny_secrets`, `hardening_ask_shell` or
+  `hardening_ask_config_edit` stops writing its rules; the rules already
+  written stay in `opencode.json` and must be removed manually (an identical
+  user rule cannot be told apart). For `hardening_ask_shell`, the root
+  `shell * ask` stays; the `orchestrator`/`coder` conversion is re-evaluated at
+  each start and disappears with the option (their definitions are rewritten
+  from the image).
 
 ## 0.11.0
 

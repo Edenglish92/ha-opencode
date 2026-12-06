@@ -10,17 +10,26 @@ idem="$(mktemp)"; nodeny="$(mktemp)"; uout="$(mktemp)"
 old="$(mktemp)"; oldout="$(mktemp)"
 ask="$(mktemp)"; askout="$(mktemp)"
 star="$(mktemp)"; starout="$(mktemp)"
+stard="$(mktemp)"; stardout="$(mktemp)"
+globask="$(mktemp)"; globaskout="$(mktemp)"
+readask="$(mktemp)"; readaskout="$(mktemp)"
 glob="$(mktemp)"; globout="$(mktemp)"
-trap 'rm -f "$prog" "$empty" "$user" "$out" "$idem" "$nodeny" "$uout" "$old" "$oldout" "$ask" "$askout" "$star" "$starout" "$glob" "$globout"' EXIT
+nonha="$(mktemp)"; nonhaout="$(mktemp)"
+keep="$(mktemp)"; keepout="$(mktemp)"
+noact="$(mktemp)"; noactout="$(mktemp)"
+nores="$(mktemp)"; noresout="$(mktemp)"
+paskon="$(mktemp)"; paskoff="$(mktemp)"
+pdn_on="$(mktemp)"; pdn_off="$(mktemp)"
+trap 'rm -f "$prog" "$empty" "$user" "$out" "$idem" "$nodeny" "$uout" "$old" "$oldout" "$ask" "$askout" "$star" "$starout" "$glob" "$globout" "$nonha" "$nonhaout" "$keep" "$keepout" "$noact" "$noactout" "$nores" "$noresout" "$stard" "$stardout" "$globask" "$globaskout" "$readask" "$readaskout" "$paskon" "$paskoff" "$pdn_on" "$pdn_off"' EXIT
 
 sed -n '/# BEGIN JQ PROGRAM/,/# END JQ PROGRAM/p' opencode_vscode/run.sh | sed '1d;$d' > "$prog"
 grep -q 'def items' "$prog" || { echo "erreur: programme jq non extrait" >&2; exit 1; }
 
 run_prog() {
-  local input="$1" output="$2" deny="${3:-true}"
+  local input="$1" output="$2" deny="${3:-true}" ask_s="${4:-false}" ask_c="${5:-false}"
   jq -f "$prog" \
     --arg agent "" --arg model "" \
-    --argjson deny_secrets "$deny" --argjson ask_config false --argjson ask_shell false \
+    --argjson deny_secrets "$deny" --argjson ask_config "$ask_c" --argjson ask_shell "$ask_s" \
     --argjson extra_paths '[]' --argjson previous_paths '[]' \
     --argjson assist true --argjson retrieval true --argjson reviewer true \
     --argjson orchestrator true --argjson coder true --argjson ha_writer true \
@@ -123,8 +132,10 @@ def resolve($rules; $a): [ $rules[] | select(.action | m(.; $a)) | .effect ] | l
 }' "$askout")"
 echo "sortie ask utilisateur: $ask_values"
 
-# Le * ask perd sur les lectures HA (ha_read_allows emis apres) et sur les
-# ecritures (ha_write_deny) ; il ne conserve d effet que sur les outils non-HA.
+# Un * ask devient allow sur les lectures HA (read allows apres) et deny sur
+# les ecritures (ha_write_deny) ; un * deny est ecrase sur les lectures HA.
+# Bloquer HA = ha-mcp_ha_* deny ; conditionner = motif de lecture explicite
+# (ha-mcp_ha_get_* etc.) ; un ha-mcp_ha_* ask large est ecrase.
 printf '%s\n' '{"permissions":[{"action":"*","resource":"*","effect":"ask"}]}' > "$star"
 run_prog "$star" "$starout" true
 
@@ -138,6 +149,48 @@ def resolve($rules; $a): [ $rules[] | select(.action | m(.; $a)) | .effect ] | l
   star_ask_present: ([.permissions[] | select(.action == "*" and .resource == "*" and .effect == "ask")] | length)
 }' "$starout")"
 echo "sortie * ask: $star_values"
+
+# Un * deny est ecrase sur les lectures HA par les read allows.
+printf '%s\n' '{"permissions":[{"action":"*","resource":"*","effect":"deny"}]}' > "$stard"
+run_prog "$stard" "$stardout" true
+
+stard_values="$(jq '
+def glob2re: gsub("[.]"; "\\.") | gsub("\\*"; ".*");
+def m($p; $v): $v | test("^" + ($p | glob2re) + "$");
+def resolve($rules; $a): [ $rules[] | select(.action | m(.; $a)) | .effect ] | last;
+{
+  star_deny_get: resolve(.permissions; "ha-mcp_ha_get_state"),
+  star_deny_present: ([.permissions[] | select(.action == "*" and .resource == "*" and .effect == "deny")] | length)
+}' "$stardout")"
+echo "sortie * deny: $stard_values"
+
+# Un ha-mcp_ha_* ask large est ecrase par les read allows : pas un gate.
+printf '%s\n' '{"permissions":[{"action":"ha-mcp_ha_*","resource":"*","effect":"ask"}]}' > "$globask"
+run_prog "$globask" "$globaskout" true
+
+globask_values="$(jq '
+def glob2re: gsub("[.]"; "\\.") | gsub("\\*"; ".*");
+def m($p; $v): $v | test("^" + ($p | glob2re) + "$");
+def resolve($rules; $a): [ $rules[] | select(.action | m(.; $a)) | .effect ] | last;
+{
+  glob_ask_get: resolve(.permissions; "ha-mcp_ha_get_state"),
+  glob_ask_present: ([.permissions[] | select(.action == "ha-mcp_ha_*" and .resource == "*" and .effect == "ask")] | length)
+}' "$globaskout")"
+echo "sortie ha-mcp_ha_* ask: $globask_values"
+
+# Un motif de lecture explicite est deplace apres les read allows et gate.
+printf '%s\n' '{"permissions":[{"action":"ha-mcp_ha_get_*","resource":"*","effect":"ask"}]}' > "$readask"
+run_prog "$readask" "$readaskout" true
+
+readask_values="$(jq '
+def glob2re: gsub("[.]"; "\\.") | gsub("\\*"; ".*");
+def m($p; $v): $v | test("^" + ($p | glob2re) + "$");
+def resolve($rules; $a): [ $rules[] | select(.action | m(.; $a)) | .effect ] | last;
+{
+  read_ask_get: resolve(.permissions; "ha-mcp_ha_get_state"),
+  read_ask_present: ([.permissions[] | select(.action == "ha-mcp_ha_get_*" and .resource == "*" and .effect == "ask")] | length)
+}' "$readaskout")"
+echo "sortie ha-mcp_ha_get_* ask: $readask_values"
 
 # Un deny glob utilisateur (ha-mcp_ha_*) passe apres les read allows et doit
 # refuser les lectures.
@@ -153,6 +206,76 @@ def resolve($rules; $a): [ $rules[] | select(.action | m(.; $a)) | .effect ] | l
   glob_deny_present: ([.permissions[] | select(.action == "ha-mcp_ha_*" and .resource == "*" and .effect == "deny")] | length)
 }' "$globout")"
 echo "sortie glob deny: $glob_values"
+
+# Un deny non-HA ne doit pas etre deplace apres un allow identique.
+printf '%s\n' '{"permissions":[{"action":"read","resource":"/share/opencode/foo","effect":"deny"},{"action":"read","resource":"/share/opencode/foo","effect":"allow"}]}' > "$nonha"
+run_prog "$nonha" "$nonhaout" true
+
+nonha_values="$(jq '
+def glob2re: gsub("[.]"; "\\.") | gsub("\\*"; ".*");
+def m($p; $v): $v | test("^" + ($p | glob2re) + "$");
+def resolve2($rules; $a; $r): [ $rules[] | select((.action | m(.; $a)) and (.resource | m(.; $r))) | .effect ] | last;
+{
+  nonha_pair: resolve2(.permissions; "read"; "/share/opencode/foo"),
+  nonha_present: ([.permissions[] | select(.action == "read" and .resource == "/share/opencode/foo")] | length)
+}' "$nonhaout")"
+echo "sortie non-HA pair: $nonha_values"
+
+# Option off : les regles deja ecrites restent, y compris sur un chemin gouverne.
+printf '%s\n' '{"permissions":[{"action":"read","resource":"/config/secrets.yaml","effect":"deny"},{"action":"read","resource":"/share/opencode/foo","effect":"deny"}]}' > "$keep"
+run_prog "$keep" "$keepout" false
+
+keep_values="$(jq '{
+  keep_secrets: ([.permissions[] | select(.action == "read" and .resource == "/config/secrets.yaml" and .effect == "deny")] | length),
+  keep_foo: ([.permissions[] | select(.action == "read" and .resource == "/share/opencode/foo" and .effect == "deny")] | length)
+}' "$keepout")"
+echo "sortie deny_secrets=false garde: $keep_values"
+
+# Action absente/non textuelle : le programme ne doit pas planter.
+printf '%s\n' '{"permissions":[{"resource":"*","effect":"deny"}]}' > "$noact"
+run_prog "$noact" "$noactout" true
+
+noact_values="$(jq '{
+  noact_present: ([.permissions[] | select(.action == null and .effect == "deny")] | length)
+}' "$noactout")"
+echo "sortie action absente: $noact_values"
+
+# Policy sans resource : ne doit pas planter, la policy est conservee.
+printf '%s\n' '{"policies":[{"action":"tool.use","effect":"deny"}]}' > "$nores"
+run_prog "$nores" "$noresout" true
+
+nores_values="$(jq '{
+  nores_present: ([.policies[] | select(.action == "tool.use" and .resource == null and .effect == "deny")] | length)
+}' "$noresout")"
+echo "sortie policy sans resource: $nores_values"
+
+# Persistance : ask_shell/ask_config ecrits restent quand l option repasse a false.
+run_prog "$empty" "$paskon" true true true
+paskon_values="$(jq '{
+  shell_ask: ([.permissions[] | select(.action == "shell" and .resource == "*" and .effect == "ask")] | length),
+  edit_ask: ([.permissions[] | select(.action == "edit" and .resource == "/config/*" and .effect == "ask")] | length)
+}' "$paskon")"
+echo "sortie ask options on: $paskon_values"
+
+run_prog "$paskon" "$paskoff" true false false
+paskoff_values="$(jq '{
+  shell_ask_kept: ([.permissions[] | select(.action == "shell" and .resource == "*" and .effect == "ask")] | length),
+  edit_ask_kept: ([.permissions[] | select(.action == "edit" and .resource == "/config/*" and .effect == "ask")] | length)
+}' "$paskoff")"
+echo "sortie ask options off (persistance): $paskoff_values"
+
+# Persistance : deny_secrets ecrit reste quand l option repasse a false.
+run_prog "$empty" "$pdn_on" true false false
+pdn_on_values="$(jq '{
+  secrets_deny: ([.permissions[] | select(.action == "read" and .resource == "/config/secrets.yaml" and .effect == "deny")] | length)
+}' "$pdn_on")"
+echo "sortie deny_secrets on: $pdn_on_values"
+
+run_prog "$pdn_on" "$pdn_off" false false false
+pdn_off_values="$(jq '{
+  secrets_deny_kept: ([.permissions[] | select(.action == "read" and .resource == "/config/secrets.yaml" and .effect == "deny")] | length)
+}' "$pdn_off")"
+echo "sortie deny_secrets off (persistance): $pdn_off_values"
 
 plan_call="$(jq -r '.plan_call' <<<"$values")"
 plan_set="$(jq -r '.plan_set' <<<"$values")"
@@ -187,8 +310,34 @@ star_ask_get="$(jq -r '.star_ask_get' <<<"$star_values")"
 star_ask_call="$(jq -r '.star_ask_call' <<<"$star_values")"
 star_ask_present="$(jq -r '.star_ask_present' <<<"$star_values")"
 
+star_deny_get="$(jq -r '.star_deny_get' <<<"$stard_values")"
+star_deny_present="$(jq -r '.star_deny_present' <<<"$stard_values")"
+
+glob_ask_get="$(jq -r '.glob_ask_get' <<<"$globask_values")"
+glob_ask_present="$(jq -r '.glob_ask_present' <<<"$globask_values")"
+
+read_ask_get="$(jq -r '.read_ask_get' <<<"$readask_values")"
+read_ask_present="$(jq -r '.read_ask_present' <<<"$readask_values")"
+
 glob_deny_get="$(jq -r '.glob_deny_get' <<<"$glob_values")"
 glob_deny_present="$(jq -r '.glob_deny_present' <<<"$glob_values")"
+
+nonha_pair="$(jq -r '.nonha_pair' <<<"$nonha_values")"
+nonha_present="$(jq -r '.nonha_present' <<<"$nonha_values")"
+
+keep_secrets="$(jq -r '.keep_secrets' <<<"$keep_values")"
+keep_foo="$(jq -r '.keep_foo' <<<"$keep_values")"
+
+noact_present="$(jq -r '.noact_present' <<<"$noact_values")"
+
+nores_present="$(jq -r '.nores_present' <<<"$nores_values")"
+
+paskon_shell="$(jq -r '.shell_ask' <<<"$paskon_values")"
+paskon_edit="$(jq -r '.edit_ask' <<<"$paskon_values")"
+paskoff_shell="$(jq -r '.shell_ask_kept' <<<"$paskoff_values")"
+paskoff_edit="$(jq -r '.edit_ask_kept' <<<"$paskoff_values")"
+pdn_on_secrets="$(jq -r '.secrets_deny' <<<"$pdn_on_values")"
+pdn_off_secrets="$(jq -r '.secrets_deny_kept' <<<"$pdn_off_values")"
 
 fail=0
 [ "$plan_call" = "deny" ] || { echo "erreur: plan_call=$plan_call (attendu deny)" >&2; fail=1; }
@@ -225,8 +374,35 @@ fail=0
 [ "$star_ask_call" = "deny" ] || { echo "erreur: star_ask_call=$star_ask_call (attendu deny)" >&2; fail=1; }
 [ "$star_ask_present" = "1" ] || { echo "erreur: regle * ask absente" >&2; fail=1; }
 
+[ "$star_deny_get" = "allow" ] || { echo "erreur: star_deny_get=$star_deny_get (attendu allow)" >&2; fail=1; }
+[ "$star_deny_present" = "1" ] || { echo "erreur: regle * deny absente" >&2; fail=1; }
+
+[ "$glob_ask_get" = "allow" ] || { echo "erreur: glob_ask_get=$glob_ask_get (attendu allow)" >&2; fail=1; }
+[ "$glob_ask_present" = "1" ] || { echo "erreur: regle ha-mcp_ha_* ask absente" >&2; fail=1; }
+
+[ "$read_ask_get" = "ask" ] || { echo "erreur: read_ask_get=$read_ask_get (attendu ask)" >&2; fail=1; }
+[ "$read_ask_present" = "1" ] || { echo "erreur: regle ha-mcp_ha_get_* ask absente" >&2; fail=1; }
+
 [ "$glob_deny_get" = "deny" ] || { echo "erreur: glob_deny_get=$glob_deny_get (attendu deny)" >&2; fail=1; }
 [ "$glob_deny_present" = "1" ] || { echo "erreur: deny glob absent" >&2; fail=1; }
+
+[ "$nonha_pair" = "allow" ] || { echo "erreur: nonha_pair=$nonha_pair (attendu allow, deny non deplace)" >&2; fail=1; }
+[ "$nonha_present" = "2" ] || { echo "erreur: nonha_present=$nonha_present (attendu 2)" >&2; fail=1; }
+
+[ "$keep_secrets" = "1" ] || { echo "erreur: deny secrets.yaml supprime hors deny_secrets" >&2; fail=1; }
+[ "$keep_foo" = "1" ] || { echo "erreur: deny non-HA supprime hors deny_secrets" >&2; fail=1; }
+
+[ "$noact_present" = "1" ] || { echo "erreur: regle sans action perdue" >&2; fail=1; }
+
+[ "$nores_present" = "1" ] || { echo "erreur: policy sans resource perdue" >&2; fail=1; }
+
+[ "$paskon_shell" = "1" ] || { echo "erreur: shell * ask absente avec ask_shell=true" >&2; fail=1; }
+[ "$paskon_edit" = "1" ] || { echo "erreur: edit /config/* ask absente avec ask_config=true" >&2; fail=1; }
+[ "$paskoff_shell" = "1" ] || { echo "erreur: shell * ask non conservee quand ask_shell=false" >&2; fail=1; }
+[ "$paskoff_edit" = "1" ] || { echo "erreur: edit /config/* ask non conservee quand ask_config=false" >&2; fail=1; }
+
+[ "$pdn_on_secrets" = "1" ] || { echo "erreur: deny secrets.yaml absente avec deny_secrets=true" >&2; fail=1; }
+[ "$pdn_off_secrets" = "1" ] || { echo "erreur: deny secrets.yaml non conservee quand deny_secrets=false" >&2; fail=1; }
 
 if [ "$fail" -ne 0 ]; then exit 1; fi
 echo "HA write tools: emission OK"

@@ -59,6 +59,7 @@ done
 
 # Le declencheur doit etre present et effectivement branche dans la condition ;
 # l emission est testee par scripts/test-ha-write-permissions.sh.
+# shellcheck disable=SC2016  # motif grep litteral, pas une variable shell
 grep -Eq '^[[:space:]]*\|\| \[ "\$HA_WRITE_RULES" = "true" \][[:space:]]*\\?$' opencode_vscode/run.sh || {
   echo "erreur: la condition HA_WRITE_RULES n appelle pas le bloc" >&2
   fail=1
