@@ -155,6 +155,11 @@
   covers the parser hermetically (fake `opencode` on `PATH`, temporary
   repository): PASS writes a receipt, BLOCK with and without a `bloquant`
   finding, and a timeout.
+- **ShellCheck**: un `PASS` de la gate pouvait être lu comme un échec (`SC2337`,
+  `pipefail` + `grep -q`) : les pipelines `grep -q`/`-Fq`/`-Fxq` de
+  `git-writer.sh`, `scripts/check-writer-agents.sh` et
+  `scripts/test-git-writer.sh` lisent maintenant une here-string, donc un
+  producteur tué par `SIGPIPE` ne transforme plus une correspondance en erreur.
 
 ## 0.11.1
 

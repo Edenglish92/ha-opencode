@@ -248,7 +248,7 @@ if [ "$fail" -eq 0 ]; then
     # shellcheck disable=SC2016  # motif litteral, sans expansion
     grep -Fq 'if [ -n "$RECEIPT" ] && [ "$entry" = "$RECEIPT" ]; then' <<<"$idx_body" \
       || err "git-writer.sh: check_index ne compare pas l'entree au recu de CETTE gate"
-    if printf '%s\n' "$idx_body" | grep -Fq '[0-9a-f]'; then
+    if grep -Fq '[0-9a-f]' <<<"$idx_body"; then
       err "git-writer.sh: check_index contient une classe hex (regle generique)"
     fi
     if [ "$(printf '%s\n' "$idx_body" | grep -cF 'continue')" -ne 1 ]; then
@@ -258,7 +258,7 @@ if [ "$fail" -eq 0 ]; then
     # README.md : le controle passerait et le commit publierait le contenu
     # interdit sous un nom autorise.
     # shellcheck disable=SC2016  # motif litteral, sans expansion
-    printf '%s\n' "$idx_body" | grep -Fq -- '--no-renames' \
+    grep -Fq -- '--no-renames' <<<"$idx_body" \
       || err "git-writer.sh: check_index ne desactive pas la detection de renommage"
   fi
   # REVIEW_GATE_TIMEOUT est efface par l'assainissement : la valeur doit etre

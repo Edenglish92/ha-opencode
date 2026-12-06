@@ -210,7 +210,7 @@ gate_out="$(env REVIEW_GATE_NO_REUSE=1 "REVIEW_GATE_TIMEOUT=$GATE_TIMEOUT" /bin/
   die "gate non PASS : arret sans commit"
 }
 printf '%s\n' "$gate_out"
-printf '%s\n' "$gate_out" | grep -q '^review-gate: PASS' || die "gate sans PASS : arret sans commit"
+grep -q '^review-gate: PASS' <<<"$gate_out" || die "gate sans PASS : arret sans commit"
 # Lier le recu a CETTE sortie : un fichier .review-gate pre-ecrit ne compte pas.
 RECEIPT="$(printf '%s\n' "$gate_out" | sed -nE 's/^review-gate: PASS .* — (\.review-gate\/[0-9a-f]{64}\.json)$/\1/p' | tail -n1)"
 [ -n "$RECEIPT" ] || die "gate PASS sans recu identifiable : arret sans commit"

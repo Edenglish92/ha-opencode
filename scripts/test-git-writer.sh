@@ -386,7 +386,8 @@ if [ "$(git -C "$okrepo" log --format=%s -1)" = "test recu lie" ]; then
 else
   ko "recu lie: commit absent"
 fi
-if git -C "$okrepo" show --name-only --format= HEAD | grep -Fxq ".review-gate/$ok_hash.json"; then
+if commit_files="$(git -C "$okrepo" show --name-only --format= HEAD)" \
+    && grep -Fxq ".review-gate/$ok_hash.json" <<<"$commit_files"; then
   ok "recu lie: le recu de la gate est dans le commit"
 else
   ko "recu lie: recu absent du commit"
