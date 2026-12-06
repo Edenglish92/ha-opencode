@@ -3,11 +3,17 @@
 #   (a) rapport « REVIEW_GATE: PASS »              -> rc 0, reçu écrit (verdict PASS) ;
 #   (b) constat `**bloquant**` + « REVIEW_GATE: BLOCK » -> rc 1, message BLOCK ;
 #   (c) « REVIEW_GATE: BLOCK » sans « bloquant »    -> rc 1, message « BLOCK sans constat bloquant » ;
-#   (d) faux opencode qui expire (timeout court)    -> rc 1, message « revue expiree ».
+#   (d) faux opencode qui expire (timeout court)    -> rc 1, message « revue expiree » ;
+#   (e) sans REVIEW_GATE_RETRY, une sortie vide puis PASS -> retry, attempts 2, rc 0 ;
+#   (f) REVIEW_GATE_RETRY=0, sortie vide             -> une tentative, rc 1 ;
+#   (g) BLOCK avec rc=1                              -> une seule tentative, échec ;
+#   (h) BLOCK puis rc=124                            -> une seule tentative, aucun rejeu ;
+#   (i) PASS avec rc=1                               -> échec fermé, aucun reçu.
 #
 # Et des assertions statiques sur `opencode_vscode/review-gate.sh` : phrase de
-# périmètre, phrase de suffisance, « Maximum 8 constats » et le timeout par
-# défaut 1800 (aligné sur le wrapper git-writer).
+# périmètre, phrase de suffisance, « Maximum 8 constats », le timeout par
+# défaut 1800 (aligné sur le wrapper git-writer), REVIEW_GATE_RETRY et
+# `.review-gate/last.json`.
 #
 # Sans réseau et sans vrai opencode : dépôt git temporaire (branche feat/x, un
 # commit, origin/main sur ce commit, un fichier modifié et stagé) et un faux
@@ -15,6 +21,7 @@
 # `--format json`.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
+unset REVIEW_GATE_RETRY
 gate="$(pwd)/opencode_vscode/review-gate.sh"
 [ -f "$gate" ] || { echo "gate introuvable : $gate" >&2; exit 1; }
 
@@ -32,7 +39,16 @@ grep -Fq 'Maximum 8 constats' "$gate" \
   || static_fail "plafond « Maximum 8 constats » absent"
 grep -Fq 'REVIEW_GATE_TIMEOUT:-1800' "$gate" \
   || static_fail "timeout par défaut 1800 absent"
-echo "OK  (statique) prompt : périmètre, suffisance, 8 constats, timeout 1800"
+# shellcheck disable=SC2016  # motif litteral, sans expansion
+grep -Fq 'REVIEW_GATE_RETRY:-1' "$gate" \
+  || static_fail "REVIEW_GATE_RETRY (défaut 1) absent"
+grep -Fq '.review-gate/last.json' "$gate" \
+  || static_fail "écriture de .review-gate/last.json absente"
+[ -f opencode_vscode/review-gate-risks.txt ] \
+  || static_fail "opencode_vscode/review-gate-risks.txt absent"
+grep -Fq 'review-gate-risks.txt' "$gate" \
+  || static_fail "fichier de risques non référencé par la gate"
+echo "OK  (statique) prompt : périmètre, suffisance, 8 constats, timeout 1800, retry, last.json"
 
 mkdir -p /tmp/opencode
 tmpdir="$(mktemp -d /tmp/opencode/review-gate-verdict.XXXXXX)"
@@ -62,14 +78,28 @@ git add file.txt
 
 # Faux opencode : ignore tout sauf le dernier argument (le prompt), qu'il relit
 # pour vérifier que la règle de verdict y figure, puis imprime un seul objet
-# JSON par ligne comme `--format json`.
+# JSON par ligne comme `--format json`. Les modes `flaky` (sortie vide au
+# premier appel, rapport au second), `timeout`, `block_rc1`, `block_timeout` et
+# `pass_rc1` simulent les pannes et les verdicts suivis d'un code non nul.
 bindir="$tmpdir/bin"
 mkdir -p "$bindir"
 cat > "$bindir/opencode" <<'FAKE'
 #!/usr/bin/env bash
+[ -n "${FAKE_LOG:-}" ] && printf 'call\n' >> "$FAKE_LOG"
+exit_code=0
 for last; do :; done
 case "${FAKE_MODE:-report}" in
   timeout) sleep 30; exit 0 ;;
+  block_rc1) exit_code=1 ;;
+  block_timeout) exit_code=124 ;;
+  pass_rc1) exit_code=1 ;;
+  flaky)
+    n="$(cat "${FAKE_COUNTER:-/dev/null}" 2>/dev/null || true)"
+    n="${n:-0}"
+    n=$((n + 1))
+    printf '%s\n' "$n" > "${FAKE_COUNTER:?FAKE_COUNTER requis}"
+    [ "$n" -ge 2 ] || exit 0
+    ;;
 esac
 if ! grep -q 'REVIEW_GATE' <<<"$last"; then
   echo "faux opencode: prompt sans consigne REVIEW_GATE" >&2
@@ -77,15 +107,21 @@ if ! grep -q 'REVIEW_GATE' <<<"$last"; then
 fi
 jq -cn --arg t "${FAKE_REPORT:-}" \
   '{type:"text", part:{text:$t}, sessionID:"ses_test000000000000000000"}'
+exit "$exit_code"
 FAKE
 chmod +x "$bindir/opencode"
 export PATH="$bindir:$PATH"
 
 run_gate() {
-  local t="${1:-1200}"
+  local t="${1:-1200}" r="${2-}"
   set +e
-  REVIEW_GATE_TIMEOUT="$t" \
-    bash "$gate" precommit origin/main >"$tmpdir/out" 2>"$tmpdir/err"
+  if [ -n "$r" ]; then
+    REVIEW_GATE_TIMEOUT="$t" REVIEW_GATE_RETRY="$r" \
+      bash "$gate" precommit origin/main >"$tmpdir/out" 2>"$tmpdir/err"
+  else
+    REVIEW_GATE_TIMEOUT="$t" \
+      bash "$gate" precommit origin/main >"$tmpdir/out" 2>"$tmpdir/err"
+  fi
   rc=$?
   set -e
 }
@@ -104,10 +140,13 @@ unset FAKE_MODE 2>/dev/null || true
 run_gate
 [ "$rc" -eq 0 ] || fail "(a) rc=$rc attendu 0"
 [ -d "$repo/.review-gate" ] || fail "(a) reçu absent"
-receipts="$(find "$repo/.review-gate" -name '*.json' | wc -l)"
+receipts="$(find "$repo/.review-gate" -name '*.json' ! -name 'last.json' | wc -l)"
 [ "$receipts" -eq 1 ] || fail "(a) $receipts reçu(s) attendu 1"
-jq -e '.verdict == "PASS" and (.session | startswith("ses_"))' "$repo"/.review-gate/*.json >/dev/null \
+receipt_file="$(find "$repo/.review-gate" -name '*.json' ! -name 'last.json' -print -quit)"
+jq -e '.verdict == "PASS" and (.session | startswith("ses_"))' "$receipt_file" >/dev/null \
   || fail "(a) reçu sans verdict PASS ou sans session"
+jq -e '.verdict == "PASS" and .attempts == 1' "$repo/.review-gate/last.json" >/dev/null \
+  || fail "(a) last.json sans PASS ou sans attempts 1"
 echo "OK  (a) PASS -> rc 0, reçu écrit"
 
 # (b) BLOCK avec un constat bloquant -> rc 1, message BLOCK seul.
@@ -117,7 +156,10 @@ run_gate
 [ "$rc" -eq 1 ] || fail "(b) rc=$rc attendu 1"
 grep -q 'review-gate: BLOCK (' "$tmpdir/err" || fail "(b) message BLOCK absent"
 if grep -q 'sans constat bloquant' "$tmpdir/err"; then fail "(b) message d'incoherence a tort"; fi
-[ ! -e "$repo/.review-gate" ] || fail "(b) reçu écrit malgré un BLOCK"
+[ -z "$(find "$repo/.review-gate" -name '*.json' ! -name 'last.json' 2>/dev/null)" ] \
+  || fail "(b) reçu écrit malgré un BLOCK"
+jq -e '.verdict == "BLOCK" and .attempts == 1' "$repo/.review-gate/last.json" >/dev/null \
+  || fail "(b) last.json ne porte pas BLOCK/attempts 1"
 echo "OK  (b) BLOCK avec constat bloquant -> rc 1, message BLOCK"
 
 # (c) BLOCK sans aucun « bloquant » -> rc 1 + message d'incoherence.
@@ -127,15 +169,100 @@ run_gate
 [ "$rc" -eq 1 ] || fail "(c) rc=$rc attendu 1"
 grep -q 'BLOCK sans constat bloquant (regle de verdict non respectee) — commit bloque' "$tmpdir/err" \
   || fail "(c) message d'incoherence absent"
+[ -z "$(find "$repo/.review-gate" -name '*.json' ! -name 'last.json' 2>/dev/null)" ] \
+  || fail "(c) reçu écrit malgré un BLOCK"
 echo "OK  (c) BLOCK sans constat bloquant -> rc 1, incoherence signalee"
 
-# (d) timeout court : le faux opencode dort, `timeout` rend 124.
+# (d) timeout court : le faux opencode dort, `timeout` rend 124. Sans retry
+# (REVIEW_GATE_RETRY=0), une seule tentative.
 reset_receipt
 export FAKE_MODE=timeout
-run_gate 1
+run_gate 1 0
 [ "$rc" -eq 1 ] || fail "(d) rc=$rc attendu 1"
 grep -q 'review-gate: revue expiree (timeout 1s) — commit bloque' "$tmpdir/err" \
   || fail "(d) message « revue expiree » absent"
+jq -e '.verdict == null and .attempts == 1' "$repo/.review-gate/last.json" >/dev/null \
+  || fail "(d) last.json ne porte pas une seule tentative"
 echo "OK  (d) timeout -> rc 1, message revue expiree"
+
+# (e) Sans REVIEW_GATE_RETRY : sortie vide (rc 0, JSON invalide) au premier
+# appel, PASS au second -> retry, reçu écrit, attempts 2.
+reset_receipt
+export FAKE_MODE=flaky
+export FAKE_COUNTER="$tmpdir/flaky-counter"
+export FAKE_REPORT=$'Aucun défaut.\n\nREVIEW_GATE: PASS'
+rm -f "$FAKE_COUNTER"
+run_gate 10
+[ "$rc" -eq 0 ] || fail "(e) rc=$rc attendu 0 après retry"
+receipts="$(find "$repo/.review-gate" -name '*.json' ! -name 'last.json' | wc -l)"
+[ "$receipts" -eq 1 ] || fail "(e) $receipts reçu(s) attendu 1"
+jq -e '.verdict == "PASS" and .attempts == 2' "$repo/.review-gate/last.json" >/dev/null \
+  || fail "(e) last.json sans attempts 2"
+echo "OK  (e) retry par défaut -> attempts 2, reçu PASS"
+
+# (f) REVIEW_GATE_RETRY=0 : une seule tentative, sortie vide -> échec ferme.
+reset_receipt
+export FAKE_MODE=flaky
+export FAKE_COUNTER="$tmpdir/flaky-counter-zero"
+rm -f "$FAKE_COUNTER"
+run_gate 10 0
+[ "$rc" -eq 1 ] || fail "(f) rc=$rc attendu 1 sans retry"
+[ -z "$(find "$repo/.review-gate" -name '*.json' ! -name 'last.json' 2>/dev/null)" ] \
+  || fail "(f) reçu écrit sans verdict"
+jq -e '.verdict == null and .attempts == 1' "$repo/.review-gate/last.json" >/dev/null \
+  || fail "(f) last.json ne porte pas attempts 1 / verdict null"
+echo "OK  (f) REVIEW_GATE_RETRY=0 -> une tentative, échec ferme"
+
+# (g) Un BLOCK est un verdict : il ne doit pas être rejoué, même avec rc=1.
+reset_receipt
+unset FAKE_COUNTER
+export FAKE_MODE=block_rc1
+export FAKE_REPORT=$'file.sh:10 : **bloquant**.\n\nREVIEW_GATE: BLOCK'
+export FAKE_LOG="$tmpdir/calls"
+: > "$FAKE_LOG"
+run_gate 10
+[ "$rc" -eq 1 ] || fail "(g) rc=$rc attendu 1"
+calls="$(wc -l < "$FAKE_LOG")"
+[ "$calls" -eq 1 ] || fail "(g) $calls appel(s) au reviewer, un BLOCK ne se rejoue pas"
+[ -z "$(find "$repo/.review-gate" -name '*.json' ! -name 'last.json' 2>/dev/null)" ] \
+  || fail "(g) reçu écrit malgré un BLOCK avec rc=1"
+grep -q 'review-gate: BLOCK (' "$tmpdir/err" || fail "(g) message BLOCK absent"
+jq -e '.verdict == "BLOCK" and .attempts == 1' "$repo/.review-gate/last.json" >/dev/null \
+  || fail "(g) last.json ne porte pas BLOCK/attempts 1"
+echo "OK  (g) BLOCK avec rc=1 non rejoué -> une seule tentative"
+
+# (h) BLOCK puis sortie 124 (timeout après impression) : un verdict présent
+# arrête la boucle, le BLOCK bloque sans rejeu et sans reçu.
+reset_receipt
+export FAKE_MODE=block_timeout
+export FAKE_REPORT=$'file.sh:10 : **bloquant**.\n\nREVIEW_GATE: BLOCK'
+: > "$FAKE_LOG"
+run_gate 10
+[ "$rc" -eq 1 ] || fail "(h) rc=$rc attendu 1"
+calls="$(wc -l < "$FAKE_LOG")"
+[ "$calls" -eq 1 ] || fail "(h) $calls appel(s) au reviewer, un BLOCK ne se rejoue pas"
+[ -z "$(find "$repo/.review-gate" -name '*.json' ! -name 'last.json' 2>/dev/null)" ] \
+  || fail "(h) reçu écrit malgré un BLOCK puis 124"
+grep -q 'review-gate: BLOCK (' "$tmpdir/err" || fail "(h) message BLOCK absent"
+if grep -q 'revue expiree' "$tmpdir/err"; then fail "(h) timeout a masqué le BLOCK"; fi
+jq -e '.verdict == "BLOCK" and .attempts == 1' "$repo/.review-gate/last.json" >/dev/null \
+  || fail "(h) last.json ne porte pas BLOCK/attempts 1"
+echo "OK  (h) BLOCK puis 124 -> une seule tentative, blocage"
+
+# (i) PASS avec rc != 0 : le PASS n'est pas accepté, échec fermé, aucun reçu.
+reset_receipt
+export FAKE_MODE=pass_rc1
+export FAKE_REPORT=$'Aucun défaut.\n\nREVIEW_GATE: PASS'
+: > "$FAKE_LOG"
+run_gate 10
+[ "$rc" -eq 1 ] || fail "(i) rc=$rc attendu 1"
+calls="$(wc -l < "$FAKE_LOG")"
+[ "$calls" -eq 1 ] || fail "(i) $calls appel(s), un PASS avec rc=1 ne se rejoue pas"
+[ -z "$(find "$repo/.review-gate" -name '*.json' ! -name 'last.json' 2>/dev/null)" ] \
+  || fail "(i) reçu écrit pour un PASS avec rc=1"
+grep -q 'revue indisponible' "$tmpdir/err" || fail "(i) message « revue indisponible » absent"
+jq -e '.verdict == "PASS" and .attempts == 1' "$repo/.review-gate/last.json" >/dev/null \
+  || fail "(i) last.json ne reflète pas le PASS refusé"
+echo "OK  (i) PASS avec rc=1 -> échec fermé, aucun reçu"
 
 echo "review-gate verdict: tous les cas passent"

@@ -1,0 +1,6 @@
+- le shell et les wrappers sont des filtres, pas un sandbox (ADR-0020) ;
+- l'exécution de code en tant qu'utilisateur de l'app, `LD_PRELOAD` inclus, est hors périmètre (ADR-0024) ;
+- le `coder` a `shell`/`edit` larges ;
+- le `ha-writer` peut appeler tout service ;
+- `read /data/*` est un garde-fou ;
+- `webfetch https://*` inclut l'HTTPS interne (ADR-0022).

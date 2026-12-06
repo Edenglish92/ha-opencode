@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.11.4
+
+- **`docs-checker`**: a read-only subagent, behind `docs_checker_agent_enabled`
+  (default `true` in both apps), checks that every behavioural claim of a
+  modified document is proved by a `fichier:ligne` of code or configuration; a
+  missing proof is reported as `AUCUNE PREUVE`, and the answer ends with
+  `DOC_CHECK: PASS` or `DOC_CHECK: BLOCK`. `read`, `glob` and
+  `external_directory` are limited to `/share/opencode/*` and
+  `/share/ha-opencode/*`, with `/config/*`, `/data/*`, the secrets and
+  `.storage` denied; no shell, edit, MCP, web or subagent. The orchestrator runs
+  it after a documentation change and sends a `BLOCK` back to the `coder`; it
+  writes no receipt, the gate keeps the decision. The `coder` and the seeded
+  `AGENTS.md` carry the same rule: cite the line that proves a claim, or do not
+  write it.
+- **Review gate retry**: a missing verdict (empty output, invalid JSON, no
+  `REVIEW_GATE` line) gets one second attempt (`REVIEW_GATE_RETRY`, default
+  `1`; `0` disables) after 2 s, then fails closed. A present verdict ends the
+  loop: a `BLOCK` is never replayed, and a `PASS` with a non-zero exit code or
+  invalid JSON is refused, with no receipt.
+- **Gate status**: after the last attempt the gate writes
+  `.review-gate/last.json` (`{verdict, hash, session, at, attempts}`), now
+  git-ignored and never committed. The receipt, its hash and its format are
+  unchanged; CI recomputes the diff hash and checks the receipt.
+- **Merge stays human**: `github-api.sh` exposes `read`, `comment` and `pr`
+  only; the agent opens the pull request, merging into `main` stays a human
+  decision. `scripts/check-writer-agents.sh` asserts the absence of a `merge`
+  subcommand.
+- **Wrapper invocation**: the `git-writer` prompt asks for the wrapper to be
+  run from the session directory, without `cd` or `workdir`; the wrapper
+  enters the repository itself.
+- **Gate risks**: the accepted-risk list is now shipped as
+  `/etc/review-gate-risks.txt`, next to the image gate.
+- ADR: 0024, 0025, 0026.
+
 ## 0.11.3
 
 - **Review gate prompt**: a finding now requires a line of the diff and a

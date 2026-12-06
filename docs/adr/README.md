@@ -60,3 +60,5 @@ Four digits, assigned at creation, never reused. No file is deleted.
 | [0022](0022-web-reading.md) | The `retrieval` helper reads the public web (`webfetch`, `websearch`) | accepted | 2026-12-05 |
 | [0023](0023-ha-write-tools.md) | HA write tools are denied globally; `ha-writer` is the only re-allowed path among the shipped agents | accepted | 2026-12-05 |
 | [0024](0024-git-github-writers.md) | `git-writer` and `github-writer` delegate commit/push and the authenticated GitHub API, with the PAT outside the context | accepted | 2026-12-06 |
+| [0025](0025-docs-checker.md) | A read-only `docs-checker` verifies documentation claims against the code, before the reviewer | accepted | 2026-12-06 |
+| [0026](0026-review-gate-retry.md) | The review gate retries a missing verdict once, and records `last.json` locally | accepted | 2026-12-06 |
