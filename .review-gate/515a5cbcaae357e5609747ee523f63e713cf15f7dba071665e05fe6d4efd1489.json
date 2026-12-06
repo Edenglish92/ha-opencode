@@ -1,0 +1,26 @@
+{
+  "verdict": "PASS",
+  "hash": "515a5cbcaae357e5609747ee523f63e713cf15f7dba071665e05fe6d4efd1489",
+  "session": "ses_db25545d2ffea3lNgWaevYHMNs",
+  "agent": "reviewer",
+  "created_at": "2026-12-06T23:25:48Z",
+  "findings": "Skill consultée (`ha_get_skill_guide`) : aucun fichier de référence ne s'applique — le diff ne touche ni automation, trigger, helper, dashboard, scène ni backup, seulement des permissions d'agents, des versions d'app/add-on et de la documentation.\n\n**Constat 1 — à corriger — `opencode_vscode/config/coder-agent.json:19-24` (+ `CHANGELOG.md:6`, `opencode_vscode*/CHANGELOG.md`)**\nLe CHANGELOG affirme que `git clean`, `restore`, `checkout --`, `reset` sont « refused and asserted ». Les nouveaux deny sont des sous-chaînes qui ne couvrent pas la forme `-C` : `git -C /share/opencode clean -fd` (idem restore/reset/checkout) n'en matche aucune et retombe sur `allow shell *`, donc s'exécute.\nOr les règles `commit/push/add` juste au-dessus ont bien leurs variantes `git -C …` : l'omission pour les destructifs est une régression de couverture, pas la décision acceptée « shell large ».\nChemin concret : le `coder` a `shell *` en allow ; la garantie écrite (« la classe qui efface des fichiers non suivis est refusée ») est fausse pour ces commandes.\n\n**Constat 2 — mineur — `docs/adr/0030-shell-rule-anchoring.md:71` (section Rollback)**\nLe rollback dit « delete the four assertions », mais le changement ajoute six assertions d'ancrage : deny/allow `bash` ×2 wrappers, `cd`, et `PATH=`.\nRetirer `^` de `glob_to_regex` et supprimer seulement quatre assertions laisse les tests `cd`/`PATH=` attendre `deny` alors que le modèle renverra `allow` → suite rouge. Le décompte du rollback ne correspond pas au code.\n\n**Constat 3 — mineur — `scripts/check-writer-agents.sh:127-131` (+ `README.md:179`, `opencode_vscode/DOCS.md:176`)**\nDocs et ADR-0030 affirment qu'un préfixe `env` est refusé (« a `bash`/`cd`/`env` prefix is refused »), mais seuls `bash`, `cd` et `PATH=` sont assertés ; aucun test `env`.\nLe comportement est probablement correct (début ≠ ancre → deny global), mais la phrase reste une affirmation non prouvée, contraire au standard docs-checker que le dépôt s'impose.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "0d29936717478a0da6c59a2291dfd0c73e4b288c",
+    "README.md": "e6d2d5b20b756f272708feafb7f9cce62f628b89",
+    "docs/adr/0002-sensitive-paths.md": "fcf1f9e73e8bfb1c9753d3735d0ae49dacf93d9b",
+    "docs/adr/0005-ask-shell.md": "3ae7d54b9dc894fc03ac560304bd0408364e5573",
+    "docs/adr/0030-shell-rule-anchoring.md": "3c75f0664626cfa6f2bd2b02800c00331dff07fa",
+    "docs/adr/README.md": "e4607b3d6fb3c6d706da18290340ec604bef26d1",
+    "integrations/opencode_assist/manifest.json": "8483c1a299539d85dad0e2d9e753105fa650c78f",
+    "opencode_vscode/CHANGELOG.md": "0d29936717478a0da6c59a2291dfd0c73e4b288c",
+    "opencode_vscode/DOCS.md": "af22e8b1162c235d23570a49bfbf226246f9e233",
+    "opencode_vscode/config.yaml": "f0c49d8b1818081c2248972de40fcb4a8f8c4c2a",
+    "opencode_vscode/config/coder-agent.json": "73c2d7c21e0eada91befa2c47d4440ef0fcc0edb",
+    "opencode_vscode/config/docs-checker-agent.json": "fe0650a4b317905dba16c05e51c8e8ee6510724e",
+    "opencode_vscode_ro/CHANGELOG.md": "0d29936717478a0da6c59a2291dfd0c73e4b288c",
+    "opencode_vscode_ro/DOCS.md": "24c5394e10665d4aee7d8bace8f317588299eefd",
+    "opencode_vscode_ro/config.yaml": "22fbe295c60514ca37eeeb90cc94337386b5cef2",
+    "scripts/check-writer-agents.sh": "606ac58a01cbbe9edbe21bda0eb2f9332cd9bc15"
+  }
+}

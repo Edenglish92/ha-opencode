@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.11.8
+
+- **Shell rules are anchored**: measured on 2026-12-06 — `bash /etc/github-api.sh …` is refused while the same call unwrapped passes, and a `;`-appended segment refuses the whole line. `scripts/check-writer-agents.sh` models the anchor and asserts it in both directions; the "substring" claim of ADR-0002 and ADR-0005 is superseded. A copy of a wrapper at another path no longer matches; the arguments after the path stay unconstrained, which is what the wrappers' own validation holds. ADR 0030.
+- **`coder` destructive commands**: `git clean`, `restore`, `checkout --`, `reset`, and `git -c … commit/push` are refused and asserted — the class that can erase untracked files or commit around the wrapper.
+- **`docs-checker` reads the workspace**: the bare directory forms join the `/*` ones for `read`, `glob` and `external_directory` on both trees, with assertions on each; a fresh subagent could not read `/share/opencode` before this, and the runtime confirmation comes after the install.
+- ADR: 0030.
+
 ## 0.11.7
 
 - **Review gate delta**: the receipt now carries a `blobs` map (path → index
