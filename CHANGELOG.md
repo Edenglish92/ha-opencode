@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.11.7
+
+- **Review gate delta**: the receipt now carries a `blobs` map (path → index
+  blob). In `precommit` mode only, when a previous receipt — read from `HEAD`,
+  so an uncommitted one never counts — has one, the gate joins a second `--file`
+  holding only the paths whose blob changed, and the prompt asks for findings on
+  that delta except a manifest regression in the full diff. Hash, receipt and CI
+  still cover the full diff; `range` keeps a single `--file` and `delta: 0`, and
+  a path that leaves the change set is not in the delta (the previous receipt is
+  its only trace). ADR 0029.
+- **Orchestrator**: `opencode api get /api/config` is refused by a `shell` deny
+  placed after the allow, so the MCP URL and its token no longer reach a session
+  context. The check models the last-match order and asserts both directions.
+- **`github-writer`**: its prompt now states the rule that cost a round on
+  2026-12-06 — the wrapper is called alone, first word, with no `cd`, `env`,
+  `bash` prefix and no redirection. `scripts/check-writer-agents.sh` asserts the
+  sentence.
+- **`retrieval` surface**: the check now asserts its whole surface (no shell,
+  edit or subagent; `webfetch` on `https://*`, `websearch`, the four `*` allows,
+  the `.git` denies), instead of only the two denies.
+- **Session discipline**: one deliverable per turn, a fresh session past a size
+  threshold, `Esc` on a loop — in the `AGENTS.md` seed and in the workspace
+  instructions.
+- ADR: 0029.
+
 ## 0.11.6
 
 - **`reviewer` reasoning budget**: pinned to

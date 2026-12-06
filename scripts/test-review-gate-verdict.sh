@@ -11,7 +11,16 @@
 #   (i) PASS avec rc=1                               -> échec fermé, aucun reçu, last.json nul + reported PASS ;
 #   (j) timeout (rc 124, sortie vide) avec retry     -> une seule tentative, aucun reçu ;
 #   (k) PASS annoncé avec un code non nul            -> échec fermé, last.json nul + reported PASS ;
-#   (l) PASS accepté mais reçu non indexable          -> last.json nul + reported PASS.
+#   (l) PASS accepté mais reçu non indexable          -> last.json nul + reported PASS ;
+#   (n) aucun reçu précédent                          -> un seul --file, delta 0 ;
+#   (p) reçu de l'arbre de travail aux blobs invalides -> un seul --file, pas d'échec ;
+#   (o) reçu committé, aucun blob changé              -> un seul --file ;
+#   (m) reçu committé dans HEAD + fichier changé      -> deux --file, last.json delta > 0 ;
+#   (q) mode range, reçu committé avec blobs          -> un seul --file, delta 0.
+#
+# (o), (m) et (q) passent après (n)-(p) : un reçu committé reste une référence,
+# donc le harnais ne peut plus revenir à « aucun reçu précédent » après ce
+# commit.
 #
 # Et des assertions statiques sur `opencode_vscode/review-gate.sh` : phrase de
 # périmètre, phrase de suffisance, « Maximum 8 constats », le timeout par
@@ -88,7 +97,12 @@ bindir="$tmpdir/bin"
 mkdir -p "$bindir"
 cat > "$bindir/opencode" <<'FAKE'
 #!/usr/bin/env bash
-[ -n "${FAKE_LOG:-}" ] && printf 'call\n' >> "$FAKE_LOG"
+if [ -n "${FAKE_LOG:-}" ]; then
+  # Les arguments sont journalises sur une seule ligne (les sauts de ligne du
+  # prompt deviennent des espaces) : les cas comptent encore un appel par ligne
+  # et peuvent inspecter les `--file` transmis.
+  printf 'call %s\n' "${*//$'\n'/ }" >> "$FAKE_LOG"
+fi
 exit_code=0
 for last; do :; done
 case "${FAKE_MODE:-report}" in
@@ -132,6 +146,16 @@ run_gate() {
 reset_receipt() {
   rm -rf "$repo/.review-gate"
   git rm -r -q --cached --ignore-unmatch .review-gate >/dev/null 2>&1 || true
+}
+
+# Mode `range` : le diff relu est origin/main...HEAD, pas l'index.
+run_gate_range() {
+  local t="${1:-1200}"
+  set +e
+  REVIEW_GATE_TIMEOUT="$t" \
+    bash "$gate" range origin/main >"$tmpdir/out" 2>"$tmpdir/err"
+  rc=$?
+  set -e
 }
 
 fail() { echo "ECHEC: $*" >&2; echo "--- stdout ---" >&2; cat "$tmpdir/out" >&2; echo "--- stderr ---" >&2; cat "$tmpdir/err" >&2; exit 1; }
@@ -322,5 +346,94 @@ fi
 jq -e '.verdict == null and .reported == "PASS"' "$repo/.review-gate/last.json" >/dev/null \
   || fail "(l) last.json porte PASS alors que le reçu n'a pas été indexé"
 echo "OK  (l) reçu non indexé -> last.json verdict nul, reported PASS"
+
+# Nombre de `--file` transmis lors du dernier appel (une seule ligne de log par
+# appel : voir le stub).
+file_args() { grep -o -- '--file' "$FAKE_LOG" 2>/dev/null | wc -l || true; }
+
+# (n) Aucun reçu précédent : un seul --file et delta 0.
+reset_receipt
+: > "$FAKE_LOG"
+run_gate 10
+[ "$rc" -eq 0 ] || fail "(n) rc=$rc attendu 0"
+[ "$(file_args)" -eq 1 ] || fail "(n) $(file_args) argument(s) --file, un seul attendu"
+jq -e '.delta == 0' "$repo/.review-gate/last.json" >/dev/null \
+  || fail "(n) last.json ne porte pas delta 0"
+echo "OK  (n) sans reçu précédent -> un seul --file, delta 0"
+
+# (p) Un reçu de l'arbre de travail aux blobs invalides (JSON cassé) : ignoré
+# (il n'est pas dans HEAD), pas d'échec, un seul --file.
+reset_receipt
+: > "$FAKE_LOG"
+mkdir -p "$repo/.review-gate"
+printf '{"verdict":"PASS","blobs":{casse\n' \
+  > "$repo/.review-gate/3333333333333333333333333333333333333333.json"
+run_gate 10
+[ "$rc" -eq 0 ] || fail "(p) rc=$rc attendu 0 malgré un reçu précédent illisible"
+[ "$(file_args)" -eq 1 ] || fail "(p) $(file_args) argument(s) --file, un seul attendu"
+echo "OK  (p) reçu précédent invalide -> un seul --file, pas d'échec"
+
+# (o) Reçu committé dans HEAD avec la même carte de blobs : aucun chemin changé,
+# un seul --file, delta 0.
+reset_receipt
+: > "$FAKE_LOG"
+mkdir -p "$repo/.review-gate"
+blob="$(git rev-parse --verify :file.txt)"
+printf '{"verdict":"PASS","hash":"%s","session":"ses_old000000000000000000","created_at":"2026-12-06T02:00:00Z","blobs":{"file.txt":"%s"}}\n' \
+  2222222222222222222222222222222222222222 "$blob" \
+  > "$repo/.review-gate/2222222222222222222222222222222222222222.json"
+git add .review-gate/2222222222222222222222222222222222222222.json
+git commit -q -m "receipt" -- .review-gate/2222222222222222222222222222222222222222.json
+run_gate 10
+[ "$rc" -eq 0 ] || fail "(o) rc=$rc attendu 0"
+[ "$(file_args)" -eq 1 ] || fail "(o) $(file_args) argument(s) --file, un seul attendu"
+jq -e '.delta == 0' "$repo/.review-gate/last.json" >/dev/null \
+  || fail "(o) last.json ne porte pas delta 0"
+echo "OK  (o) reçu committé sans blob changé -> un seul --file"
+
+# (m) Deuxième reçu committé dans HEAD, plus récent (`created_at` 03:00) et
+# portant un blob différent pour file.txt : le plus récent l'emporte, le
+# reviewer reçoit le diff complet ET le delta, et last.json porte delta > 0. Le
+# harnais crée un dépôt jetable : le `git add` du reçu y est légitime.
+reset_receipt
+export FAKE_MODE=report
+export FAKE_REPORT=$'Aucun défaut.\n\nREVIEW_GATE: PASS'
+export FAKE_LOG="$tmpdir/calls"
+: > "$FAKE_LOG"
+mkdir -p "$repo/.review-gate"
+cat > "$repo/.review-gate/1111111111111111111111111111111111111111.json" <<'JSON'
+{"verdict":"PASS","hash":"1111111111111111111111111111111111111111","session":"ses_old000000000000000000","created_at":"2026-12-06T03:00:00Z","blobs":{"file.txt":"0000000000000000000000000000000000000000"}}
+JSON
+git add .review-gate/1111111111111111111111111111111111111111.json
+git commit -q -m "receipt" -- .review-gate/1111111111111111111111111111111111111111.json
+run_gate 10
+[ "$rc" -eq 0 ] || fail "(m) rc=$rc attendu 0"
+[ "$(file_args)" -eq 2 ] || fail "(m) $(file_args) argument(s) --file, deux attendus (diff + delta)"
+delta="$(jq -r '.delta // 0' "$repo/.review-gate/last.json")"
+[ "$delta" -gt 0 ] || fail "(m) last.json delta=$delta, > 0 attendu"
+echo "OK  (m) reçu committé + fichier changé -> deux --file, delta $delta"
+
+# (q) Mode `range` : le delta ne s'active pas, même avec un reçu committé dans
+# HEAD portant une carte de blobs et un chemin modifié. Le diff relu est
+# origin/main...HEAD, alors que `git diff --cached` comparerait l'index à HEAD :
+# le second fichier porterait du contenu non committé, étranger au range. Un
+# seul --file, delta 0.
+reset_receipt
+: > "$FAKE_LOG"
+printf 'base\nchange\nrange\n' > file.txt
+git add file.txt
+git commit -q -m "range change"
+mkdir -p "$repo/.review-gate"
+printf '{"verdict":"PASS","hash":"%s","session":"ses_old000000000000000000","created_at":"2026-12-06T01:00:00Z","blobs":{"file.txt":"0000000000000000000000000000000000000000"}}\n' \
+  4444444444444444444444444444444444444444 \
+  > "$repo/.review-gate/4444444444444444444444444444444444444444.json"
+git add .review-gate/4444444444444444444444444444444444444444.json
+git commit -q -m "receipt" -- .review-gate/4444444444444444444444444444444444444444.json
+run_gate_range 10
+[ "$rc" -eq 0 ] || fail "(q) rc=$rc attendu 0 en mode range"
+[ "$(file_args)" -eq 1 ] || fail "(q) $(file_args) argument(s) --file, un seul attendu en mode range"
+jq -e '.delta == 0' "$repo/.review-gate/last.json" >/dev/null \
+  || fail "(q) last.json ne porte pas delta 0 en mode range"
+echo "OK  (q) mode range -> un seul --file, delta 0"
 
 echo "review-gate verdict: tous les cas passent"

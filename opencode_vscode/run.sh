@@ -823,6 +823,12 @@ if [ "$SEED_AGENTS_MD" = "true" ] && [ ! -f /share/opencode/AGENTS.md ]; then
 - `/share/opencode` = espace de travail, `/config` = configuration Home Assistant,
   `/data` = etat prive de l'app.
 
+## Discipline de session
+
+- Un livrable par tour : une question, un changement, une reponse. Decoupe plutot que d'enchainer.
+- Session neuve au-dela d'un seuil de taille : un contexte qui a servi longtemps coute plus qu'il n'aide.
+- `Esc` immediat sur une boucle : si le meme outil est rappele avec les memes arguments, arrete et dis ce qui bloque.
+
 Ce fichier est consultatif : les permissions OpenCode, les policies et le
 montage de `/config` restent les seules barrieres appliquees par le runtime.
 EOF
