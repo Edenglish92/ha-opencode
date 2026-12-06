@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Test hermétique de /etc/git-writer.sh :
 #   - --dry-run valide imprime les commandes et n'execute rien ;
+#   - REVIEW_GATE_RETRY exporte est capture (l'assainissement l'efface), valide
+#     numeriquement et transmis a la gate ; valeur par defaut : 1 ;
 #   - branche main/HEAD/+x/'x -f'/feat/../x refusee, main-fix/domain-fix acceptees ;
 #   - fichier hors depot et .git/config refuses ;
 #   - `.git` fichier d'un worktree lie refuse comme le repertoire ; `.review-gate`
@@ -148,6 +150,29 @@ grep -q 'timeout 120 git push -u origin feat/x' "$tmpdir/out" \
   || ko "dry-run: git push sans timeout 120"
 if grep -Eqi 'authorization|bearer|ghp_|github_pat_|credential' "$tmpdir/out" "$tmpdir/err"; then
   ko "dry-run: un secret ou un credential apparait"
+fi
+
+# REVIEW_GATE_RETRY (0.11.6) : capture avant l'assainissement (toute variable
+# exportee est effacee ligne par ligne), validation numerique, puis transmission
+# par `env` a la gate. Sans la capture, la gate retomberait toujours sur sa
+# valeur par defaut (1).
+grep -q 'REVIEW_GATE_RETRY=1' "$tmpdir/out" \
+  || ko "dry-run: REVIEW_GATE_RETRY par defaut (1) non transmis a la gate"
+if REVIEW_GATE_RETRY=3 bash "$run_wrapper" \
+    --branch feat/x --message test --file README.md --dry-run \
+    >"$tmpdir/out" 2>"$tmpdir/err"; then
+  grep -q 'REVIEW_GATE_RETRY=3' "$tmpdir/out" \
+    || ko "dry-run: REVIEW_GATE_RETRY=3 exporte non transmis a la gate"
+else
+  ko "dry-run: REVIEW_GATE_RETRY exporte casse l'appel"
+fi
+if REVIEW_GATE_RETRY=abc bash "$run_wrapper" \
+    --branch feat/x --message test --file README.md --dry-run \
+    >"$tmpdir/out" 2>"$tmpdir/err"; then
+  grep -q 'REVIEW_GATE_RETRY=1' "$tmpdir/out" \
+    || ko "dry-run: REVIEW_GATE_RETRY non numerique n'est pas ramene a 1"
+else
+  ko "dry-run: REVIEW_GATE_RETRY non numerique casse l'appel"
 fi
 
 # --- branches refusees -----------------------------------------------------

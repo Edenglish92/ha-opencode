@@ -17,10 +17,13 @@
 # push main. Le PAT et git credential restent internes a git.
 set -euo pipefail
 umask 077
-# REVIEW_GATE_TIMEOUT est efface par l'assainissement ci-dessous : on capture la
-# valeur avant, sinon la valeur par defaut (1800) vaudrait toujours.
+# REVIEW_GATE_TIMEOUT et REVIEW_GATE_RETRY sont effaces par l'assainissement
+# ci-dessous : on capture les deux valeurs avant, sinon les valeurs par defaut
+# (1800 et 1) vaudraient toujours et le parametre serait ignore.
 GATE_TIMEOUT="${REVIEW_GATE_TIMEOUT:-1800}"
 case "$GATE_TIMEOUT" in ''|*[!0-9]*) GATE_TIMEOUT=1800 ;; esac
+GATE_RETRY="${REVIEW_GATE_RETRY:-1}"
+case "$GATE_RETRY" in ''|*[!0-9]*) GATE_RETRY=1 ;; esac
 # `#!/usr/bin/env bash` + un PATH herite sont le vecteur : la regle `shell` de
 # l'agent matche par sous-chaine, donc `PATH=/tmp/x:$PATH /etc/git-writer.sh ...`
 # ferait resoudre bash/git vers un faux binaire (faux PASS, PAT ecrit sur stdin).
@@ -195,7 +198,7 @@ if [ "$DRY_RUN" = 1 ]; then
   # --literal-pathspecs : sans lui, `--` n'annule que les options ; `*`, `:` et
   # `:(glob)*` restent des pathspecs et stageraient d'autres fichiers.
   print_cmd git --literal-pathspecs add -- "${FILES_REL[@]}"
-  print_cmd env "REVIEW_GATE_NO_REUSE=1" "REVIEW_GATE_TIMEOUT=$GATE_TIMEOUT" /bin/bash "$GATE" precommit
+  print_cmd env "REVIEW_GATE_NO_REUSE=1" "REVIEW_GATE_TIMEOUT=$GATE_TIMEOUT" "REVIEW_GATE_RETRY=$GATE_RETRY" /bin/bash "$GATE" precommit
   print_cmd git commit -m "$MESSAGE"
   print_cmd timeout 120 git push -u origin "$BRANCH"
   exit 0
@@ -212,7 +215,7 @@ check_index || die "index contient un fichier non valide avant la gate: ${INDEX_
 # recu existant, qu'un coder aurait pu pre-ecrire au hash du diff. La variable
 # est prefixee via `env` sur l'appel de la gate seulement (jamais exportee
 # globalement), et le dry-run imprime exactement cette commande.
-gate_out="$(env REVIEW_GATE_NO_REUSE=1 "REVIEW_GATE_TIMEOUT=$GATE_TIMEOUT" /bin/bash "$GATE" precommit 2>&1)" || {
+gate_out="$(env REVIEW_GATE_NO_REUSE=1 "REVIEW_GATE_TIMEOUT=$GATE_TIMEOUT" "REVIEW_GATE_RETRY=$GATE_RETRY" /bin/bash "$GATE" precommit 2>&1)" || {
   printf '%s\n' "$gate_out"
   die "gate non PASS : arret sans commit"
 }

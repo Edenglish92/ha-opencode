@@ -319,7 +319,7 @@ Three read-only subagents are provisioned in `opencode.json`, like `assist`:
 | Agent | Purpose | Tools |
 | --- | --- | --- |
 | `retrieval` | Find a verifiable fact in the workspace, `/config` or the app documentation and cite it (path, section, line). | `read`, `glob`, `skill`, `external_directory`, `webfetch` on `https://*`, `websearch`; no `shell`, `edit`, MCP or subagents; `steps: 15`. |
-| `reviewer` | Adversarial review of a diff, a script or a claim, on a fixed corpus. | `read`, `glob`, `skill`, `external_directory`, and one read-only MCP tool, `ha_get_skill_guide` (the Home Assistant skill, asked for only on a `/config` or HA YAML diff); no `shell`, `edit`, subagents or web; `steps: 12`, and a rule to read only the named files. |
+| `reviewer` | Adversarial review of a diff, a script or a claim, on a fixed corpus. | `read`, `glob`, `skill`, `external_directory`, and one read-only MCP tool, `ha_get_skill_guide` (the Home Assistant skill, asked for only on a `/config` or HA YAML diff); no `shell`, `edit`, subagents or web; `steps: 12`; model pinned to `opencode-go/deepseek-v4.1-flash#low`; and a rule to read only the named files. |
 | `docs-checker` | Check that every behavioural claim of a modified document is proved by a line of code or configuration, before the reviewer. | `read`, `glob` and `external_directory` on `/share/opencode/*` and `/share/ha-opencode/*` only; `skill`; `/config/*`, `/data/*`, `*/.git`, `*/.git/*` and the secrets denied; no `shell`, `edit`, MCP, web or subagents; `steps: 12`; ends with `DOC_CHECK: PASS\|BLOCK`. |
 
 `retrieval` can also open a public URL (a pull request, an issue, a

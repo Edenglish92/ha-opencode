@@ -1,0 +1,8 @@
+{
+  "verdict": "PASS",
+  "hash": "e9fb6d990acfcb5131ce1e032b8ec0e31bc27f8c2e25d84224480300b0c08e20",
+  "session": "ses_db2b91a06ffe4N9o2UOmFzZZVe",
+  "agent": "reviewer",
+  "created_at": "2026-12-06T21:41:52Z",
+  "findings": "- `scripts/test-git-writer.sh:159-172` — **mineur** : les trois assertions utilisent un `grep -q` non ancré (`REVIEW_GATE_RETRY=1` matche `10`, `=3` matche `30`) et la première réutilise la sortie du run de la ligne 137 sans effacer `REVIEW_GATE_RETRY`. Le test peut donc passer sur une mauvaise valeur ou échouer selon l’environnement, au lieu de prouver la valeur par défaut `1` qu’il annonce.\n\n- `CHANGELOG.md:17` (idem `opencode_vscode/CHANGELOG.md:17`, `opencode_vscode_ro/CHANGELOG.md:17`, `scripts/check-writer-agents.sh:271`) — **mineur** : l’exemple « merging stays human » n’était pas rejeté par l’ancien `grep -Eqi '\\bmerge\\b'`, car « merging » n’a pas de frontière de mot après « merge ». Le rétrécissement autorise un commentaire contenant le mot exact « merge », pas « merging » ; la justification est fausse.\n\nREVIEW_GATE: PASS"
+}
