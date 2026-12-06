@@ -31,15 +31,21 @@ jobs:
       - uses: ludeeus/action-shellcheck@00cae500b08a931fb5698e11e79bfbd38e612a38  # 2.0.0
         with:
           scandir: "./opencode_vscode"
+          # L'action télécharge la version demandée depuis les tags de
+          # koalaman/shellcheck : le préfixe `v` est obligatoire. Épinglée pour
+          # que la CI juge avec le ShellCheck utilisé en local.
+          version: "v0.12.0"
       - name: ShellCheck deploy scripts
         uses: ludeeus/action-shellcheck@00cae500b08a931fb5698e11e79bfbd38e612a38  # 2.0.0
         with:
           scandir: "./deploy"
+          version: "v0.12.0"
       - name: ShellCheck gate scripts
         uses: ludeeus/action-shellcheck@00cae500b08a931fb5698e11e79bfbd38e612a38  # 2.0.0
         with:
           scandir: "./scripts"
           additional_files: ".githooks/pre-commit"
+          version: "v0.12.0"
 
   hadolint:
     name: Hadolint
@@ -214,7 +220,7 @@ jobs:
           esac
           authors="$(git log --format='%ae' "$base..HEAD" | sort -u)"
           all_bot=false
-          if [ -n "$authors" ] && ! printf '%s\n' "$authors" | grep -qEv "$bot_authors"; then
+          if [ -n "$authors" ] && ! grep -qEv "$bot_authors" <<<"$authors"; then
             all_bot=true
           fi
           if [ "$bot_actor" = true ] && [ "$all_bot" = true ]; then

@@ -3,7 +3,8 @@
 #   - --dry-run valide imprime les commandes et n'execute rien ;
 #   - branche main/HEAD/+x/'x -f'/feat/../x refusee, main-fix/domain-fix acceptees ;
 #   - fichier hors depot et .git/config refuses ;
-#   - `.git` fichier d'un worktree lie refuse comme le repertoire ; depot
+#   - `.git` fichier d'un worktree lie refuse comme le repertoire ; `.review-gate`
+#     fichier (et non repertoire) refuse par la regle « fichier interdit » ; depot
 #     atteint par un lien symbolique : ses fichiers restent acceptes ;
 #   - renommage `git mv secrets.yaml README.md` refuse AVANT la gate
 #     (`--no-renames` dans le controle d'index) ;
@@ -19,6 +20,9 @@
 #     pre-controle de l'index, avant la gate ;
 #   - index sale : un fichier stage hors --file fait echouer le wrapper AVANT la
 #     gate (marqueur de la gate temoin absent), sans commit ;
+#   - option de push seul refusee comme argument inconnu ;
+#   - recu seul : un second appel apres un commit reussi (index propre, la gate
+#     n'ajoute que son recu) est refuse — aucun commit ne contient que le recu ;
 #   - aucun commit ni push hors des depots temporaires crees par le test.
 # L'assainissement de l'environnement (variables exportees, HOME) est teste dans
 # scripts/test-github-api.sh ; le bloc est identique dans les deux wrappers et
@@ -219,6 +223,17 @@ run_fail "sans fichier" bash "$run_wrapper" \
   --branch feat/x --message test --dry-run
 run_fail "message vide" bash "$run_wrapper" \
   --branch feat/x --message "" --file README.md --dry-run
+# Option de push seul retiree : elle doit etre refusee comme argument inconnu,
+# pas ignoree (un commit non gate ne doit pas etre publie par l'agent).
+if bash "$run_wrapper" --branch feat/x --message test --file README.md \
+    --push --dry-run >"$tmpdir/out" 2>"$tmpdir/err"; then
+  ko "option --push (aurait du etre refusee)"
+elif grep -q 'argument inconnu: --push' "$tmpdir/err"; then
+  ok "option --push refusee comme argument inconnu"
+else
+  ko "option --push: message 'argument inconnu' absent"
+  sed 's/^/  /' "$tmpdir/err" >&2
+fi
 
 # --- `.git` fichier : worktree lie ----------------------------------------
 # Dans un worktree lie, `.git` est un fichier regulier : `-f` passe et le motif
@@ -246,6 +261,27 @@ else
     ko ".git fichier d'un worktree lie: message de refus absent"
     sed 's/^/  /' "$tmpdir/err" >&2
   fi
+fi
+
+# --- `.review-gate` fichier : refus nomme ----------------------------------
+# `.review-gate/` est un repertoire normal, mais rien n'empeche un fichier
+# regulier du meme nom : le motif `.review-gate/*` ne le couvre pas.
+rgfile="$tmpdir/review-gate-file-repo"
+git init -q -b feat/x "$rgfile"
+git -C "$rgfile" config user.email test@example.invalid
+git -C "$rgfile" config user.name test
+printf 'readme\n' > "$rgfile/README.md"
+printf 'pas un repertoire\n' > "$rgfile/.review-gate"
+rgfilewrapper="$tmpdir/git-writer-rgfile.sh"
+make_wrapper "$rgfilewrapper" "$rgfile" "$tmpdir/gate.sh"
+if bash "$rgfilewrapper" --branch feat/x --message test --file .review-gate --dry-run \
+    >"$tmpdir/out" 2>"$tmpdir/err"; then
+  ko ".review-gate fichier (aurait du echouer)"
+elif grep -q 'fichier interdit' "$tmpdir/err" && grep -qF '/.review-gate' "$tmpdir/err"; then
+  ok ".review-gate fichier: refuse comme le repertoire"
+else
+  ko ".review-gate fichier: message de refus absent"
+  sed 's/^/  /' "$tmpdir/err" >&2
 fi
 
 # --- racine atteinte par un lien symbolique --------------------------------
@@ -403,6 +439,58 @@ if [ "$(cat "$tmpdir/ok-gate-no-reuse" 2>/dev/null)" = "1" ]; then
   ok "recu lie: REVIEW_GATE_NO_REUSE=1 transmis a la gate"
 else
   ko "recu lie: REVIEW_GATE_NO_REUSE non transmis"
+fi
+
+# --- recu seul : second appel apres un commit, garde « aucun fichier nomme » -
+# Une gate reecrit son recu a chaque run (created_at change). Apres un commit
+# reussi, les fichiers nommes ne sont plus modifies : `git add` ne stage rien,
+# la gate relance le reviewer, reecrit le recu et l'ajoute. Sans garde, `git
+# commit` creerait un commit qui ne contient QUE le recu.
+againrepo="$tmpdir/receipt-only-repo"
+againbare="$tmpdir/receipt-only-bare.git"
+git init -q -b feat/x "$againrepo"
+git -C "$againrepo" config user.email test@example.invalid
+git -C "$againrepo" config user.name test
+printf 'readme\n' > "$againrepo/README.md"
+git -C "$againrepo" add README.md
+git -C "$againrepo" commit -qm init
+git init -q --bare "$againbare"
+git -C "$againrepo" remote add origin "$againbare"
+again_hash="$(printf 'receipt-only' | sha256sum | cut -d' ' -f1)"
+agate="$tmpdir/receipt-only-gate.sh"
+cat > "$agate" <<EOF
+#!/bin/bash
+mkdir -p .review-gate
+printf '{"verdict":"PASS","hash":"$again_hash","session":"ses_%s"}\n' "\$RANDOM\$(date +%s%N)" \
+  > ".review-gate/$again_hash.json"
+git add ".review-gate/$again_hash.json"
+printf 'review-gate: PASS (test) — .review-gate/$again_hash.json\n'
+EOF
+chmod +x "$agate"
+againwrapper="$tmpdir/git-writer-receipt-only.sh"
+make_wrapper "$againwrapper" "$againrepo" "$agate"
+printf 'change\n' >> "$againrepo/README.md"
+if "$againwrapper" --branch feat/x --message "test recu seul premier" --file README.md \
+    >"$tmpdir/out" 2>"$tmpdir/err"; then
+  ok "recu seul: premier appel nominal (fichier modifie) commite"
+else
+  ko "recu seul: premier appel nominal en echec (le garde mord trop tot)"
+  sed 's/^/  /' "$tmpdir/err" >&2
+fi
+again_head="$(git -C "$againrepo" rev-parse HEAD)"
+if "$againwrapper" --branch feat/x --message "test recu seul second" --file README.md \
+    >"$tmpdir/out" 2>"$tmpdir/err"; then
+  ko "recu seul (aurait du echouer: le commit ne contiendrait que le recu)"
+elif grep -qF "aucun fichier nomme n'est modifie : pas de commit (recu seul)" "$tmpdir/err"; then
+  ok "recu seul: second appel refuse par le garde « recu seul »"
+else
+  ko "recu seul: message « aucun fichier nomme n'est modifie » absent"
+  sed 's/^/  /' "$tmpdir/err" >&2
+fi
+if [ "$(git -C "$againrepo" rev-parse HEAD)" = "$again_head" ]; then
+  ok "recu seul: aucun commit supplementaire"
+else
+  ko "recu seul: un commit ne contenant que le recu a ete cree"
 fi
 
 # --- recu pre-ecrit : le pre-controle refuse un recu deja stage -------------
@@ -585,4 +673,4 @@ fi
 if [ "$fail" -ne 0 ]; then
   exit 1
 fi
-echo "git-writer: dry-run, branches, fichiers, PATH hostile et recu lie bornes"
+echo "git-writer: dry-run, branches, fichiers, PATH hostile, recu lie et recu seul bornes"

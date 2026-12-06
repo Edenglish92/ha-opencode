@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.11.3
+
+- **Review gate prompt**: a finding now requires a line of the diff and a
+  concrete execution path; an unreachable hypothesis is not a finding and files
+  outside the diff are not read. After a full pass over the diff, when no finding
+  meets these conditions, the answer is PASS: the reviewer does not hunt for a
+  defect so that there is one. Unchanged: at most 8 findings, the mechanical
+  verdict rule (BLOCK if and only if at least one finding is `bloquant`, no
+  reasoning about the verdict) and the final `REVIEW_GATE:` line.
+- **Gate timeout**: the default moves from 1200 s to 1800 s
+  (`REVIEW_GATE_TIMEOUT`), aligned with the `git-writer` wrapper; the gate call
+  and its expiry message use the same value.
+- **`lint.yml`**: the bot-author check no longer pipes `printf` into `grep -q`
+  but uses a here-string. Under `set -uo pipefail` a producer killed by
+  `SIGPIPE` turned a match into a failure (the `SC2337` class of the 0.11.2
+  fix); the workflow holds no other `… | grep -q/-m/-L`.
+- **ShellCheck**: `ludeeus/action-shellcheck` now pins ShellCheck `v0.12.0`
+  through the action's `version` input, so CI judges with the same release as
+  the local checks.
+- **`git-writer`**: `check_file` also refuses a **regular file** named
+  `.review-gate`; the `.review-gate/*` pattern only covers a directory.
+- **Receipt-only commit**: after a successful commit, a second call stages
+  nothing (the named files are already committed), the gate runs the reviewer
+  again and adds its receipt. The wrapper now counts the staged entries that
+  belong to the requested files and refuses the commit when there is none
+  (`aucun fichier nomme n'est modifie : pas de commit (recu seul)`), instead of
+  publishing a commit that contains only a receipt.
+- **Tests**: `scripts/test-review-gate-verdict.sh` asserts statically on the
+  gate (perimeter and sufficiency sentences, `Maximum 8 constats`, timeout
+  1800); `scripts/test-git-writer.sh` covers the `.review-gate` file, the
+  push-only option refused as an unknown argument and the receipt-only second
+  call; `scripts/check-writer-agents.sh` checks the same bounds on the sources.
+- **Corrections to 0.11.2**: the push-only refusal is now exercised by the test
+  as that section announced, and the sentence claiming the reviewer prompt
+  states that the gate is the image copy is removed (it did not).
+  ADR: 0024.
+
 ## 0.11.2
 
 - **Agents**: the app provisions two writer subagents, each behind its own option
@@ -129,8 +166,9 @@
   `BASH_ENV` file that would write a marker is ignored because the wrapper is
   run directly under `bash -p`; `LD_PRELOAD` is out of scope, ADR-0024), and a
   nominal `--apply` where the fake token is on curl's stdin but absent from its
-  argv and from stdout/stderr. The `reviewer` accepted-risks prompt lists the new
-  writers and states that the gate is the image copy. `main` branch protection
+  argv and from stdout/stderr. The `reviewer` accepted-risks prompt lists the
+  wrappers as filters, not an isolation boundary (ADR-0020). `main` branch
+  protection
   remains the final barrier; the wrapper's branch checks and `push -u origin`
   are the second.
   Verify after install: `/api/agent` shows both agents; `git-writer` refuses a

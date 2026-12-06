@@ -5,6 +5,10 @@
 #   (c) « REVIEW_GATE: BLOCK » sans « bloquant »    -> rc 1, message « BLOCK sans constat bloquant » ;
 #   (d) faux opencode qui expire (timeout court)    -> rc 1, message « revue expiree ».
 #
+# Et des assertions statiques sur `opencode_vscode/review-gate.sh` : phrase de
+# périmètre, phrase de suffisance, « Maximum 8 constats » et le timeout par
+# défaut 1800 (aligné sur le wrapper git-writer).
+#
 # Sans réseau et sans vrai opencode : dépôt git temporaire (branche feat/x, un
 # commit, origin/main sur ce commit, un fichier modifié et stagé) et un faux
 # `opencode` en tête de PATH qui répond un unique objet JSON par ligne, comme
@@ -13,6 +17,22 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 gate="$(pwd)/opencode_vscode/review-gate.sh"
 [ -f "$gate" ] || { echo "gate introuvable : $gate" >&2; exit 1; }
+
+# Assertions statiques sur le prompt de la gate : périmètre, suffisance, plafond
+# de constats et timeout par défaut aligné sur le wrapper (git-writer.sh).
+# `grep` lit le fichier (ou une here-string), jamais `printf | grep -q` : sous
+# `pipefail` un producteur tué par SIGPIPE transforme une correspondance en
+# échec (SC2337).
+static_fail() { echo "ECHEC (statique): $*" >&2; exit 1; }
+grep -Fq "Un constat exige une ligne du diff et un chemin d'exécution concret. Ne signale pas une hypothèse non atteignable et ne parcours pas les fichiers non modifiés." "$gate" \
+  || static_fail "phrase de périmètre absente du prompt"
+grep -Fq "Après une lecture complète du diff, si aucun constat ne remplit ces conditions, termine par PASS : ne cherche pas un défaut pour en trouver un." "$gate" \
+  || static_fail "phrase de suffisance absente du prompt"
+grep -Fq 'Maximum 8 constats' "$gate" \
+  || static_fail "plafond « Maximum 8 constats » absent"
+grep -Fq 'REVIEW_GATE_TIMEOUT:-1800' "$gate" \
+  || static_fail "timeout par défaut 1800 absent"
+echo "OK  (statique) prompt : périmètre, suffisance, 8 constats, timeout 1800"
 
 mkdir -p /tmp/opencode
 tmpdir="$(mktemp -d /tmp/opencode/review-gate-verdict.XXXXXX)"

@@ -38,7 +38,7 @@ The two writers are opt-in here as well: `git_writer_agent_enabled` and `github_
 
 ## Review gate
 
-The review gate is the same as in the standard app: BLOCK if and only if at least one finding is classified `bloquant`; `scripts/test-review-gate-verdict.sh` covers the verdict parser; a timeout prints `revue expiree` and blocks.
+The review gate is the same as in the standard app: BLOCK if and only if at least one finding is classified `bloquant`; `scripts/test-review-gate-verdict.sh` covers the verdict parser; a timeout prints `revue expiree` and blocks. En mode `precommit`, la gate hache l'index : lancer la gate sans `git add` rend un `PASS (recu existant)` sur l'ancien arbre, qui ne vaut rien pour le commit à venir. The default timeout is 1800 s (`REVIEW_GATE_TIMEOUT`).
 
 ## Full documentation
 
