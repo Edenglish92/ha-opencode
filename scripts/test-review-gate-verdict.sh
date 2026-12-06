@@ -315,7 +315,8 @@ run_gate 10
 rm -f "$repo/.git/index.lock"
 [ "$rc" -eq 1 ] || fail "(l) rc=$rc attendu 1"
 grep -q 'indexation du recu impossible' "$tmpdir/err" || fail "(l) message d'indexation absent"
-if git diff --cached --name-only | grep -q '^\.review-gate/'; then
+staged="$(git diff --cached --name-only)"
+if grep -q '^\.review-gate/' <<<"$staged"; then
   fail "(l) reçu indexé malgré l'échec de git add"
 fi
 jq -e '.verdict == null and .reported == "PASS"' "$repo/.review-gate/last.json" >/dev/null \
