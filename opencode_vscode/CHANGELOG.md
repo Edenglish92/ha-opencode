@@ -1,5 +1,166 @@
 # Changelog
 
+## 0.11.2
+
+- **Agents**: the app provisions two writer subagents, each behind its own option
+  (default `true` in the standard app, `false` in the read-only app):
+  **`git-writer`** is wrapper-only: its sole permission is a `shell` allow on
+  `/etc/git-writer.sh` (`/etc/git-writer.sh *`). `shell` rules match by
+  substring (DOCS, Security), so this is a guardrail, not an isolation boundary
+  (ADR-0020): the wrapper's validation is what counts, not the invocation path.
+  The agent has no `read`, `glob`,
+  `external_directory`, `skill` or `edit`, and no direct git. The wrapper
+  requires the repository to be **already** on the working branch — it creates
+  and switches no branch — and the requested branch to be the current branch; a
+  `main` or detached HEAD stops with an explicit message asking for
+  `git switch -c <name>` first. It refuses `main`
+  exactly (not `main-fix` or `domain-fix`), `HEAD`, `refs/...`, a leading `-`
+  and `..`, resolves each file under `/share/ha-opencode` and refuses `.git/`,
+  `.review-gate/`, `secrets.yaml`, `.git-credentials` and `.storage`; it stages
+  with `git --literal-pathspecs add --` (so `*`, `:` and `:(glob)*` are literal
+  paths, not pathspecs), runs the image gate `/etc/review-gate.sh precommit`
+  with `REVIEW_GATE_NO_REUSE=1` (timeout 1800; the repository
+  `scripts/review-gate.sh` only relays to the repository copy
+  `opencode_vscode/review-gate.sh` for the hook and CI, and the wrapper's image
+  constant is immutable only inside the container), and stops without a commit
+  unless the gate prints `review-gate: PASS`. It extracts the receipt **from this
+  run's gate output** (`review-gate: PASS (…) — .review-gate/<64 hex>.json`, by
+  `sed -n`) and stops if there is none; after the PASS it checks the whole staged
+  index with `git diff --cached --name-only -z`: only the named files plus
+  **that exact** receipt may be staged, otherwise it stops without a commit (a
+  pre-written `.review-gate/<other hash>.json` is refused). It then commits and
+  pushes `git push -u origin <branch>`; si `git push` échoue après le commit, le
+  commit reste local et le push se fait à la main ; le wrapper n'offre pas de
+  chemin de push seul, pour qu'aucun commit non gaté ne soit publié par l'agent.
+  It never builds
+  force, amend, reset, clean, remote, fetch, checkout, switch or a push to
+  `main`; `--dry-run` prints the commands. Both wrappers pin `#!/bin/bash -p` (never
+  `env`) and an absolute `PATH` including `/data/bin`: the `shell` allow matches
+  by substring, so `PATH=/tmp/x:$PATH /etc/git-writer.sh …` is accepted, and
+  `env` would otherwise resolve a fake `bash` (fake PASS) or a fake `curl`
+  (PAT copied). Just after the `PATH` pin, both wrappers **sanitise the
+  environment**: every exported variable except `PATH`/`PWD`/`SHLVL`/`OLDPWD`/`_`
+  is removed by enumeration (`compgen -e`), exported functions are dropped
+  (`compgen -A function`), `IFS` is reset, and `HOME` is fixed to `/data/home`
+  (the value `run.sh` exports), never read from the environment or from
+  `/etc/passwd`. This closes
+  `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_0`/`GIT_CONFIG_VALUE_0` (a
+  `credential.helper` played by `git credential fill`), `GIT_SSH_COMMAND`,
+  `XDG_CONFIG_HOME`, `GIT_DIR` and `GIT_WORK_TREE`; the `bash -p` shebang closes
+  `BASH_ENV`, `ENV` and the inherited functions before the first line, and
+  `LD_PRELOAD` stays out of a script's reach (ADR-0024).
+  `REVIEW_GATE_TIMEOUT` is captured before the sanitation (which erases it), so
+  the gate call and its dry-run print the timeout actually used.
+  The wanted variables are then set: `GIT_TERMINAL_PROMPT=0`,
+  `GIT_ASKPASS=/bin/false`, `SSH_ASKPASS=/bin/false`,
+  `SSH_ASKPASS_REQUIRE=never` and `GIT_CONFIG_NOSYSTEM=1`. The wrappers do not set
+  `GIT_CONFIG_GLOBAL`; if it is inherited, it is removed, so git uses
+  `$HOME/.gitconfig` and `~/.git-credentials`. `github-writer` has no `skill`. **`github-writer`** calls only
+  `/etc/github-api.sh` (`/etc/github-api.sh *`) to read, comment or
+  open a pull request; the repository allowlist is `Edenglish92/ha-opencode`,
+  `--dry-run` is the default and `--apply` explicit, a read path containing `%`
+  is refused (encoded traversal), the body must live under `/share/opencode` or
+  `/tmp/opencode` and is refused as a secret if named `secrets.yaml`,
+  `.git-credentials` or under `.storage`. Its `read` covers
+  `/share/opencode/*` and `/tmp/opencode/*` because the comment/PR body path is
+  free (no `read *`, no `glob`); explicit
+  denies follow the allows (`/config/*`, `/data/*`, `*secrets.yaml`,
+  `*/.storage`, `*/.storage/*`, `*/.git-credentials`,
+  `/data/home/.git-credentials`), so `/etc` and `/proc` are refused too — not
+  an isolation boundary. The
+  orchestrator routes commit/push to `git-writer` and
+  GitHub operations to `github-writer`; the `coder` no longer commits.
+  ADR: 0024.
+- **Writer bounds**: the index check runs with `git diff --cached --no-renames`
+  (a staged rename cannot hide a refused path); `.git` is refused as a file or
+  as a directory; the repository and body roots are resolved with `realpath`
+  before comparison; API calls are bounded to `--connect-timeout 10 --max-time
+  60` and the push to `timeout 120`.
+- **Wrappers**: `/etc/git-writer.sh`, `/etc/github-api.sh` and the review gate
+  `/etc/review-gate.sh` ship in the image (not in the workspace). Both wrappers
+  pin `#!/bin/bash -p` and export
+  `PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/data/bin`
+  (`opencode` lives in `/data/bin`), so a `PATH=` prefix accepted by the
+  substring `shell` rule cannot resolve a fake `bash`, `git` or `curl`. Both
+  neutralise askpass with `GIT_ASKPASS=/bin/false`, `SSH_ASKPASS=/bin/false` and
+  `SSH_ASKPASS_REQUIRE=never`: `GIT_TERMINAL_PROMPT=0` alone does not block a
+  configured askpass. The GitHub
+  wrapper reads the PAT with `git credential fill` and sends it to `curl` on
+  stdin (`-H @-`), never in `argv`, a file, a log or the model context; a missing
+  credential is a clear error, not a prompt. It
+  is the only authenticated **GitHub API** path; the git wrapper lets `git` use
+  the credential helper for `git push` (the gate does its own fetch), and
+  `retrieval` keeps `webfetch` for public content. Residual: the PAT still lives
+  in the app credential store and the wrappers run as the app user;
+  `~/.git-credentials` stays denied to the agent shell and to `github-writer`'s
+  read. Accepted risk: `LD_PRELOAD` and any code run as the app user are out of
+  scope (ADR-0020, ADR-0024) — `bash -p` closes `BASH_ENV`/`ENV`/inherited
+  functions, not a loader.
+- Disabling `git_writer_agent_enabled` or `github_writer_agent_enabled` removes
+  the agent key at the next start; the wrappers stay unused. The read-only app
+  ships both at `false`.
+- **Tests**: `scripts/check-writer-agents.sh` checks the wrapper-only bounds, the
+  documented `shell` substring semantics (a same-named copy elsewhere is
+  accepted, ADR-0020), the shebang/PATH pinning and the askpass neutralisation of
+  both wrappers, `REVIEW_GATE_NO_REUSE` and the receipt extraction, the `read`
+  allowlists of `github-writer` and the denied paths (`/etc/passwd`,
+  `/proc/self/environ`, `/data/x`, `/config/secrets.yaml`), the `COPY`/`chmod`
+  lines of the image gate and wrappers and the
+  option defaults; `scripts/test-git-writer.sh` exercises the dry-run
+  (`--literal-pathspecs`), the branch refusals (`main`, `HEAD`, `refs/...`,
+  `feat/../x`), the branch prerequisite (current `main` or detached HEAD) and
+  acceptances (`main-fix`, `domain-fix`), the file refusals
+  in a temporary repository so `secrets.yaml`, `.git-credentials`, `.storage/x`
+  and `.review-gate/x` fail with `fichier interdit` rather than `hors depot`,
+  the removed push-only option refused as an unknown argument, a nominal gate
+  whose receipt is bound to the output (the wrapper commits and pushes to a
+  local `origin`), a hostile `PATH` where a fake `bash`/`git`/`curl` is never
+  called and where a gate that prints a PASS without a receipt stops the wrapper
+  (`PASS sans recu identifiable`), and a
+  pre-written `.review-gate/<hash>.json` that `check_index` refuses;
+  `scripts/test-github-api.sh` covers the dry-run, the repository/path/body
+  allowlists, the encoded-path refusal, a `.git-credentials` body refused as a
+  secret, the missing-credential error with no askpass in its environment, a
+  hostile askpass that must stay uncalled, a hostile `PATH` where a fake
+  `bash`/`git`/`curl` is never called, an environment-sanitation case
+  (`GIT_CONFIG_*`, `GIT_SSH_COMMAND`, `HOME`, `XDG_CONFIG_HOME`, `GIT_DIR`,
+  `GIT_WORK_TREE`, `BASH_ENV` injected: a fake `git` records its environment, no
+  hostile variable reaches it and `HOME` is exactly `/data/home`, and a real
+  `BASH_ENV` file that would write a marker is ignored because the wrapper is
+  run directly under `bash -p`; `LD_PRELOAD` is out of scope, ADR-0024), and a
+  nominal `--apply` where the fake token is on curl's stdin but absent from its
+  argv and from stdout/stderr. The `reviewer` accepted-risks prompt lists the new
+  writers and states that the gate is the image copy. `main` branch protection
+  remains the final barrier; the wrapper's branch checks and `push -u origin`
+  are the second.
+  Verify after install: `/api/agent` shows both agents; `git-writer` refuses a
+  branch that is not current, `main`, `HEAD`, `refs/...`, `..` and a file outside
+  the repository; a failed push leaves the commit local and the human pushes by
+  hand (no push-only path);
+  `github-writer` dry-runs a check-runs read and comments only
+  after `--apply`; the PAT appears in neither the session, a file nor `ps`.
+- **Review gate**: the `reviewer` verdict is mechanical. The agent defines the
+  three severities (`bloquant` = a written guarantee is violated *and* the path
+  is reachable without already holding write access or code execution in the
+  container; `à corriger` = a real gap with no demonstrable exploit in this
+  model; `mineur` = documentation, test or wording), runs a single pass (classify
+  once, apply the rule, stop — no re-evaluation of the verdict, no reasoning
+  about what the user expects) and is capped at 8 findings, 3 lines each. The
+  gate prompt keeps a short opening and at most six one-line accepted risks that
+  point to the ADRs instead of describing the mechanisms, then states the rule:
+  BLOCK if and only if at least one finding is `bloquant`, otherwise PASS. The
+  gate now prints `revue expiree (timeout Ns)` on exit 124 and, on a BLOCK whose
+  text contains no `bloquant`, `BLOCK sans constat bloquant (regle de verdict non
+  respectee)`; both stay fail-closed. `scripts/test-review-gate-verdict.sh`
+  covers the parser hermetically (fake `opencode` on `PATH`, temporary
+  repository): PASS writes a receipt, BLOCK with and without a `bloquant`
+  finding, and a timeout.
+- **ShellCheck**: un `PASS` de la gate pouvait être lu comme un échec (`SC2337`,
+  `pipefail` + `grep -q`) : les pipelines `grep -q`/`-Fq`/`-Fxq` de
+  `git-writer.sh`, `scripts/check-writer-agents.sh` et
+  `scripts/test-git-writer.sh` lisent maintenant une here-string, donc un
+  producteur tué par `SIGPIPE` ne transforme plus une correspondance en erreur.
+
 ## 0.11.1
 
 - **Security**: every `ha-mcp` write tool is denied globally. `plan`, `build` and

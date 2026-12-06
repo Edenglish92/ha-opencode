@@ -78,6 +78,8 @@ Both apps can coexist: they have their own `/data`, and different default tunnel
 | `orchestrator_agent_enabled` | boolean | `true` | Provisions the **`orchestrator`** primary (routes search/review/writes/HA; verifies; it does not use edit or a service call, and its diagnostic shell is a filter). It is available but **not** the default: set `default_agent: orchestrator` to use it. |
 | `coder_agent_enabled` | boolean | `true` | Provisions the **`coder`** subagent (edits code, scripts and YAML; `/config` edits ask; shell allowed; no MCP write). |
 | `ha_writer_agent_enabled` | boolean | `true` | Provisions the **`ha-writer`** subagent (one approved `ha_call_service`, reads state before/after; no edit or shell). |
+| `git_writer_agent_enabled` | boolean | `true` | Provisions the **`git-writer`** subagent (one `shell` allow on `/etc/git-writer.sh`, a substring rule: a guardrail, not isolation; the repository must already be on the working branch, the wrapper creates no branch; it pins `#!/bin/bash -p` and its `PATH`, assainit l'environnement (toutes les variables exportées sauf `PATH`/`PWD`/`SHLVL`/`OLDPWD`/`_` sont supprimées par énumération, les fonctions exportées retirées, `HOME` fixé à `/data/home` (valeur de `run.sh`), jamais lu depuis l'environnement ni depuis `/etc/passwd`, `GIT_CONFIG_NOSYSTEM=1` posé ; le wrapper ne pose pas `GIT_CONFIG_GLOBAL` (héritée, elle est supprimée : git utilise `$HOME/.gitconfig` et `~/.git-credentials`)), validates the branch and files, stages with `--literal-pathspecs`, runs the image gate `/etc/review-gate.sh precommit` with `REVIEW_GATE_NO_REUSE=1` (via `env`, jamais exporté), accepts only the receipt named by that gate output, commits and pushes `origin`; si `git push` échoue après le commit, le commit reste local et le push se fait à la main ; le wrapper n'offre pas de chemin de push seul, pour qu'aucun commit non gaté ne soit publié par l'agent; no `read`/`glob`/`external_directory`/`skill`/`edit`, no direct git). |
+| `github_writer_agent_enabled` | boolean | `true` | Provisions the **`github-writer`** subagent (only `/etc/github-api.sh`: read, comment or PR on `Edenglish92/ha-opencode`; `--dry-run` default, `--apply` explicit; `read` covers `/share/opencode/*` and `/tmp/opencode/*` because the body path is free, with `/etc`, `/proc`, `/config`, `/data` and the secrets denied; no `glob`; the PAT never reaches the context, `argv` or a log). |
 
 The password and the MCP URL are never shown in the logs.
 
@@ -344,6 +346,8 @@ subagents, each behind its own option (default `true`):
 | `orchestrator` | Routes search to `retrieval`, review to `reviewer`, writes to `coder` and HA actions to `ha-writer`; verifies a report by reading; asks before a write. | `read`, `external_directory`, `subagent`, `question`, `skill`, MCP read-only, diagnostic shell whitelist (a filter, not a sandbox); no `edit`, no service call. |
 | `coder` | Applies a precise change in the workspace, the app repository or `/config`. | `read`, `glob`, `external_directory`, `skill`, `edit`, shell; HA reads; `/config` edits **ask**; no MCP write. |
 | `ha-writer` | Calls the one approved Home Assistant service. | `ha_call_service`, `ha_get_state`, `ha_get_entity`, `ha_get_skill_guide`; no edit, no shell. |
+| `git-writer` | Calls the image wrapper, which pins `#!/bin/bash -p` and `PATH`, validates the current branch and files, stages literally, runs the image review gate `/etc/review-gate.sh` with `REVIEW_GATE_NO_REUSE=1`, accepts only the receipt named by that gate output, commits and pushes `origin`; no direct git. Verifiable bounds: `--no-renames` in the index check, `.git` refused as a file or a directory, roots resolved with `realpath` before comparison, timeouts (API 10/60 s, push 120 s). | one `shell` allow: `/etc/git-writer.sh` (matched by substring: a guardrail, not isolation, ADR-0020); no `read`, `glob`, `external_directory`, `skill` or `edit`; no direct git, no `git credential`. |
+| `github-writer` | Reads, comments or opens a pull request on the app repository. | one `shell` allow: `/etc/github-api.sh` (substring rule); `read` covers `/share/opencode/*` and `/tmp/opencode/*` because the body path is free (no `read *`, no `glob`), with `/etc`, `/proc`, `/config`, `/data` and the secrets denied; `external_directory` limited to `/tmp/opencode/*`; no `edit`, no `skill`, no free shell, no direct `git`. |
 
 Every `ha-mcp` write tool is denied globally: `plan`, `build` and user agents
 keep the reads (`ha_get_*`, `ha_config_get_*`, `ha_config_list_*`, `ha_list_*`,
@@ -356,10 +360,12 @@ to the policies. `ha-writer` is the shipped agent that re-allows
 `ha_call_service`
 ([ADR-0023](../docs/adr/0023-ha-write-tools.md)).
 
-The app owns `agents.orchestrator`, `agents.coder` and `agents["ha-writer"]`;
+The app owns `agents.orchestrator`, `agents.coder`, `agents["ha-writer"]`,
+`agents["git-writer"]` and `agents["github-writer"]`;
 the keys are rewritten at every start and removed when the option is `false`.
 Other user-defined agents are preserved, and `hardening_ask_shell` leaves them
-untouched: it poses a global ask and, for `orchestrator`/`coder` only, turns
+untouched: it poses a global ask and, for `orchestrator`/`coder`/`git-writer`/
+`github-writer` only, turns
 their shell `allow` rules into `ask`; their `deny` rules stay after and win.
 
 **The app default agent remains `plan`.** The orchestrator is opt-in: set
@@ -380,15 +386,16 @@ command can still pass. See [ADR-0020](../docs/adr/0020-orchestrator.md) for the
 decision, the measurement and its limits.
 
 Both apps share one image, so the same `run.sh` provisions the agents; only the
-option defaults differ. In the **read-only** app, `coder_agent_enabled` and
-`ha_writer_agent_enabled` default to `false`: that profile targets consultation
-and API reads, and the two write agents are opt-in there. `orchestrator`,
-`retrieval` and `reviewer` remain available.
+option defaults differ. In the **read-only** app, `coder_agent_enabled`,
+`ha_writer_agent_enabled`, `git_writer_agent_enabled` and
+`github_writer_agent_enabled` default to `false`: that profile targets
+consultation and API reads, and the write agents are opt-in there.
+`orchestrator`, `retrieval` and `reviewer` remain available.
 
 The `RO_PROFILE` detection in `run.sh` (a read-only `/config` mount) is only a
 safety net for a **missing** option: the Supervisor normally writes every
 `config.yaml` default into `options.json`, so the `null` branch is not the usual
-path. The read-only profile is the only one that ships `coder` and `ha-writer` at
+path. The read-only profile is the only one that ships the four write agents at
 `false`; the standard profile ships them at `true`.
 
 ## Security
@@ -402,6 +409,7 @@ path. The read-only profile is the only one that ships `coder` and `ha-writer` a
 - The agent runs inside the container: no access to the host, Docker or systemd.
 - The **read-only** app mounts `/config` read-only: writing is impossible there, whatever the tool, **including VS Code and its terminal**. It does not protect **confidentiality**: the agent still reads `/config`.
 - ⚠️ **No permission hides `secrets.yaml` from the agent.** A symlink placed in `/share/opencode` points to `/config/secrets.yaml` and is read as a workspace file; the `deny` is not consulted. Likewise, `grep` and `glob` filter by pattern, and `shell` rules by substring. These are guardrails against accidental actions, not isolation.
+- 🔑 **The GitHub PAT is outside the agent's context.** `/etc/github-api.sh` reads it with `git credential fill` (askpass neutralised with `GIT_ASKPASS=/bin/false`, `SSH_ASKPASS=/bin/false`, `SSH_ASKPASS_REQUIRE=never`) and sends the header to `curl` on stdin; the agent cannot read `~/.git-credentials`. `github-writer` also denies `read` on `.git-credentials`; its `read` covers `/share/opencode/*` and `/tmp/opencode/*` because the comment/PR body path is free (no `read *`, no `glob`), while `/etc`, `/proc`, `/config`, `/data`, `secrets.yaml` and `.storage` are denied — not an isolation boundary. Both wrappers pin `#!/bin/bash -p` and an absolute `PATH`, so a `PATH=` prefix (`PATH=/tmp/x:$PATH /etc/...`, accepted by the substring `shell` rule) cannot resolve a fake `bash`/`git`/`curl` that prints a PASS or copies the PAT; askpass is neutralised in the git wrapper too. `git-writer` has no git shell: its wrapper `/etc/git-writer.sh` builds the closed command list, stages with `--literal-pathspecs`, runs the image gate `/etc/review-gate.sh` with `REVIEW_GATE_NO_REUSE=1` (a receipt pre-written by the coder is ignored and refused), accepts only the receipt named by that gate output, and lets `git` use the credential helper for `git push` (the gate does its own fetch); si `git push` échoue après le commit, le commit reste local et le push se fait à la main ; le wrapper n'offre pas de chemin de push seul, pour qu'aucun commit non gaté ne soit publié par l'agent. Both wrappers also drop every exported variable except `PATH`/`PWD`/`SHLVL`/`OLDPWD`/`_`, drop exported functions, fix `HOME` to `/data/home` (the `run.sh` value), never read from the environment or from `/etc/passwd`, and set `GIT_CONFIG_NOSYSTEM=1`; neither wrapper sets `GIT_CONFIG_GLOBAL` — if it is inherited, it is removed, so git uses `$HOME/.gitconfig` and `~/.git-credentials`; the GitHub wrapper is the only **API** path. A compromise of the app user still reaches the token: if it may have leaked, **rotate it**. `LD_PRELOAD` and any code run as the app user are out of scope (ADR-0020, ADR-0024): `bash -p` closes `BASH_ENV`/`ENV`/inherited functions, not a loader. The repository `/share/ha-opencode`, the workspace `/share/opencode` (with the PR bodies) and `/tmp/opencode` are distinct trees: a file outside the repository is refused by `git-writer`, a body outside the workspace or `/tmp/opencode` by `github-writer` — not a defect, this is the mount.
 - 🔁 **If a secret may have been read by the agent, rotate it.** It left the machine in the model context; no rule will catch it.
 - Never publish the `opencode_password` / `ha_mcp_url` options, nor the full MCP URL.
 
@@ -435,7 +443,7 @@ cosign verify-attestation ghcr.io/edenglish92/amd64-opencode-vscode-tunnel:<vers
 - **Download integrity**: both binaries are checked against the `sha256` published by the vendor (release asset digest from GitHub for OpenCode, VS Code update API for the CLI) before extraction. A mismatch rejects the archive and keeps the installed binary; on first start, a mismatch stops the app.
 - **App update**: after changing `config.yaml`, `Check for updates` then `Update`. For a code change without a version change, `Rebuild`.
 - **Versions**: both apps share the same image and the same version; the monthly workflow updates both `config.yaml` files.
-- **Review gate (repository)**: `bash scripts/install-review-gate.sh [--force]` points `core.hooksPath` at `.githooks`. Once `core.hooksPath` is set, git ignores any hook in `.git/hooks`: the installer lists them and refuses without `--force`, which proceeds after a warning. The hook hashes the index diff, CI the commit tree: use a full commit, or `scripts/review-gate.sh range <base>` then amend with the receipt (ADR-0021).
+- **Review gate (repository)**: `bash scripts/install-review-gate.sh [--force]` points `core.hooksPath` at `.githooks`. Once `core.hooksPath` is set, git ignores any hook in `.git/hooks`: the installer lists them and refuses without `--force`, which proceeds after a warning. The hook and the CI call `scripts/review-gate.sh`, a shim that relays to the **repository copy** `opencode_vscode/review-gate.sh`; inside the container, the `git-writer` wrapper calls `/etc/review-gate.sh` directly (a constant, not a repository script) and passes `REVIEW_GATE_NO_REUSE=1` on that call, so a receipt pre-written by the coder is ignored and only the receipt named by that run's gate output is accepted. The immutability argument therefore covers the wrapper only: a dev machine or a CI runner has no `/etc/review-gate.sh`, and the hook/CI gate is the repository script. The hook hashes the index diff, CI the commit tree: use a full commit, or `scripts/review-gate.sh range <base>` then amend with the receipt (ADR-0021). The verdict is mechanical: BLOCK if and only if at least one finding is classified `bloquant`; `scripts/test-review-gate-verdict.sh` covers the verdict parser; a timeout prints `revue expiree` and blocks.
 - **Backups**: HA backups include the app data (`/data`), hence OpenCode sessions and configuration.
 
 ## Troubleshooting

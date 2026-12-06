@@ -1,0 +1,364 @@
+#!/usr/bin/env bash
+# Verifie les deux agents d'ecriture 0.11.2 :
+#   - git-writer : un seul shell allow /etc/git-writer.sh ; aucun read/glob/
+#     external/edit/skill ; aucun git direct ;
+#   - github-writer : un seul shell allow /etc/github-api.sh ; deny git
+#     credential ; read limite a /share/opencode/* et /tmp/opencode/* (pas de
+#     read *, pas de glob), denies /etc, /proc, /config, /data et secrets apres
+#     les allows ; aucun edit, aucun skill.
+#   - aucun --push dans le wrapper ni dans la documentation ; le bloc
+#     d'assainissement de l'environnement est present a l'identique dans les
+#     deux wrappers.
+# Les regles `shell` sont evaluees par sous-chaine (DOCS « Security ») et les
+# regles `read` en « last match wins » sur un motif de chemin.
+# Verifie aussi l'interpreteur et le PATH figes des deux wrappers, la
+# neutralisation askpass, REVIEW_GATE_NO_REUSE et l'extraction du recu, le
+# wrapper et le Dockerfile, les options et les fusions run.sh, et que le profil
+# ro livre les deux agents desactives.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+gw=opencode_vscode/config/git-writer-agent.json
+gh=opencode_vscode/config/github-writer-agent.json
+fail=0
+
+err() {
+  echo "erreur: $*" >&2
+  fail=1
+}
+
+# Motif glob -> regex : echappe les metacaracteres, puis `*` devient `.*`.
+# Sert a modeliser la semantique documentee des regles `shell` : une
+# correspondance par sous-chaine (DOCS, section Security), pas une egalite de
+# chemin.
+glob_to_regex() {
+  printf '%s' "$1" | sed -e 's/[][\.^$*+?(){}|]/\\&/g' -e 's/\\\*/.*/g'
+}
+
+# Derniere regle gagnante pour une commande shell (modele du scanner : les
+# regles sont appliquees aux sous-commandes ; ici on evalue un segment).
+# Le motif matche par sous-chaine : `*` est le seul joker, tout le reste est
+# litteral, et un chemin copie ailleurs (ex. /tmp/x/etc/git-writer.sh) matche
+# aussi le allow -- c'est un garde-fou, pas une frontiere (ADR-0020).
+shell_effect() {
+  local file="$1" cmd="$2" res eff effect=deny re
+  while IFS=$'\t' read -r res eff; do
+    re="$(glob_to_regex "$res")"
+    if [[ "$cmd" =~ $re ]]; then effect="$eff"; fi
+  done < <(jq -r '.permissions[] | select(.action == "shell" or .action == "*") | [.resource, .effect] | @tsv' "$file")
+  printf '%s' "$effect"
+}
+
+# Derniere regle gagnante pour un chemin lu (actions `read` et `*`) : les
+# ressources `read` sont des motifs glob de chemin, `*` couvrant aussi `/`.
+read_effect() {
+  local file="$1" path="$2" res eff effect=deny
+  while IFS=$'\t' read -r res eff; do
+    # shellcheck disable=SC2053  # $res est un motif glob volontaire
+    if [[ "$path" == $res ]]; then effect="$eff"; fi
+  done < <(jq -r '.permissions[] | select(.action == "read" or .action == "*") | [.resource, .effect] | @tsv' "$file")
+  printf '%s' "$effect"
+}
+
+expect_effect() {
+  local file="$1" cmd="$2" want="$3" label="$4" got
+  got="$(shell_effect "$file" "$cmd")"
+  [ "$got" = "$want" ] || err "$label: '$cmd' -> $got (attendu $want)"
+}
+
+expect_read_effect() {
+  local file="$1" path="$2" want="$3" label="$4" got
+  got="$(read_effect "$file" "$path")"
+  [ "$got" = "$want" ] || err "$label: '$path' -> $got (attendu $want)"
+}
+
+for f in "$gw" "$gh"; do
+  if [ ! -f "$f" ]; then
+    err "$f absent"
+  elif ! jq -e . "$f" >/dev/null 2>&1; then
+    err "$f n'est pas un JSON valide"
+  fi
+done
+
+if [ "$fail" -eq 0 ]; then
+  # --- git-writer : wrapper unique, aucune lecture -------------------------
+  jq -e '.mode == "subagent"' "$gw" >/dev/null || err "git-writer: mode subagent attendu"
+  jq -e '.steps == 6' "$gw" >/dev/null || err "git-writer: steps 6 attendu"
+  jq -e '.permissions[0] == {"action":"*","resource":"*","effect":"deny"}' "$gw" >/dev/null \
+    || err "git-writer: deny global absent en tete"
+  jq -e '[.permissions[] | select(.effect == "allow")] | length == 1' "$gw" >/dev/null \
+    || err "git-writer: un seul allow attendu"
+  jq -e --arg p '/etc/git-writer.sh *' 'any(.permissions[]; .action == "shell" and .effect == "allow" and .resource == $p)' "$gw" >/dev/null \
+    || err "git-writer: allow /etc/git-writer.sh absent"
+  jq -e '[.permissions[] | select(.action == "read" or .action == "glob" or .action == "edit" or .action == "external_directory" or .action == "skill")] | length == 0' "$gw" >/dev/null \
+    || err "git-writer: une permission read/glob/edit/external/skill est presente"
+  expect_effect "$gw" 'git push origin feat' deny "git-writer git direct"
+  expect_effect "$gw" 'git credential fill' deny "git-writer credential"
+  expect_effect "$gw" '/etc/git-writer.sh --branch feat/x --message m --file README.md --dry-run' allow "git-writer wrapper"
+  # ADR-0020 : les regles `shell` matchent par sous-chaine, donc une copie
+  # `.../etc/git-writer.sh` ailleurs matche aussi le allow. Risque accepte : la
+  # validation qui compte est celle du wrapper (branche, fichiers, index, gate),
+  # pas le chemin d'invocation. Aucune assertion ne pretend le contraire.
+
+  # --- github-writer : wrapper API + denies credential/read ----------------
+  jq -e '.mode == "subagent"' "$gh" >/dev/null || err "github-writer: mode subagent attendu"
+  jq -e '.permissions[0] == {"action":"*","resource":"*","effect":"deny"}' "$gh" >/dev/null \
+    || err "github-writer: deny global absent en tete"
+  count="$(jq '[.permissions[] | select(.action == "shell" and .effect == "allow")] | length' "$gh")"
+  [ "$count" = "1" ] || err "github-writer: $count shell allow (un seul attendu)"
+  jq -e --arg p '/etc/github-api.sh *' '[.permissions[] | select(.action == "shell" and .effect == "allow" and .resource == $p)] | length == 1' "$gh" >/dev/null \
+    || err "github-writer: le shell allow ne cible pas exactement /etc/github-api.sh"
+  jq -e '[.permissions[] | select(.action == "edit")] | length == 0' "$gh" >/dev/null \
+    || err "github-writer: une regle edit est presente"
+  # L'agent transporte une requete : il n'a besoin d'aucun skill.
+  jq -e '[.permissions[] | select(.action == "skill")] | length == 0' "$gh" >/dev/null \
+    || err "github-writer: une regle skill est presente"
+  jq -e '[.permissions[] | select(.action == "skill")] | length == 0' "$gw" >/dev/null \
+    || err "git-writer: une regle skill est presente"
+  # Portee reelle du read : le workspace et le corps sous /tmp/opencode, rien de
+  # plus. Pas de `read *`, pas de `glob` (l'agent recoit le chemin du corps).
+  jq -e '[.permissions[] | select(.action == "read" and .effect == "allow")] | length == 2' "$gh" >/dev/null \
+    || err "github-writer: le read n'est pas limite aux deux allowlists"
+  jq -e 'any(.permissions[]; .action == "read" and .effect == "allow" and .resource == "/share/opencode/*")' "$gh" >/dev/null \
+    || err "github-writer: allow read /share/opencode/* absent"
+  jq -e 'any(.permissions[]; .action == "read" and .effect == "allow" and .resource == "/tmp/opencode/*")' "$gh" >/dev/null \
+    || err "github-writer: allow read /tmp/opencode/* absent"
+  jq -e '[.permissions[] | select(.action == "read" and .effect == "allow" and .resource == "*")] | length == 0' "$gh" >/dev/null \
+    || err "github-writer: allow read * encore present"
+  jq -e '[.permissions[] | select(.action == "glob")] | length == 0' "$gh" >/dev/null \
+    || err "github-writer: une regle glob est presente"
+  jq -e '[.permissions[] | select(.action == "external_directory" and .effect == "allow" and .resource == "/tmp/opencode/*")] | length == 1' "$gh" >/dev/null \
+    || err "github-writer: external_directory n'est pas limite a /tmp/opencode/*"
+  jq -e 'any(.permissions[]; .action == "shell" and .effect == "deny" and .resource == "*git credential*")' "$gh" >/dev/null \
+    || err "github-writer: deny shell 'git credential' absent"
+  jq -e 'any(.permissions[]; .action == "read" and .effect == "deny" and .resource == "*/.git-credentials")' "$gh" >/dev/null \
+    || err "github-writer: deny read '*/.git-credentials' absent"
+  # `*secrets.yaml` ne couvre un chemin absolu que si `*` traverse les `/` ; le
+  # deny `*/secrets.yaml` est la ceinture pour les deux lectures reelles.
+  jq -e 'any(.permissions[]; .action == "read" and .effect == "deny" and .resource == "*/secrets.yaml")' "$gh" >/dev/null \
+    || err "github-writer: deny read '*/secrets.yaml' absent"
+  jq -e 'any(.permissions[]; .action == "read" and .effect == "deny" and .resource == "/data/home/.git-credentials")' "$gh" >/dev/null \
+    || err "github-writer: deny read '/data/home/.git-credentials' absent"
+  # Semantique « last match wins » : les denies `read` doivent suivre le dernier
+  # allow `read`, sinon le allow l'emporte et la portee annoncee est fausse.
+  read_allow_idx="$(jq -r '[.permissions | to_entries[] | select(.value.action == "read" and .value.effect == "allow") | .key] | max // -1' "$gh")"
+  [ "$read_allow_idx" != "-1" ] || err "github-writer: allow read absent"
+  out_of_order="$(jq -r --argjson a "$read_allow_idx" \
+    '[.permissions | to_entries[] | select(.value.action == "read" and .value.effect == "deny" and .key <= $a) | .value.resource] | join(", ")' "$gh")"
+  [ -z "$out_of_order" ] \
+    || err "github-writer: deny read avant le dernier allow read (sans effet) : $out_of_order"
+  expect_effect "$gh" 'git credential fill' deny "github-writer credential"
+  expect_effect "$gh" 'git push origin feat' deny "github-writer git direct"
+  expect_effect "$gh" '/etc/github-api.sh read Edenglish92/ha-opencode pulls' allow "github-writer wrapper"
+  expect_read_effect "$gh" '/data/home/.git-credentials' deny "github-writer read credentials"
+  expect_read_effect "$gh" '/share/opencode/body.md' allow "github-writer read corps"
+  expect_read_effect "$gh" '/tmp/opencode/body.md' allow "github-writer read corps tmp"
+  expect_read_effect "$gh" '/share/opencode/x' allow "github-writer read workspace"
+  expect_read_effect "$gh" '/tmp/opencode/x' allow "github-writer read tmp"
+  expect_read_effect "$gh" '/config/secrets.yaml' deny "github-writer read secrets"
+  expect_read_effect "$gh" '/share/opencode/secrets.yaml' deny "github-writer read secrets workspace"
+  expect_read_effect "$gh" '/tmp/opencode/secrets.yaml' deny "github-writer read secrets tmp"
+  expect_read_effect "$gh" '/data/x' deny "github-writer read data"
+  expect_read_effect "$gh" '/etc/passwd' deny "github-writer read etc"
+  expect_read_effect "$gh" '/proc/self/environ' deny "github-writer read proc"
+
+  # --- wrapper et Dockerfile ----------------------------------------------
+  [ -f opencode_vscode/git-writer.sh ] || err "opencode_vscode/git-writer.sh absent"
+  grep -Fq 'REPO=/share/ha-opencode' opencode_vscode/git-writer.sh \
+    || err "git-writer.sh: REPO=/share/ha-opencode absent"
+  grep -Fq 'GATE=/etc/review-gate.sh' opencode_vscode/git-writer.sh \
+    || err "git-writer.sh: GATE=/etc/review-gate.sh absent"
+  # Racine canonique : un depot atteint par un lien symbolique doit rester dans
+  # ses bornes ; toutes les comparaisons passent par $REPO_REAL.
+  # shellcheck disable=SC2016  # motifs litteraux, sans expansion
+  grep -Fq 'REPO_REAL="$(realpath -e -- "$REPO")"' opencode_vscode/git-writer.sh \
+    || err "git-writer.sh: REPO_REAL non resolu avec realpath"
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  if [ "$(grep -cF '"$REPO_REAL"' opencode_vscode/git-writer.sh)" -lt 3 ]; then
+    err "git-writer.sh: les comparaisons de chemin n'utilisent pas \$REPO_REAL"
+  fi
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  if grep -Fq '"$REPO"/' opencode_vscode/git-writer.sh; then
+    err "git-writer.sh: une comparaison de chemin utilise encore \$REPO"
+  fi
+  # `.git` est un repertoire (depot normal) ou un fichier (worktree lie) : le
+  # motif `.git/*` ne couvre que le premier cas.
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  grep -Fq '"$REPO_REAL"/.git|' opencode_vscode/git-writer.sh \
+    || err "git-writer.sh: refus de '.git' (fichier ou repertoire) absent"
+  # Interpreteur et PATH figes : `#!/usr/bin/env bash` et un PATH herite
+  # permettraient a `PATH=/tmp/x:$PATH /etc/git-writer.sh ...` de resoudre un
+  # faux bash/git/curl (allow par sous-chaine).
+  grep -Fqx '#!/bin/bash -p' opencode_vscode/git-writer.sh \
+    || err "git-writer.sh: shebang '#!/bin/bash -p' absent"
+  grep -Fqx 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/data/bin' opencode_vscode/git-writer.sh \
+    || err "git-writer.sh: PATH epingle absent"
+  grep -Fqx 'export PATH' opencode_vscode/git-writer.sh \
+    || err "git-writer.sh: export PATH absent"
+  grep -Fq 'env REVIEW_GATE_NO_REUSE=1 "REVIEW_GATE_TIMEOUT=' opencode_vscode/git-writer.sh \
+    || err "git-writer.sh: appel de la gate via env avec REVIEW_GATE_NO_REUSE=1 absent"
+  # --push supprime : aucun chemin de push seul (un commit non gate ne doit pas
+  # etre publie par l'agent). Le dry-run et l'execution passent par `env`.
+  if grep -Fq -- '--push' opencode_vscode/git-writer.sh; then
+    err "git-writer.sh: --push encore present"
+  fi
+  # Assainissement de l'environnement, identique dans les deux wrappers :
+  # enumeration (compgen -e), HOME fixe a /data/home (jamais lu depuis
+  # l'environnement ni depuis /etc/passwd), pas de GIT_CONFIG_GLOBAL (le store
+  # utilisateur porte le PAT).
+  for w in opencode_vscode/git-writer.sh opencode_vscode/github-api.sh; do
+    grep -Fq 'done < <(compgen -e)' "$w" \
+      || err "$w: assainissement par compgen -e absent"
+    # shellcheck disable=SC2016  # motif litteral, sans expansion
+    grep -Fq 'unset -f "$f" 2>/dev/null || true' "$w" \
+      || err "$w: suppression des fonctions exportees absente"
+    grep -Fqx 'HOME=/data/home' "$w" \
+      || err "$w: HOME=/data/home absent"
+    if grep -Eq 'getent|getpwuid|/root' "$w"; then
+      err "$w: HOME encore resolu (getent/passwd/root present)"
+    fi
+    grep -Fq 'GIT_CONFIG_NOSYSTEM=1' "$w" \
+      || err "$w: GIT_CONFIG_NOSYSTEM=1 absent"
+    if grep -Eq '^[[:space:]]*(export[[:space:]]+)?GIT_CONFIG_GLOBAL=' "$w"; then
+      err "$w: GIT_CONFIG_GLOBAL assigne (le store utilisateur porterait le PAT)"
+    fi
+  done
+  grep -Fq 'RECEIPT=' opencode_vscode/git-writer.sh \
+    || err "git-writer.sh: extraction du recu absent"
+  grep -Fq 'review-gate: PASS .* —' opencode_vscode/git-writer.sh \
+    || err "git-writer.sh: motif de recu lie a la sortie de la gate absent"
+  # La regle generique (tout `.review-gate/<hash>` accepte) litteralement
+  # `review-gate/[0-9a-f]{64}` : c'est ce motif qui reviendrait. Il ne matche pas
+  # l'extraction legitime du recu, qui contient `review-gate\/[0-9a-f]{64}`
+  # echappe par sed -- d'ou le choix d'un motif sans antislash.
+  if grep -Fq 'review-gate/[0-9a-f]{64}' opencode_vscode/git-writer.sh; then
+    err "git-writer.sh: regle generique .review-gate/<hash> encore presente"
+  fi
+  # Et check_index ne doit contenir qu'UNE exception : la comparaison exacte a
+  # $RECEIPT, le recu nomme par la sortie de CETTE gate. Une classe hex ou un
+  # second `continue` reouvrirait la porte au recu pre-ecrit.
+  # Preuve que l'assertion mord (manuelle, hors depot) : copier le depot,
+  # reinserer dans check_index `.review-gate/[0-9a-f]{64}.json) continue ;;`
+  # puis lancer ce script dans la copie : il echoue sur l'une de ces deux
+  # assertions, alors qu'il passe sur le depot.
+  idx_body="$(awk '/^check_index\(\) \{/{on=1} on{print} on && /^\}$/{exit}' opencode_vscode/git-writer.sh)"
+  if [ -z "$idx_body" ]; then
+    err "git-writer.sh: check_index introuvable (extraction impossible)"
+  else
+    # shellcheck disable=SC2016  # motif litteral, sans expansion
+    grep -Fq 'if [ -n "$RECEIPT" ] && [ "$entry" = "$RECEIPT" ]; then' <<<"$idx_body" \
+      || err "git-writer.sh: check_index ne compare pas l'entree au recu de CETTE gate"
+    if grep -Fq '[0-9a-f]' <<<"$idx_body"; then
+      err "git-writer.sh: check_index contient une classe hex (regle generique)"
+    fi
+    if [ "$(printf '%s\n' "$idx_body" | grep -cF 'continue')" -ne 1 ]; then
+      err "git-writer.sh: check_index a plus d'une exception au recu"
+    fi
+    # Sans --no-renames, un `git mv secrets.yaml README.md` stage n'affiche que
+    # README.md : le controle passerait et le commit publierait le contenu
+    # interdit sous un nom autorise.
+    # shellcheck disable=SC2016  # motif litteral, sans expansion
+    grep -Fq -- '--no-renames' <<<"$idx_body" \
+      || err "git-writer.sh: check_index ne desactive pas la detection de renommage"
+  fi
+  # REVIEW_GATE_TIMEOUT est efface par l'assainissement : la valeur doit etre
+  # capturee avant, et seul GATE_TIMEOUT doit ensuite etre utilise (dry-run et
+  # appel reel). Sans cela la valeur par defaut vaudrait toujours.
+  # shellcheck disable=SC2016  # motifs litteraux, sans expansion
+  capture_ln="$(grep -nF 'GATE_TIMEOUT="${REVIEW_GATE_TIMEOUT:-1800}"' opencode_vscode/git-writer.sh | cut -d: -f1)"
+  sanitize_ln="$(grep -nF 'done < <(compgen -e)' opencode_vscode/git-writer.sh | cut -d: -f1)"
+  if [ -z "$capture_ln" ] || [ -z "$sanitize_ln" ] || [ "$capture_ln" -ge "$sanitize_ln" ]; then
+    err "git-writer.sh: REVIEW_GATE_TIMEOUT n'est pas capture avant l'assainissement"
+  fi
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  if [ "$(grep -cF '"REVIEW_GATE_TIMEOUT=$GATE_TIMEOUT"' opencode_vscode/git-writer.sh)" -ne 2 ]; then
+    err "git-writer.sh: GATE_TIMEOUT n'est pas utilise a l'appel de la gate et au dry-run"
+  fi
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  if [ "$(grep -cF '${REVIEW_GATE_TIMEOUT:-' opencode_vscode/git-writer.sh)" -ne 1 ]; then
+    err "git-writer.sh: REVIEW_GATE_TIMEOUT encore relu apres l'assainissement"
+  fi
+  grep -Fq 'GIT_ASKPASS=/bin/false' opencode_vscode/git-writer.sh \
+    || err "git-writer.sh: askpass non neutralise"
+  grep -Fq 'SSH_ASKPASS_REQUIRE=never' opencode_vscode/git-writer.sh \
+    || err "git-writer.sh: SSH_ASKPASS_REQUIRE=never absent"
+  # Timeouts : un push bloque ne doit pas tenir la tache ouverte indefiniment ;
+  # le dry-run imprime exactement la commande reelle.
+  # shellcheck disable=SC2016  # motifs litteraux, sans expansion
+  grep -Fq 'print_cmd timeout 120 git push -u origin "$BRANCH"' opencode_vscode/git-writer.sh \
+    || err "git-writer.sh: dry-run sans 'timeout 120 git push'"
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  grep -Fq 'push_out="$(timeout 120 git push -u origin "$BRANCH" 2>&1)"' opencode_vscode/git-writer.sh \
+    || err "git-writer.sh: push reel sans timeout 120"
+  grep -Fq -- '--connect-timeout 10' opencode_vscode/github-api.sh \
+    || err "github-api.sh: --connect-timeout 10 absent"
+  grep -Fq -- '--max-time 60' opencode_vscode/github-api.sh \
+    || err "github-api.sh: --max-time 60 absent"
+  # Racines de corps canoniques, resolues une fois : `realpath -m` accepte une
+  # racine absente en CI.
+  # shellcheck disable=SC2016  # motifs litteraux, sans expansion
+  grep -Fq 'SHARE_REAL="$(realpath -m -- /share/opencode)"' opencode_vscode/github-api.sh \
+    || err "github-api.sh: racine /share/opencode non resolue avec realpath -m"
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  grep -Fq 'TMP_REAL="$(realpath -m -- /tmp/opencode)"' opencode_vscode/github-api.sh \
+    || err "github-api.sh: racine /tmp/opencode non resolue avec realpath -m"
+  grep -Fqx '#!/bin/bash -p' opencode_vscode/github-api.sh \
+    || err "github-api.sh: shebang '#!/bin/bash -p' absent"
+  grep -Fqx 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/data/bin' opencode_vscode/github-api.sh \
+    || err "github-api.sh: PATH epingle absent"
+  [ -f opencode_vscode/review-gate.sh ] || err "opencode_vscode/review-gate.sh absent"
+  grep -Fq 'REVIEW_GATE_NO_REUSE' opencode_vscode/review-gate.sh \
+    || err "opencode_vscode/review-gate.sh: REVIEW_GATE_NO_REUSE absent"
+  grep -Fq 'review-gate: PASS' opencode_vscode/review-gate.sh \
+    || err "opencode_vscode/review-gate.sh: gate complete absente"
+  if ! grep -Fq 'exec bash' scripts/review-gate.sh \
+     || ! grep -Fq '/opencode_vscode/review-gate.sh' scripts/review-gate.sh; then
+    err "scripts/review-gate.sh: shim vers la gate du depot absent"
+  fi
+  [ -f scripts/test-git-writer.sh ] || err "scripts/test-git-writer.sh absent"
+  grep -Fq 'COPY git-writer.sh /etc/git-writer.sh' opencode_vscode/Dockerfile \
+    || err "Dockerfile: COPY git-writer.sh absent"
+  grep -Fq 'COPY github-api.sh /etc/github-api.sh' opencode_vscode/Dockerfile \
+    || err "Dockerfile: COPY github-api.sh absent"
+  grep -Fq 'COPY review-gate.sh /etc/review-gate.sh' opencode_vscode/Dockerfile \
+    || err "Dockerfile: COPY review-gate.sh absent"
+  grep -Fq 'chmod +x /run.sh /etc/git-writer.sh /etc/github-api.sh /etc/review-gate.sh' opencode_vscode/Dockerfile \
+    || err "Dockerfile: chmod des wrappers et de la gate absent"
+
+  # --- --push retire de la documentation ----------------------------------
+  for doc in docs/adr/0024-git-github-writers.md opencode_vscode/DOCS.md \
+             opencode_vscode_ro/DOCS.md README.md \
+             CHANGELOG.md opencode_vscode/CHANGELOG.md opencode_vscode_ro/CHANGELOG.md; do
+    if grep -Fq -- '--push' "$doc"; then
+      err "$doc: --push encore documente"
+    fi
+  done
+
+  # --- run.sh et options --------------------------------------------------
+  grep -Fq 'GIT_WRITER_AGENT=' opencode_vscode/run.sh \
+    || err "run.sh: variable GIT_WRITER_AGENT absente"
+  grep -Fq 'GITHUB_WRITER_AGENT=' opencode_vscode/run.sh \
+    || err "run.sh: variable GITHUB_WRITER_AGENT absente"
+  grep -Fq -- '--slurpfile git_writerfile /etc/git-writer-agent.json' opencode_vscode/run.sh \
+    || err "run.sh: slurpfile git-writer absent"
+  grep -Fq -- '--slurpfile github_writerfile /etc/github-writer-agent.json' opencode_vscode/run.sh \
+    || err "run.sh: slurpfile github-writer absent"
+  grep -Fq '.agents["git-writer"]' opencode_vscode/run.sh \
+    || err "run.sh: fusion git-writer absente"
+  grep -Fq '.agents["github-writer"]' opencode_vscode/run.sh \
+    || err "run.sh: fusion github-writer absente"
+
+  grep -Eq '^[[:space:]]*git_writer_agent_enabled:[[:space:]]*true[[:space:]]*$' opencode_vscode/config.yaml \
+    || err "config.yaml: git_writer_agent_enabled n'est pas true"
+  grep -Eq '^[[:space:]]*github_writer_agent_enabled:[[:space:]]*true[[:space:]]*$' opencode_vscode/config.yaml \
+    || err "config.yaml: github_writer_agent_enabled n'est pas true"
+  grep -Eq '^[[:space:]]*git_writer_agent_enabled:[[:space:]]*false[[:space:]]*$' opencode_vscode_ro/config.yaml \
+    || err "config.yaml ro: git_writer_agent_enabled n'est pas false"
+  grep -Eq '^[[:space:]]*github_writer_agent_enabled:[[:space:]]*false[[:space:]]*$' opencode_vscode_ro/config.yaml \
+    || err "config.yaml ro: github_writer_agent_enabled n'est pas false"
+fi
+
+if [ "$fail" -ne 0 ]; then
+  exit 1
+fi
+echo "writer agents: git-writer (wrapper) et github-writer (wrapper API) bornes"

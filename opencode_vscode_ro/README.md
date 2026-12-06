@@ -11,7 +11,7 @@ Same image and same version as **OpenCode VS Code Tunnel**, with one difference:
 
 ## What changes
 
-- **For the agent**: it can still read the Home Assistant configuration and act through the API and HA-MCP (automations, scripts, dashboards, helpers, apps, backups). It cannot modify `configuration.yaml`, `esphome/`, `custom_components/`, `custom_templates/` or `www/`.
+- **For the agent**: it can still read the Home Assistant configuration and read through the API and HA-MCP; MCP writes are refused, and `ha-writer`, `git-writer` and `github-writer` are disabled by default. It cannot modify `configuration.yaml`, `esphome/`, `custom_components/`, `custom_templates/` or `www/`.
 - **For you**: VS Code and its terminal cannot write to `/config` either. To edit files, use Samba, File Editor, Studio Code Server — or install the standard app.
 - It protects the **integrity** of your configuration, not its confidentiality: the agent can still read `/config`, including through the gaps described in [Security](../README.md#-security).
 

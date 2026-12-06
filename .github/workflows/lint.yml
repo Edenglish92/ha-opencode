@@ -95,6 +95,16 @@ jobs:
           bash scripts/check-ha-write-permissions.sh
           bash scripts/test-ha-write-permissions.sh
 
+      - name: Writer agents gated
+        run: |
+          bash scripts/check-writer-agents.sh
+          bash scripts/test-git-writer.sh
+          bash scripts/test-github-api.sh
+
+      - name: Review gate verdict parser
+        run: |
+          bash scripts/test-review-gate-verdict.sh
+
       - name: Compare component version
         run: |
           app="$(sed -n 's/^version:[[:space:]]*"\(.*\)"$/\1/p' opencode_vscode/config.yaml | head -n1)"

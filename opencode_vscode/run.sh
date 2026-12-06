@@ -27,7 +27,8 @@ if [ "$ORCHESTRATOR_AGENT" = "false" ] && [ "$DEFAULT_AGENT_OPT" = "orchestrator
 fi
 # Filet pour une option absente (null) : le Supervisor ecrit normalement les
 # defauts de config.yaml dans options.json. Le profil ro est le seul a livrer
-# coder/ha-writer a false ; le profil standard les livre a true.
+# coder, ha-writer, git-writer et github-writer a false ; le profil standard
+# les livre a true.
 RO_PROFILE=false
 config_opts="$(sed -n 's|^[^ ]* /config [^ ]* \([^ ]*\).*|\1|p' /proc/mounts | head -n1)"
 case ",$config_opts," in
@@ -35,12 +36,18 @@ case ",$config_opts," in
 esac
 CODER_DEFAULT=true
 HA_WRITER_DEFAULT=true
+GIT_WRITER_DEFAULT=true
+GITHUB_WRITER_DEFAULT=true
 if [ "$RO_PROFILE" = "true" ]; then
   CODER_DEFAULT=false
   HA_WRITER_DEFAULT=false
+  GIT_WRITER_DEFAULT=false
+  GITHUB_WRITER_DEFAULT=false
 fi
 CODER_AGENT="$(jq -r --argjson d "$CODER_DEFAULT" 'if .coder_agent_enabled == null then $d elif .coder_agent_enabled == false then false else true end' "$OPTIONS")"
 HA_WRITER_AGENT="$(jq -r --argjson d "$HA_WRITER_DEFAULT" 'if .ha_writer_agent_enabled == null then $d elif .ha_writer_agent_enabled == false then false else true end' "$OPTIONS")"
+GIT_WRITER_AGENT="$(jq -r --argjson d "$GIT_WRITER_DEFAULT" 'if .git_writer_agent_enabled == null then $d elif .git_writer_agent_enabled == false then false else true end' "$OPTIONS")"
+GITHUB_WRITER_AGENT="$(jq -r --argjson d "$GITHUB_WRITER_DEFAULT" 'if .github_writer_agent_enabled == null then $d elif .github_writer_agent_enabled == false then false else true end' "$OPTIONS")"
 # Chemins sensibles propres a l'installation (fichiers de secrets d'autres
 # add-ons, par exemple) : refuses en lecture et en ecriture. Seuls les chemins
 # absolus sont acceptes ; les autres sont signales et ignores.
@@ -420,8 +427,10 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
    || [ "$ORCHESTRATOR_AGENT" = "true" ] \
    || [ "$CODER_AGENT" = "true" ] \
    || [ "$HA_WRITER_AGENT" = "true" ] \
+   || [ "$GIT_WRITER_AGENT" = "true" ] \
+   || [ "$GITHUB_WRITER_AGENT" = "true" ] \
    || [ "$HA_WRITE_RULES" = "true" ] \
-   || { [ -f "$CFG" ] && jq -e '.agents.assist // .agents.retrieval // .agents.reviewer // .agents.orchestrator // .agents.coder // .agents["ha-writer"]' "$CFG" >/dev/null 2>&1; }; then
+   || { [ -f "$CFG" ] && jq -e '.agents.assist // .agents.retrieval // .agents.reviewer // .agents.orchestrator // .agents.coder // .agents["ha-writer"] // .agents["git-writer"] // .agents["github-writer"]' "$CFG" >/dev/null 2>&1; }; then
   if jq \
       --arg agent "$DEFAULT_AGENT_OPT" \
       --arg model "$DEFAULT_MODEL_OPT" \
@@ -436,12 +445,16 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
       --argjson orchestrator "$ORCHESTRATOR_AGENT" \
       --argjson coder "$CODER_AGENT" \
       --argjson ha_writer "$HA_WRITER_AGENT" \
+      --argjson git_writer "$GIT_WRITER_AGENT" \
+      --argjson github_writer "$GITHUB_WRITER_AGENT" \
       --slurpfile assistfile /etc/assist-agent.json \
       --slurpfile retrievalfile /etc/retrieval-agent.json \
       --slurpfile reviewerfile /etc/reviewer-agent.json \
       --slurpfile orchestratorfile /etc/orchestrator-agent.json \
       --slurpfile coderfile /etc/coder-agent.json \
-      --slurpfile ha_writerfile /etc/ha-writer-agent.json '
+      --slurpfile ha_writerfile /etc/ha-writer-agent.json \
+      --slurpfile git_writerfile /etc/git-writer-agent.json \
+      --slurpfile github_writerfile /etc/github-writer-agent.json '
         # BEGIN JQ PROGRAM
         def items($v): ($v // []) | if type == "array" then .[] else empty end;
         def managed_rules:
@@ -613,6 +626,8 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
             or (.resource == "reviewer" and $reviewer)
             or (.resource == "coder" and $coder)
             or (.resource == "ha-writer" and $ha_writer)
+            or (.resource == "git-writer" and $git_writer)
+            or (.resource == "github-writer" and $github_writer)
           ) ];
 
         # Chemins ajoutes via hardening_deny_paths
@@ -710,16 +725,24 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
         | (if $ha_writer and ($ha_writerfile | length) > 0 then
              .agents["ha-writer"] = $ha_writerfile[0]
            else del(.agents["ha-writer"]) end)
+         | (if $git_writer and ($git_writerfile | length) > 0 then
+             .agents["git-writer"] = $git_writerfile[0]
+           else del(.agents["git-writer"]) end)
+         | (if $github_writer and ($github_writerfile | length) > 0 then
+             .agents["github-writer"] = $github_writerfile[0]
+           else del(.agents["github-writer"]) end)
         # Le ask global (permissions racine) couvre plan/build et les agents sans
-        # regle shell. Pour orchestrator et coder, seuls agents a declarer leur
-        # propre allow shell, l option convertit ces allow en ask sur place : les
-        # deny restent et gagnent. Le shell * ask racine reste quand l option
-        # repasse a false ; la conversion orchestrator/coder est reevaluee a
-        # chaque demarrage et disparait avec l option (definitions reecrites
-        # depuis l image). Les agents utilisateur ne sont pas modifies.
+        # regle shell. Pour orchestrator, coder, git-writer et github-writer,
+        # seuls agents a declarer leur propre allow shell, l option convertit ces
+        # allow en ask sur place : les deny restent et gagnent. Le shell * ask
+        # racine reste quand l option repasse a false ; la conversion est
+        # reevaluee a chaque demarrage et disparait avec l option (definitions
+        # reecrites depuis l image). Les agents utilisateur ne sont pas modifies.
         | (if $ask_shell then
              (if (.agents.orchestrator // null) != null then .agents.orchestrator |= with_ask_shell(.) else . end)
              | (if (.agents.coder // null) != null then .agents.coder |= with_ask_shell(.) else . end)
+             | (if (.agents["git-writer"] // null) != null then .agents["git-writer"] |= with_ask_shell(.) else . end)
+             | (if (.agents["github-writer"] // null) != null then .agents["github-writer"] |= with_ask_shell(.) else . end)
            else . end)
         | (if (.agents // {}) == {} then del(.agents) else . end)
         # END JQ PROGRAM
@@ -778,9 +801,11 @@ if [ "$SEED_AGENTS_MD" = "true" ] && [ ! -f /share/opencode/AGENTS.md ]; then
   lecture ciblee tout chiffre ou numero de ligne que tu repetes.
 - Pour une relecture adversariale, utilise le sous-agent `reviewer` sur un corpus
   fixe ; il juge, il n'execute pas les tests.
-- Les agents `orchestrator`, `coder` et `ha-writer` sont fournis par l'app :
-  l'orchestrator route, le coder ecrit, le ha-writer appelle un service approuve.
-  Pour l'utiliser par defaut : option `default_agent: orchestrator`.
+- Les agents `orchestrator`, `coder`, `ha-writer`, `git-writer` et
+  `github-writer` sont fournis par l'app : l'orchestrator route, le coder ecrit,
+  le ha-writer appelle un service approuve, le git-writer committe et pousse une
+  branche, le github-writer passe par `/etc/github-api.sh` (dry-run d'abord).
+  Pour utiliser l'orchestrator par defaut : option `default_agent: orchestrator`.
 - `/share/opencode` = espace de travail, `/config` = configuration Home Assistant,
   `/data` = etat prive de l'app.
 
