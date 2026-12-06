@@ -64,3 +64,4 @@ Four digits, assigned at creation, never reused. No file is deleted.
 | [0026](0026-review-gate-retry.md) | The review gate retries a missing verdict once, and records `last.json` locally | accepted | 2026-12-06 |
 | [0027](0027-reviewer-ha-skill.md) | The `reviewer` may call one read-only MCP tool, `ha_get_skill_guide`, to read the Home Assistant skill | accepted | 2026-12-06 |
 | [0028](0028-reasoning-budget.md) | The `reviewer` is pinned to a `#low` reasoning variant, on measured cost alone | accepted | 2026-12-06 |
+| [0029](0029-review-gate-delta.md) | The review gate reviews only the delta since the previous receipt | accepted | 2026-12-06 |

@@ -10,6 +10,10 @@
 #     /share/ha-opencode, skill seul, aucun shell/edit/MCP/web/sous-agent ;
 #   - reviewer : lecture seule sur read/glob/external_directory/skill, et un
 #     seul outil MCP en allow, ha-mcp_ha_get_skill_guide (ADR-0027) ;
+#   - orchestrator : shell en liste blanche, avec le deny `api/config` place
+#     apres l'allow `opencode api get*` (derniere regle gagnante) ;
+#   - retrieval : lecture seule (read/glob/external_directory/skill sur `*`),
+#     webfetch https://* et websearch en allow, aucun shell/edit/sous-agent ;
 #   - aucun --push dans le wrapper ni dans la documentation ; le bloc
 #     d'assainissement de l'environnement est present a l'identique dans les
 #     deux wrappers.
@@ -26,6 +30,7 @@ gw=opencode_vscode/config/git-writer-agent.json
 gh=opencode_vscode/config/github-writer-agent.json
 dc=opencode_vscode/config/docs-checker-agent.json
 rv=opencode_vscode/config/reviewer-agent.json
+orch=opencode_vscode/config/orchestrator-agent.json
 fail=0
 
 err() {
@@ -78,7 +83,7 @@ expect_read_effect() {
   [ "$got" = "$want" ] || err "$label: '$path' -> $got (attendu $want)"
 }
 
-for f in "$gw" "$gh" "$dc" "$rv"; do
+for f in "$gw" "$gh" "$dc" "$rv" "$orch"; do
   if [ ! -f "$f" ]; then
     err "$f absent"
   elif ! jq -e . "$f" >/dev/null 2>&1; then
@@ -167,6 +172,29 @@ if [ "$fail" -eq 0 ]; then
   expect_read_effect "$gh" '/data/x' deny "github-writer read data"
   expect_read_effect "$gh" '/etc/passwd' deny "github-writer read etc"
   expect_read_effect "$gh" '/proc/self/environ' deny "github-writer read proc"
+  # Le wrapper est la seule commande autorisee, et la regle `shell` est ancree
+  # sur le chemin : un prefixe (`cd`, `env`, `bash`) ou une redirection sort de
+  # l'ancre et tombe sur le deny global. Le prompt doit le dire.
+  grep -Fq 'première position' "$gh" \
+    || err "github-writer: phrase d'invocation ancree absente du prompt"
+  # La phrase entiere porte la regle : sans les trois fragments, le prompt peut
+  # garder « premiere position » et perdre l'interdiction de prefixe.
+  grep -Fq 'Appelle le wrapper **seul**' "$gh" \
+    || err "github-writer: 'Appelle le wrapper **seul**' absent du prompt"
+  grep -Fq 'Aucun préfixe' "$gh" \
+    || err "github-writer: 'Aucun préfixe' absent du prompt"
+  grep -Fq 'aucune redirection' "$gh" \
+    || err "github-writer: 'aucune redirection' absente du prompt"
+
+  # --- orchestrator : deny plus specifique apres l'allow ------------------
+  jq -e '.permissions[0] == {"action":"*","resource":"*","effect":"deny"}' "$orch" >/dev/null \
+    || err "orchestrator: deny global absent en tete"
+  jq -e 'any(.permissions[]; .action == "shell" and .effect == "deny" and .resource == "*opencode api get*/api/config*")' "$orch" >/dev/null \
+    || err "orchestrator: deny shell '*opencode api get*/api/config*' absent"
+  # La derniere regle gagnante doit refuser `/api/config` et laisser passer le
+  # reste de `opencode api get` : le deny ne mord que s'il suit l'allow.
+  expect_effect "$orch" 'opencode api get /api/config' deny "orchestrator api config"
+  expect_effect "$orch" 'opencode api get /api/agent' allow "orchestrator api agent"
 
   # --- docs-checker : lecture bornee aux deux arbres, aucune ecriture ------
   jq -e '.mode == "subagent"' "$dc" >/dev/null || err "docs-checker: mode subagent attendu"
@@ -246,14 +274,29 @@ if [ "$fail" -eq 0 ]; then
   done
   expect_read_effect "$rv" '/share/ha-opencode/.git/config' deny "reviewer read .git"
   expect_read_effect "$rv" '/share/ha-opencode/DOCS.md' allow "reviewer read doc hors .git"
-  # retrieval : seuls les deux denies .git sont verifies ici ; le reste de sa
-  # surface (webfetch/websearch) n'est pas couvert par ce script.
-  jq -e . opencode_vscode/config/retrieval-agent.json >/dev/null 2>&1 \
+  # retrieval : lecture seule, web public en allow, aucun shell. Sa surface
+  # n'etait couverte que par les deux denies `.git` ; le reste est verifie ici.
+  rl=opencode_vscode/config/retrieval-agent.json
+  jq -e . "$rl" >/dev/null 2>&1 \
     || err "retrieval-agent.json: JSON invalide ou absent"
-  jq -e 'any(.permissions[]; .action == "read" and .effect == "deny" and .resource == "*/.git")
-         and any(.permissions[]; .action == "read" and .effect == "deny" and .resource == "*/.git/*")' \
-    opencode_vscode/config/retrieval-agent.json >/dev/null \
-    || err "retrieval: denies read '*/.git' et '*/.git/*' attendus"
+  jq -e '.permissions[0] == {"action":"*","resource":"*","effect":"deny"}' "$rl" >/dev/null \
+    || err "retrieval: deny global absent en tete"
+  jq -e 'any(.permissions[]; .action == "webfetch" and .effect == "allow" and .resource == "https://*")' "$rl" >/dev/null \
+    || err "retrieval: allow webfetch https://* absent"
+  jq -e '[.permissions[] | select(.action == "websearch" and .effect == "allow" and .resource == "*")] | length == 1' "$rl" >/dev/null \
+    || err "retrieval: allow websearch * absent ou multiple"
+  jq -e '[.permissions[] | select(.action == "shell" or .action == "edit" or .action == "subagent")] | length == 0' "$rl" >/dev/null \
+    || err "retrieval: shell/edit/sous-agent present"
+  for act in read glob external_directory skill; do
+    jq -e --arg a "$act" '[.permissions[] | select(.action == $a and .effect == "allow" and .resource == "*")] | length == 1' "$rl" >/dev/null \
+      || err "retrieval: allow $act * absent ou multiple"
+  done
+  for deny in '*/.git' '*/.git/*'; do
+    jq -e --arg r "$deny" 'any(.permissions[]; .action == "read" and .effect == "deny" and .resource == $r)' "$rl" >/dev/null \
+      || err "retrieval: deny read $deny absent"
+  done
+  expect_read_effect "$rl" '/share/opencode/doc.md' allow "retrieval read workspace"
+  expect_read_effect "$rl" '/share/ha-opencode/.git/config' deny "retrieval read .git"
   # Le prompt demande la skill sur un diff HA : la regle doit vivre dans `system`,
   # pas seulement dans la permission.
   jq -e '.system | contains("ha_get_skill_guide")' "$rv" >/dev/null \

@@ -11,7 +11,11 @@
 #   (i) PASS avec rc=1                               -> échec fermé, aucun reçu, last.json nul + reported PASS ;
 #   (j) timeout (rc 124, sortie vide) avec retry     -> une seule tentative, aucun reçu ;
 #   (k) PASS annoncé avec un code non nul            -> échec fermé, last.json nul + reported PASS ;
-#   (l) PASS accepté mais reçu non indexable          -> last.json nul + reported PASS.
+#   (l) PASS accepté mais reçu non indexable          -> last.json nul + reported PASS ;
+#   (m) reçu précédent avec blobs + fichier changé    -> deux --file, last.json delta > 0 ;
+#   (n) aucun reçu précédent                          -> un seul --file, delta 0 ;
+#   (o) reçu précédent, aucun blob changé             -> un seul --file ;
+#   (p) reçu précédent aux blobs invalides (JSON cassé) -> un seul --file, pas d'échec.
 #
 # Et des assertions statiques sur `opencode_vscode/review-gate.sh` : phrase de
 # périmètre, phrase de suffisance, « Maximum 8 constats », le timeout par
@@ -88,7 +92,12 @@ bindir="$tmpdir/bin"
 mkdir -p "$bindir"
 cat > "$bindir/opencode" <<'FAKE'
 #!/usr/bin/env bash
-[ -n "${FAKE_LOG:-}" ] && printf 'call\n' >> "$FAKE_LOG"
+if [ -n "${FAKE_LOG:-}" ]; then
+  # Les arguments sont journalises sur une seule ligne (les sauts de ligne du
+  # prompt deviennent des espaces) : les cas comptent encore un appel par ligne
+  # et peuvent inspecter les `--file` transmis.
+  printf 'call %s\n' "${*//$'\n'/ }" >> "$FAKE_LOG"
+fi
 exit_code=0
 for last; do :; done
 case "${FAKE_MODE:-report}" in
@@ -322,5 +331,65 @@ fi
 jq -e '.verdict == null and .reported == "PASS"' "$repo/.review-gate/last.json" >/dev/null \
   || fail "(l) last.json porte PASS alors que le reçu n'a pas été indexé"
 echo "OK  (l) reçu non indexé -> last.json verdict nul, reported PASS"
+
+# Nombre de `--file` transmis lors du dernier appel (une seule ligne de log par
+# appel : voir le stub).
+file_args() { grep -o -- '--file' "$FAKE_LOG" 2>/dev/null | wc -l || true; }
+
+# (m) Reçu précédent portant une carte de blobs et un fichier changé : le
+# reviewer reçoit le diff complet ET le delta, et last.json porte delta > 0.
+reset_receipt
+export FAKE_MODE=report
+export FAKE_REPORT=$'Aucun défaut.\n\nREVIEW_GATE: PASS'
+export FAKE_LOG="$tmpdir/calls"
+: > "$FAKE_LOG"
+mkdir -p "$repo/.review-gate"
+cat > "$repo/.review-gate/1111111111111111111111111111111111111111.json" <<'JSON'
+{"verdict":"PASS","hash":"1111111111111111111111111111111111111111","session":"ses_old000000000000000000","blobs":{"file.txt":"0000000000000000000000000000000000000000"}}
+JSON
+run_gate 10
+[ "$rc" -eq 0 ] || fail "(m) rc=$rc attendu 0"
+[ "$(file_args)" -eq 2 ] || fail "(m) $(file_args) argument(s) --file, deux attendus (diff + delta)"
+delta="$(jq -r '.delta // 0' "$repo/.review-gate/last.json")"
+[ "$delta" -gt 0 ] || fail "(m) last.json delta=$delta, > 0 attendu"
+echo "OK  (m) reçu précédent + fichier changé -> deux --file, delta $delta"
+
+# (n) Aucun reçu précédent : comportement actuel, un seul --file et delta 0.
+reset_receipt
+: > "$FAKE_LOG"
+run_gate 10
+[ "$rc" -eq 0 ] || fail "(n) rc=$rc attendu 0"
+[ "$(file_args)" -eq 1 ] || fail "(n) $(file_args) argument(s) --file, un seul attendu"
+jq -e '.delta == 0' "$repo/.review-gate/last.json" >/dev/null \
+  || fail "(n) last.json ne porte pas delta 0"
+echo "OK  (n) sans reçu précédent -> un seul --file, delta 0"
+
+# (o) Reçu précédent avec la même carte de blobs : aucun chemin changé, un seul
+# --file.
+reset_receipt
+: > "$FAKE_LOG"
+mkdir -p "$repo/.review-gate"
+blob="$(git rev-parse --verify :file.txt)"
+printf '{"verdict":"PASS","hash":"%s","session":"ses_old000000000000000000","blobs":{"file.txt":"%s"}}\n' \
+  2222222222222222222222222222222222222222 "$blob" \
+  > "$repo/.review-gate/2222222222222222222222222222222222222222.json"
+run_gate 10
+[ "$rc" -eq 0 ] || fail "(o) rc=$rc attendu 0"
+[ "$(file_args)" -eq 1 ] || fail "(o) $(file_args) argument(s) --file, un seul attendu"
+jq -e '.delta == 0' "$repo/.review-gate/last.json" >/dev/null \
+  || fail "(o) last.json ne porte pas delta 0"
+echo "OK  (o) reçu précédent sans blob changé -> un seul --file"
+
+# (p) Reçu précédent aux blobs invalides (JSON cassé) : ignoré, pas d'échec, un
+# seul --file.
+reset_receipt
+: > "$FAKE_LOG"
+mkdir -p "$repo/.review-gate"
+printf '{"verdict":"PASS","blobs":{casse\n' \
+  > "$repo/.review-gate/3333333333333333333333333333333333333333.json"
+run_gate 10
+[ "$rc" -eq 0 ] || fail "(p) rc=$rc attendu 0 malgré un reçu précédent illisible"
+[ "$(file_args)" -eq 1 ] || fail "(p) $(file_args) argument(s) --file, un seul attendu"
+echo "OK  (p) reçu précédent invalide -> un seul --file, pas d'échec"
 
 echo "review-gate verdict: tous les cas passent"

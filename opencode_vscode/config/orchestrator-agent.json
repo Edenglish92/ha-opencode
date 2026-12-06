@@ -38,6 +38,7 @@
     { "action": "shell", "resource": "*git -C * diff*", "effect": "allow" },
     { "action": "shell", "resource": "*git -C * show*", "effect": "allow" },
     { "action": "shell", "resource": "*opencode api get*", "effect": "allow" },
+    { "action": "shell", "resource": "*opencode api get*/api/config*", "effect": "deny" },
     { "action": "shell", "resource": "*ls *", "effect": "allow" },
     { "action": "shell", "resource": "*find *", "effect": "allow" },
     { "action": "shell", "resource": "*wc *", "effect": "allow" },
