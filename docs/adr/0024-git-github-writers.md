@@ -35,8 +35,9 @@ For `github-api.sh`, `--dry-run` is the default and `--apply` is explicit.
 - **Branch**: the requested branch is the current branch; refused if it is
   `main`, `HEAD`, a `refs/*` ref, starts with `-`, or contains `..`.
 - **Files**: regular files under `/share/ha-opencode`; `.git`, `.review-gate`,
-  `secrets.yaml`, `.git-credentials` and `.storage` are refused. `.git` is
-  refused whether it is a directory or a file (linked worktree).
+  `secrets.yaml`, `.git-credentials` and `.storage` are refused. `.git` and
+  `.review-gate` are refused whether they are a directory or a file (linked
+  worktree, stray file).
 - **Staging**: `git --literal-pathspecs add -- <files>`.
 - **Index check**: `git diff --cached --no-renames --name-only -z`, so a staged
   rename cannot hide a refused path.
@@ -47,8 +48,8 @@ For `github-api.sh`, `--dry-run` is the default and `--apply` is explicit.
 - **Gate**: `/etc/review-gate.sh` is called with `REVIEW_GATE_NO_REUSE=1`;
   the accepted receipt is the one named by this run's gate output.
 - **Order**: `git --literal-pathspecs add --`, pre-check of the staged index,
-  gate, receipt, post-check of the staged index, `git commit -m`, `git push -u
-  origin <branch>`.
+  gate, receipt, post-check of the staged index, refusal when no named file is
+  staged any more, `git commit -m`, `git push -u origin <branch>`.
 - **Push**: `git push -u origin <branch>` only.
 - **PAT**: `github-api.sh` reads it with `git credential fill` and sends the
   header to `curl` on stdin; `git-writer` lets `git` use the same store for
@@ -82,11 +83,16 @@ and the secrets are refused. This is not an isolation boundary.
 ## Consequences
 
 - The staged index must be clean before the call: a pre-check refuses any path
-  other than the named files, before the gate runs.
+  other than the named files, before the gate runs. A receipt left staged by an
+  interrupted run is refused there: the only exception is the receipt named by
+  this run's gate output, and the pre-check runs before the gate names one.
 - A failed push leaves the commit local; it is pushed by hand.
-- A second run on the same index produces the same receipt path; with
-  `REVIEW_GATE_NO_REUSE=1` the reviewer runs again, then `git commit` fails on
-  "nothing to commit".
+- A second call after a successful commit finds a clean index: the named files
+  are already committed, so `git add` stages nothing; the gate runs the
+  reviewer again (no receipt reuse), rewrites the same receipt path and adds it
+  to the index. The wrapper then refuses the commit, because the staged index
+  contains no named file (`aucun fichier nomme n'est modifie : pas de commit
+  (recu seul)`): no commit is published that would contain only a receipt.
 - Disabling an option removes the agent and its orchestrator route.
 
 ## Rollback

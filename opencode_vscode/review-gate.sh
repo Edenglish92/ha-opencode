@@ -105,6 +105,10 @@ fi
 read -r -d '' prompt <<'PROMPT'
 Relis le diff joint. Cherche les défauts réels : erreur de logique, cas limite, permission trop large ou incohérente, contradiction avec le code ou la documentation, version incohérente. Pour chaque constat : `fichier:ligne`, gravité, pourquoi ça compte. Pas de style. Maximum 8 constats. Ne modifie rien.
 
+Périmètre et suffisance :
+- Un constat exige une ligne du diff et un chemin d'exécution concret. Ne signale pas une hypothèse non atteignable et ne parcours pas les fichiers non modifiés.
+- Après une lecture complète du diff, si aucun constat ne remplit ces conditions, termine par PASS : ne cherche pas un défaut pour en trouver un.
+
 Risques déjà acceptés — signale une régression par rapport à ces décisions, pas la décision elle-même (le détail est dans les ADR) :
 - le shell et les wrappers sont des filtres, pas un sandbox (ADR-0020) ;
 - l'exécution de code en tant qu'utilisateur de l'app, `LD_PRELOAD` inclus, est hors périmètre (ADR-0024) ;
@@ -118,13 +122,13 @@ PROMPT
 
 out="$(mktemp /tmp/review-gate-out.XXXXXX)" || exit 1
 out_err="$(mktemp /tmp/review-gate-out-err.XXXXXX)" || exit 1
-timeout "${REVIEW_GATE_TIMEOUT:-1200}" opencode run --agent reviewer --archived --format json \
+timeout "${REVIEW_GATE_TIMEOUT:-1800}" opencode run --agent reviewer --archived --format json \
   --title "[review-gate] $hash" --file "$tmp" "$prompt" \
   >"$out" 2>"$out_err"
 rc=$?
 
 if [ "$rc" -eq 124 ]; then
-  echo "review-gate: revue expiree (timeout ${REVIEW_GATE_TIMEOUT:-1200}s) — commit bloque" >&2
+  echo "review-gate: revue expiree (timeout ${REVIEW_GATE_TIMEOUT:-1800}s) — commit bloque" >&2
   rm -f "$tmp" "$err" "$out" "$out_err"
   exit 1
 fi

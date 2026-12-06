@@ -186,6 +186,15 @@ if [ "$fail" -eq 0 ]; then
   # shellcheck disable=SC2016  # motif litteral, sans expansion
   grep -Fq '"$REPO_REAL"/.git|' opencode_vscode/git-writer.sh \
     || err "git-writer.sh: refus de '.git' (fichier ou repertoire) absent"
+  # Meme raison pour `.review-gate` : un fichier regulier de ce nom echappe au
+  # motif `.review-gate/*`, qui ne decrit qu'un repertoire.
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  grep -Fq '"$REPO_REAL"/.review-gate|' opencode_vscode/git-writer.sh \
+    || err "git-writer.sh: refus de '.review-gate' (fichier ou repertoire) absent"
+  # Second appel apres un commit reussi : seul le recu serait stage, le commit
+  # ne publierait aucun fichier nomme. Le garde doit exister dans le wrapper.
+  grep -Fq "aucun fichier nomme n'est modifie" opencode_vscode/git-writer.sh \
+    || err "git-writer.sh: garde « aucun fichier nomme modifie » absent"
   # Interpreteur et PATH figes : `#!/usr/bin/env bash` et un PATH herite
   # permettraient a `PATH=/tmp/x:$PATH /etc/git-writer.sh ...` de resoudre un
   # faux bash/git/curl (allow par sous-chaine).
@@ -311,6 +320,12 @@ if [ "$fail" -eq 0 ]; then
     || err "opencode_vscode/review-gate.sh: REVIEW_GATE_NO_REUSE absent"
   grep -Fq 'review-gate: PASS' opencode_vscode/review-gate.sh \
     || err "opencode_vscode/review-gate.sh: gate complete absente"
+  # Le timeout par defaut de la gate doit rester aligne sur le wrapper
+  # (fallback 1800 de GATE_TIMEOUT) : deux occurrences dans la gate, l'appel et
+  # le message d'expiration.
+  if [ "$(grep -cF 'REVIEW_GATE_TIMEOUT:-1800' opencode_vscode/review-gate.sh)" -ne 2 ]; then
+    err "opencode_vscode/review-gate.sh: REVIEW_GATE_TIMEOUT par defaut 1800 absent"
+  fi
   if ! grep -Fq 'exec bash' scripts/review-gate.sh \
      || ! grep -Fq '/opencode_vscode/review-gate.sh' scripts/review-gate.sh; then
     err "scripts/review-gate.sh: shim vers la gate du depot absent"

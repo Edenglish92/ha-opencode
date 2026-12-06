@@ -10,7 +10,9 @@
 # timeout 120 git push -u origin <branche>. Si `git push` echoue ou depasse le
 # timeout, le commit reste local et le push se fait a la main ; le wrapper
 # n'offre pas de chemin de push seul, pour qu'aucun commit non gate ne soit
-# publie par l'agent.
+# publie par l'agent. Si l'index ne contient que le recu de la gate (second
+# appel apres un commit reussi), aucun fichier nomme ne serait publie : le
+# wrapper refuse le commit.
 # Aucun --force, --amend, reset, clean, remote, fetch, checkout, switch ni
 # push main. Le PAT et git credential restent internes a git.
 set -euo pipefail
@@ -113,7 +115,7 @@ check_file() {
     *) die "fichier hors $REPO_REAL: $real" ;;
   esac
   case "$real" in
-    "$REPO_REAL"/.git|"$REPO_REAL"/.git/*|"$REPO_REAL"/.review-gate/*) die "fichier interdit: $real" ;;
+    "$REPO_REAL"/.git|"$REPO_REAL"/.git/*|"$REPO_REAL"/.review-gate|"$REPO_REAL"/.review-gate/*) die "fichier interdit: $real" ;;
     */secrets.yaml|*/.git-credentials|*/.storage|*/.storage/*) die "fichier interdit: $real" ;;
   esac
   rel="$(realpath --relative-to="$REPO_REAL" -- "$real")" || die "chemin relatif impossible: $real"
@@ -127,8 +129,12 @@ check_file() {
 # indispensable : un `git mv secrets.yaml README.md` stage n'affiche que
 # `README.md`, le contenu interdit passerait sous un nom autorise.
 INDEX_BAD=""
+# Entrees stagees, telles que lues par check_index (recu compris) : le garde
+# « recu seul » les recompte sans relancer `git diff`.
+STAGED_REL=()
 check_index() {
   local entry rel list bad=0
+  STAGED_REL=()
   list="$(mktemp /tmp/git-writer-index.XXXXXX)" || return 1
   if ! git diff --cached --no-renames --name-only -z > "$list"; then
     rm -f "$list"
@@ -136,6 +142,7 @@ check_index() {
     return 1
   fi
   while IFS= read -r -d '' entry; do
+    STAGED_REL+=("$entry")
     case "$entry" in
       .review-gate/*)
         if [ -n "$RECEIPT" ] && [ "$entry" = "$RECEIPT" ]; then
@@ -216,6 +223,23 @@ RECEIPT="$(printf '%s\n' "$gate_out" | sed -nE 's/^review-gate: PASS .* — (\.r
 [ -n "$RECEIPT" ] || die "gate PASS sans recu identifiable : arret sans commit"
 
 check_index || die "index contient un fichier non valide: ${INDEX_BAD:-inconnu}"
+
+# Second appel apres un commit reussi : les fichiers nommes sont deja commites,
+# `git add` ne stage donc rien, la gate relance le reviewer et n'ajoute que son
+# recu. Un commit ne contenant que le recu ne publierait aucun fichier nomme :
+# refus explicite. Le compte porte sur les entrees deja lues par check_index
+# (aucun second `git diff`) ; `.review-gate/*` n'est jamais dans FILES_REL, donc
+# le recu ne compte pas.
+NAMED_STAGED=0
+for entry in "${STAGED_REL[@]}"; do
+  for rel in "${FILES_REL[@]}"; do
+    if [ "$entry" = "$rel" ]; then
+      NAMED_STAGED=$((NAMED_STAGED + 1))
+      break
+    fi
+  done
+done
+[ "$NAMED_STAGED" -gt 0 ] || die "aucun fichier nomme n'est modifie : pas de commit (recu seul)"
 
 commit_out="$(git commit -m "$MESSAGE" 2>&1)" || {
   printf '%s\n' "$commit_out"
