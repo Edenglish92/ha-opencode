@@ -100,18 +100,21 @@ hash="$(hash_of "$tmp")"
 receipt=".review-gate/$hash.json"
 
 # Statut local du dernier run, pour que l'orchestrateur suive un run sans lire
-# le stdout. `attempts` vaut 0 quand un recu existant a ete reutilise. Le
-# fichier est ignore par git (`.gitignore`) et n'est jamais committe.
+# le stdout. `attempts` vaut 0 quand un recu existant a ete reutilise ;
+# `reported` porte le verdict annonce par le modele quand la gate l'a refuse.
+# Le fichier est ignore par git (`.gitignore`) et n'est jamais committe.
 write_last() {
-  local v="$1" s="$2" n="$3"
+  local v="$1" s="$2" n="$3" r="${4:-}"
   mkdir -p .review-gate 2>/dev/null || return 0
   jq -n --arg verdict "$v" --arg hash "$hash" --arg session "$s" \
+    --arg reported "$r" \
     --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson attempts "$n" \
     '{verdict: (if $verdict == "" then null else $verdict end),
       hash: $hash,
       session: (if $session == "" then null else $session end),
       at: $date,
-      attempts: $attempts}' > .review-gate/last.json 2>/dev/null || true
+      attempts: $attempts,
+      reported: (if $reported == "" then null else $reported end)}' > .review-gate/last.json 2>/dev/null || true
 }
 
 # REVIEW_GATE_NO_REUSE=1 : le wrapper git-writer refuse de reutiliser un recu
@@ -119,14 +122,16 @@ write_last() {
 # PASS ; seul un recu produit par la gate de CE run doit compter.
 if [ "${REVIEW_GATE_NO_REUSE:-0}" != "1" ] && [ -f "$receipt" ] && jq -e --arg h "$hash" '.verdict == "PASS" and .hash == $h and ((.session | type) == "string") and (.session | startswith("ses_"))' "$receipt" >/dev/null 2>&1; then
   echo "review-gate: PASS (recu existant) — $receipt"
-  write_last PASS "$(jq -r '.session // empty' "$receipt" 2>/dev/null)" 0
+  reuse_session="$(jq -r '.session // empty' "$receipt" 2>/dev/null)"
   rm -f "$tmp" "$err"
   if [ "$MODE" = "precommit" ]; then
     if ! git add "$receipt"; then
+      write_last "" "$reuse_session" 0 PASS
       echo "review-gate: indexation du recu impossible — commit bloque" >&2
       exit 1
     fi
   fi
+  write_last PASS "$reuse_session" 0
   exit 0
 fi
 
@@ -160,7 +165,8 @@ out_err="$(mktemp /tmp/review-gate-out-err.XXXXXX)" || exit 1
 # Un verdict present arrete la boucle, quel que soit le code de sortie : un
 # BLOCK ne doit jamais etre rejoue, et un PASS n'est accepte qu'avec un code de
 # sortie nul et un JSON valide. Le retry ne couvre donc que l'absence de
-# verdict (sortie vide, JSON invalide, session a 0 token).
+# verdict hors timeout (sortie vide, JSON invalide, session a 0 token) : un
+# rc 124 est un echec ferme immediat.
 RETRY="${REVIEW_GATE_RETRY:-1}"
 case "$RETRY" in ''|*[!0-9]*) RETRY=1 ;; esac
 max=$((RETRY + 1))
@@ -192,16 +198,20 @@ while [ "$attempts" -lt "$max" ]; do
   if [ -n "$verdict" ]; then
     break
   fi
+  # Un timeout n'est pas une absence de verdict : rejouer 1800 s ne rend pas la
+  # reponse, et le plafond passerait a 2 x 1800 s. Echec ferme immediat.
+  if [ "$rc" -eq 124 ]; then
+    break
+  fi
   if [ "$attempts" -lt "$max" ]; then
     sleep 2
   fi
 done
 
-write_last "$verdict" "$session" "$attempts"
-
 # Un BLOCK est un verdict, pas une panne : blocage sans exception, sans recu,
 # et sans rejeu, meme si le processus a rendu un code non nul apres coup.
 if [ "$verdict" = "BLOCK" ]; then
+  write_last BLOCK "$session" "$attempts"
   if ! grep -qi 'bloquant' <<<"$text"; then
     echo "review-gate: BLOCK sans constat bloquant (regle de verdict non respectee) — commit bloque" >&2
   fi
@@ -216,6 +226,7 @@ fi
 # valide. Sinon la sortie n'est pas fiable : echec ferme, aucun recu.
 if [ "$verdict" = "PASS" ]; then
   if [ "$rc" -ne 0 ] || [ "$json_ok" = "0" ]; then
+    write_last "" "$session" "$attempts" PASS
     echo "review-gate: verdict PASS refuse (code $rc, json_ok $json_ok, tentatives $attempts) — revue indisponible, commit bloque" >&2
     printf '%s\n' "$text" | tail -30 >&2
     if [ -s "$out_err" ]; then tail -10 "$out_err" >&2; fi
@@ -224,6 +235,7 @@ if [ "$verdict" = "PASS" ]; then
   fi
 else
   # Aucun verdict apres la derniere tentative : echec ferme.
+  write_last "" "$session" "$attempts"
   if [ "$rc" -eq 124 ]; then
     echo "review-gate: revue expiree (timeout ${REVIEW_GATE_TIMEOUT:-1800}s) — commit bloque (tentatives $attempts)" >&2
   else
@@ -236,6 +248,7 @@ else
 fi
 
 if [ -z "$session" ]; then
+  write_last "" "" "$attempts" PASS
   echo "review-gate: verdict PASS sans identifiant de session — commit bloque" >&2
   rm -f "$tmp" "$err" "$out" "$out_err"
   exit 1
@@ -254,12 +267,14 @@ if ! jq -n \
   --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
   '{verdict:"PASS", hash:$hash, session:$session, agent:"reviewer", created_at:$date, findings:$text}' \
   > "$receipt"; then
+  write_last "" "$session" "$attempts" PASS
   echo "review-gate: ecriture du recu impossible — commit bloque" >&2
   rm -f "$receipt" "$tmp" "$err" "$out" "$out_err"
   exit 1
 fi
 
 if ! jq -e --arg h "$hash" '.verdict == "PASS" and .hash == $h and ((.session | type) == "string") and (.session | startswith("ses_"))' "$receipt" >/dev/null 2>&1; then
+  write_last "" "$session" "$attempts" PASS
   echo "review-gate: recu invalide — commit bloque" >&2
   rm -f "$receipt" "$tmp" "$err" "$out" "$out_err"
   exit 1
@@ -267,12 +282,14 @@ fi
 
 if [ "$MODE" = "precommit" ]; then
   if ! git add "$receipt"; then
+    write_last "" "$session" "$attempts" PASS
     echo "review-gate: indexation du recu impossible — commit bloque" >&2
     rm -f "$tmp" "$err" "$out" "$out_err"
     exit 1
   fi
 fi
 
+write_last PASS "$session" "$attempts"
 echo "review-gate: PASS ($LABEL) — $receipt"
 rm -f "$tmp" "$err" "$out" "$out_err"
 exit 0

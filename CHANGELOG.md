@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.11.5
+
+- **`reviewer` and the HA skill**: the reviewer may call `ha_get_skill_guide`,
+  the read-only MCP tool serving the `home-assistant-best-practices` skill; its
+  prompt asks for it only when the diff touches `/config` or a Home Assistant
+  YAML, and a failed call does not stop the review. One MCP action is allowed,
+  every other `ha-mcp_*` action stays denied; no shell, no edit, no subagent,
+  no web.
+- **Review gate timeout**: a timeout is not a missing verdict. A `rc 124`
+  fails closed at once, on a single attempt: the ceiling stays one
+  `REVIEW_GATE_TIMEOUT` (1800 s), not 2 × 1800.
+- **`last.json` records the verdict the gate reached**: the file is written for
+  each verdict outcome — `BLOCK`, `PASS` once the receipt is validated (and, in
+  `precommit` mode, staged), `verdict: null` when no verdict was produced, with
+  `reported` carrying the `PASS` the model announced but the gate refused,
+  including when the receipt could not be staged. Early exits (empty diff, gate
+  not run) write nothing, and so does an outcome where `.review-gate` cannot be
+  created. The rest of the format is unchanged.
+- **`.git` is not documentation**: `docs-checker`, `reviewer` and `retrieval`
+  deny reading `*/.git` and `*/.git/*`; neither `.git/config` nor the history
+  belongs to a documentation corpus. `scripts/check-writer-agents.sh` asserts
+  both denies for the three; `retrieval`'s wider surface is not asserted.
+- **Agent surface test**: `scripts/check-writer-agents.sh` asserts the
+  reviewer's surface — global deny first, exactly one `ha-mcp_` allow
+  (`ha_get_skill_guide`), `read`/`glob`/`skill`/`external_directory` unchanged,
+  no shell/edit/subagent/web.
+- ADR: 0027.
+
 ## 0.11.4
 
 - **`docs-checker`**: a read-only subagent, behind `docs_checker_agent_enabled`

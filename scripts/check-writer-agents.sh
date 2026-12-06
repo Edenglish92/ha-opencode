@@ -8,6 +8,8 @@
 #     les allows ; aucun edit, aucun skill ; aucune sous-commande merge ;
 #   - docs-checker : read-only borne aux arbres /share/opencode et
 #     /share/ha-opencode, skill seul, aucun shell/edit/MCP/web/sous-agent ;
+#   - reviewer : lecture seule sur read/glob/external_directory/skill, et un
+#     seul outil MCP en allow, ha-mcp_ha_get_skill_guide (ADR-0027) ;
 #   - aucun --push dans le wrapper ni dans la documentation ; le bloc
 #     d'assainissement de l'environnement est present a l'identique dans les
 #     deux wrappers.
@@ -23,6 +25,7 @@ cd "$(git rev-parse --show-toplevel)"
 gw=opencode_vscode/config/git-writer-agent.json
 gh=opencode_vscode/config/github-writer-agent.json
 dc=opencode_vscode/config/docs-checker-agent.json
+rv=opencode_vscode/config/reviewer-agent.json
 fail=0
 
 err() {
@@ -75,7 +78,7 @@ expect_read_effect() {
   [ "$got" = "$want" ] || err "$label: '$path' -> $got (attendu $want)"
 }
 
-for f in "$gw" "$gh" "$dc"; do
+for f in "$gw" "$gh" "$dc" "$rv"; do
   if [ ! -f "$f" ]; then
     err "$f absent"
   elif ! jq -e . "$f" >/dev/null 2>&1; then
@@ -192,7 +195,7 @@ if [ "$fail" -eq 0 ]; then
     jq -e --arg r "$tree" 'any(.permissions[]; .action == "external_directory" and .effect == "allow" and .resource == $r)' "$dc" >/dev/null \
       || err "docs-checker: allow external_directory $tree absent"
   done
-  for deny in '/config/*' '/data/*' '*secrets.yaml' '*/secrets.yaml' '*/.storage' '*/.storage/*' '*/.git-credentials' '/data/home/.git-credentials'; do
+  for deny in '/config/*' '/data/*' '*secrets.yaml' '*/secrets.yaml' '*/.storage' '*/.storage/*' '*/.git-credentials' '/data/home/.git-credentials' '*/.git' '*/.git/*'; do
     jq -e --arg r "$deny" 'any(.permissions[]; .action == "read" and .effect == "deny" and .resource == $r)' "$dc" >/dev/null \
       || err "docs-checker: deny read $deny absent"
   done
@@ -204,10 +207,50 @@ if [ "$fail" -eq 0 ]; then
   expect_read_effect "$dc" '/share/ha-opencode/.storage/x' deny "docs-checker read storage"
   expect_read_effect "$dc" '/share/opencode/.git-credentials' deny "docs-checker read credentials"
   expect_read_effect "$dc" '/data/home/.git-credentials' deny "docs-checker read credentials data"
+  # `.git` n'est pas de la documentation : le deny de fin de liste doit gagner
+  # sur l'allow de l'arbre, sans deborder sur un fichier voisin.
+  expect_read_effect "$dc" '/share/ha-opencode/.git/config' deny "docs-checker read .git"
+  expect_read_effect "$dc" '/share/ha-opencode/DOCS.md' allow "docs-checker read doc hors .git"
   grep -Fq 'DOC_CHECK: PASS' "$dc" || err "docs-checker: sortie DOC_CHECK: PASS absente"
   grep -Fq 'DOC_CHECK: BLOCK' "$dc" || err "docs-checker: sortie DOC_CHECK: BLOCK absente"
   grep -Fq 'AUCUNE PREUVE' "$dc" || err "docs-checker: regle AUCUNE PREUVE absente"
   grep -Fq 'fichier:ligne' "$dc" || err "docs-checker: regle fichier:ligne absente"
+
+  # --- reviewer : un seul outil MCP, en lecture (ADR-0027) ----------------
+  jq -e '.mode == "subagent"' "$rv" >/dev/null || err "reviewer: mode subagent attendu"
+  jq -e '.steps == 12' "$rv" >/dev/null || err "reviewer: steps 12 attendu"
+  jq -e '.permissions[0] == {"action":"*","resource":"*","effect":"deny"}' "$rv" >/dev/null \
+    || err "reviewer: deny global absent en tete"
+  # La surface MCP est exactement d'une action : la skill HA servie par ha-mcp.
+  mcp_count="$(jq '[.permissions[] | select(.action | startswith("ha-mcp_"))] | length' "$rv")"
+  [ "$mcp_count" = "1" ] || err "reviewer: $mcp_count permission(s) ha-mcp_ (une seule attendue)"
+  jq -e 'any(.permissions[]; .action == "ha-mcp_ha_get_skill_guide" and .resource == "*" and .effect == "allow")' "$rv" >/dev/null \
+    || err "reviewer: ha-mcp_ha_get_skill_guide en allow absent"
+  # read/glob/external_directory/skill : une occurrence chacun, sur `*`.
+  for act in read glob external_directory skill; do
+    jq -e --arg a "$act" '[.permissions[] | select(.action == $a and .effect == "allow" and .resource == "*")] | length == 1' "$rv" >/dev/null \
+      || err "reviewer: allow $act * absent ou multiple"
+  done
+  jq -e '[.permissions[] | select(.action == "shell" or .action == "edit" or .action == "subagent" or .action == "webfetch" or .action == "websearch")] | length == 0' "$rv" >/dev/null \
+    || err "reviewer: shell/edit/sous-agent/web present"
+  for deny in '*/.git' '*/.git/*'; do
+    jq -e --arg r "$deny" 'any(.permissions[]; .action == "read" and .effect == "deny" and .resource == $r)' "$rv" >/dev/null \
+      || err "reviewer: deny read $deny absent"
+  done
+  expect_read_effect "$rv" '/share/ha-opencode/.git/config' deny "reviewer read .git"
+  expect_read_effect "$rv" '/share/ha-opencode/DOCS.md' allow "reviewer read doc hors .git"
+  # retrieval : seuls les deux denies .git sont verifies ici ; le reste de sa
+  # surface (webfetch/websearch) n'est pas couvert par ce script.
+  jq -e . opencode_vscode/config/retrieval-agent.json >/dev/null 2>&1 \
+    || err "retrieval-agent.json: JSON invalide ou absent"
+  jq -e 'any(.permissions[]; .action == "read" and .effect == "deny" and .resource == "*/.git")
+         and any(.permissions[]; .action == "read" and .effect == "deny" and .resource == "*/.git/*")' \
+    opencode_vscode/config/retrieval-agent.json >/dev/null \
+    || err "retrieval: denies read '*/.git' et '*/.git/*' attendus"
+  # Le prompt demande la skill sur un diff HA : la regle doit vivre dans `system`,
+  # pas seulement dans la permission.
+  jq -e '.system | contains("ha_get_skill_guide")' "$rv" >/dev/null \
+    || err "reviewer: regle ha_get_skill_guide absente du prompt"
 
   # --- merge non expose ---------------------------------------------------
   # Etiquette de case `merge)`, `merge|m)`, `"merge")`, avec ou sans espaces.

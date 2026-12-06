@@ -74,7 +74,7 @@ Both apps can coexist: they have their own `/data`, and different default tunnel
 | `install_opencode_extension` | boolean | `true` | Installs the **OpenCode V2** VS Code extension in the server on first start if missing. |
 | `assist_agent_enabled` | boolean | `true` | Provisions the **`assist`** agent (read-only, 13 read-only MCP tools) in `opencode.json`. |
 | `retrieval_agent_enabled` | boolean | `true` | Provisions the read-only **`retrieval`** subagent (documentary, configuration and public web search: `read`, `glob`, `skill`, `external_directory`, `webfetch` on `https://*`, `websearch`; no shell, edit, MCP or subagents; `steps: 15`). |
-| `reviewer_agent_enabled` | boolean | `true` | Provisions the read-only **`reviewer`** subagent (adversarial review on a fixed corpus, `steps: 12`; no shell, edit, MCP or subagents). |
+| `reviewer_agent_enabled` | boolean | `true` | Provisions the read-only **`reviewer`** subagent (adversarial review on a fixed corpus, `steps: 12`; one read-only MCP tool, `ha_get_skill_guide`; no shell, edit, subagents or web). |
 | `orchestrator_agent_enabled` | boolean | `true` | Provisions the **`orchestrator`** primary (routes search/review/writes/HA; verifies; it does not use edit or a service call, and its diagnostic shell is a filter). It is available but **not** the default: set `default_agent: orchestrator` to use it. |
 | `coder_agent_enabled` | boolean | `true` | Provisions the **`coder`** subagent (edits code, scripts and YAML; `/config` edits ask; shell allowed; no MCP write). |
 | `ha_writer_agent_enabled` | boolean | `true` | Provisions the **`ha-writer`** subagent (one approved `ha_call_service`, reads state before/after; no edit or shell). |
@@ -319,8 +319,8 @@ Three read-only subagents are provisioned in `opencode.json`, like `assist`:
 | Agent | Purpose | Tools |
 | --- | --- | --- |
 | `retrieval` | Find a verifiable fact in the workspace, `/config` or the app documentation and cite it (path, section, line). | `read`, `glob`, `skill`, `external_directory`, `webfetch` on `https://*`, `websearch`; no `shell`, `edit`, MCP or subagents; `steps: 15`. |
-| `reviewer` | Adversarial review of a diff, a script or a claim, on a fixed corpus. | `read`, `glob`, `skill`, `external_directory`; no `shell`, `edit`, MCP, subagents or web; `steps: 12`, and a rule to read only the named files. |
-| `docs-checker` | Check that every behavioural claim of a modified document is proved by a line of code or configuration, before the reviewer. | `read`, `glob` and `external_directory` on `/share/opencode/*` and `/share/ha-opencode/*` only; `skill`; `/config/*`, `/data/*` and the secrets denied; no `shell`, `edit`, MCP, web or subagents; `steps: 12`; ends with `DOC_CHECK: PASS\|BLOCK`. |
+| `reviewer` | Adversarial review of a diff, a script or a claim, on a fixed corpus. | `read`, `glob`, `skill`, `external_directory`, and one read-only MCP tool, `ha_get_skill_guide` (the Home Assistant skill, asked for only on a `/config` or HA YAML diff); no `shell`, `edit`, subagents or web; `steps: 12`, and a rule to read only the named files. |
+| `docs-checker` | Check that every behavioural claim of a modified document is proved by a line of code or configuration, before the reviewer. | `read`, `glob` and `external_directory` on `/share/opencode/*` and `/share/ha-opencode/*` only; `skill`; `/config/*`, `/data/*`, `*/.git`, `*/.git/*` and the secrets denied; no `shell`, `edit`, MCP, web or subagents; `steps: 12`; ends with `DOC_CHECK: PASS\|BLOCK`. |
 
 `retrieval` can also open a public URL (a pull request, an issue, a
 documentation page) through `webfetch`, `https://` only, and search with
