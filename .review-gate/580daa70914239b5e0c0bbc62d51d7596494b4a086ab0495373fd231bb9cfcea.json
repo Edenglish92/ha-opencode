@@ -1,0 +1,12 @@
+{
+  "verdict": "PASS",
+  "hash": "580daa70914239b5e0c0bbc62d51d7596494b4a086ab0495373fd231bb9cfcea",
+  "session": "ses_dae665f5fffeNyjCFQBp8n0HZ7",
+  "agent": "reviewer",
+  "created_at": "2026-12-07T17:45:44Z",
+  "findings": "Deux constats réels, appuyés sur le delta (identique au diff fourni).\n\n1. `.github/workflows/maintenance.yml:172-176` (idem `.github/workflows/opencode-refresh.yml:273-277`) — **à corriger**.\n   Le nouveau `for` d'attente de changement d'`attempt` est borné à 30×2 s puis retombe inconditionnellement sur `gh run watch`. Si le nouvel essai n'est pas enregistré en ~60 s, `watch` lit l'essai 1 (`completed`/`action_required`) et `--exit-status` renvoie 1 : le job échoue avant le merge.\n   C'est précisément la panne que le commentaire prétend corriger ; le correctif ne fait que la repousser, sans erreur explicite si la boucle épuise ses essais.\n\n2. `.github/workflows/maintenance.yml:159-162` (idem `.github/workflows/opencode-refresh.yml:260-263`) — **mineur**.\n   La branche justifie l'absence de `run_id` par « run déjà approuvé (ou jamais retenu) », mais `run_id` est aussi vide quand le run Lint existe simplement encore *queued* / pas encore rapporté après expiration de la boucle de polling.\n   Dans ce cas le commentaire est faux et le merge est tenté sur une base non vérifiée ; seule la règle de protection (ADR-0016, non fournie) empêche un merge sans lint, ce qui n'est pas démontrable depuis les fichiers du diff.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    ".github/workflows/maintenance.yml": "bd5c2a0bbeb7c9b28434d7cb8c6c4be3fd8decae",
+    ".github/workflows/opencode-refresh.yml": "3c00b6709e6d4ecdffe23123dd86a66e2c7335d7"
+  }
+}
