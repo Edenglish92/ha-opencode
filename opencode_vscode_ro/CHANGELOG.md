@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.11
+
+- OpenCode: pinned default 2.4.4 → 2.4.5. ADR: 0014, 0018.
+
 ## 0.11.10
 
 - **Gate prompt**: the accepted-risk list leaves the prompt and becomes a
