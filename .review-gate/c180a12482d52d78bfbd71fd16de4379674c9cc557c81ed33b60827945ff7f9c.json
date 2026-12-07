@@ -1,0 +1,21 @@
+{
+  "verdict": "PASS",
+  "hash": "c180a12482d52d78bfbd71fd16de4379674c9cc557c81ed33b60827945ff7f9c",
+  "session": "ses_db0826339ffeyr0O1MFvldF31E",
+  "agent": "reviewer",
+  "created_at": "2026-12-07T08:01:24Z",
+  "findings": "Constats (appuyés sur le diff complet ; le delta fourni est identique) :\n\n**1. `opencode_vscode/review-gate.sh:239` — à corriger**\nAffirmé par le CHANGELOG/ADR : le prompt conserve la règle de verdict, donc son format exploitable.\nVrai : la ligne remplace « une ligne commençant par `REVIEW_GATE:` … sans autre texte » par « Termine par \\`REVIEW_GATE: PASS\\` ou \\`REVIEW_GATE: BLOCK\\` », alors que le parseur (`review-gate.sh:293-294`) exige que la **dernière ligne non vide** soit exactement `REVIEW_GATE: PASS|BLOCK`.\nConséquence : un modèle qui conserve les backticks ou écrit un mot après le verdict n'est plus explicitement exclu ; la gate ne détecte alors aucun verdict, retente, puis échoue fermé (faux blocage). Le faux `opencode` du test renvoie toujours une sortie propre, donc ce chemin n'est pas couvert.\n\n**2. `docs/adr/0031-review-gate-prompt.md:44-46` — mineur**\nAffirmé : le test vérifie « l'absence du texte des risques » aux lignes `:382-392` et `:442-449`.\nVrai : l'assertion d'absence est uniquement en `scripts/test-review-gate-verdict.sh:392-394` ; `:442-449` ne teste que le nombre et l'ordre des `--file` dans le cas (m).\nConséquence : la citation est inexacte ; un lecteur qui contrôle la référence ne trouve pas l'assertion annoncée, sans effet sur l'exécution.\n\n**3. `scripts/test-review-gate-verdict.sh:379` — mineur**\nAffirmé : `grep -Fq \"$RISKS_LINE\"` garantit que le texte des risques n'est plus recopié dans le prompt.\nVrai : `RISKS_LINE='filtres, pas un sandbox'` est une copie en dur, jamais validée contre `opencode_vscode/review-gate-risks.txt` ; si cette entrée est reformulée, le motif devient absent du journal et le test passe même si la gate réinjecte tout le fichier de risques.\nConséquence : l'assertion peut devenir vacuité silencieuse, alors que l'ADR fait du fichier la source unique et modifiable des risques.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "b9c9992109eb4cea7ba88f5ed65dc5dc26f4951b",
+    "docs/adr/0031-review-gate-prompt.md": "f30eeca96d06a2b24da78389d0c1f2c147f0b41a",
+    "docs/adr/README.md": "31908c8aab16b8ef0d99def1225f10a406ceeb3f",
+    "integrations/opencode_assist/manifest.json": "18b4d6fc6ba51ecd74eeb57426b5fe2f93d78ea1",
+    "opencode_vscode/CHANGELOG.md": "b9c9992109eb4cea7ba88f5ed65dc5dc26f4951b",
+    "opencode_vscode/DOCS.md": "49b201379f334b4c2187b7ffc3b2c46c9e29f76c",
+    "opencode_vscode/config.yaml": "947c0308c895b1f50494af21f90b502f299e25da",
+    "opencode_vscode/review-gate.sh": "d2ea16eff131d32fbbf4eb4191133aab959db574",
+    "opencode_vscode_ro/CHANGELOG.md": "b9c9992109eb4cea7ba88f5ed65dc5dc26f4951b",
+    "opencode_vscode_ro/config.yaml": "82a072a98b66b3f772068868b33e99cd065378c2",
+    "scripts/test-review-gate-verdict.sh": "d29c1f63182854e68094eb79183b50bb83e5acee"
+  }
+}
