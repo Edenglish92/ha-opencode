@@ -12,20 +12,23 @@
 #   (j) timeout (rc 124, sortie vide) avec retry     -> une seule tentative, aucun reçu ;
 #   (k) PASS annoncé avec un code non nul            -> échec fermé, last.json nul + reported PASS ;
 #   (l) PASS accepté mais reçu non indexable          -> last.json nul + reported PASS ;
-#   (n) aucun reçu précédent                          -> un seul --file, delta 0 ;
-#   (p) reçu de l'arbre de travail aux blobs invalides -> un seul --file, pas d'échec ;
-#   (o) reçu committé, aucun blob changé              -> un seul --file ;
-#   (m) reçu committé dans HEAD + fichier changé      -> deux --file, last.json delta > 0 ;
-#   (q) mode range, reçu committé avec blobs          -> un seul --file, delta 0.
+#   (n) aucun reçu précédent                          -> deux --file (diff + risks), delta 0 ;
+#   (p) reçu de l'arbre de travail aux blobs invalides -> deux --file, pas d'échec ;
+#   (o) reçu committé, aucun blob changé              -> deux --file ;
+#   (m) reçu committé dans HEAD + fichier changé      -> trois --file (diff + delta + risks), last.json delta > 0 ;
+#   (q) mode range, reçu committé avec blobs          -> deux --file, delta 0.
 #
 # (o), (m) et (q) passent après (n)-(p) : un reçu committé reste une référence,
 # donc le harnais ne peut plus revenir à « aucun reçu précédent » après ce
 # commit.
 #
 # Et des assertions statiques sur `opencode_vscode/review-gate.sh` : phrase de
-# périmètre, phrase de suffisance, « Maximum 8 constats », le timeout par
-# défaut 1800 (aligné sur le wrapper git-writer), REVIEW_GATE_RETRY et
-# `.review-gate/last.json`.
+# périmètre, phrase de suffisance, « Maximum 8 constats », règle de verdict
+# « BLOCK si et seulement si un constat est classé bloquant », consignes « Pas de
+# style. » et « N'écris aucun raisonnement sur le verdict. », rappel que la liste
+# des risques est le dernier fichier joint (et qu'elle n'est plus recopiée dans
+# le prompt), le timeout par défaut 1800 (aligné sur le wrapper git-writer),
+# REVIEW_GATE_RETRY et `.review-gate/last.json`.
 #
 # Sans réseau et sans vrai opencode : dépôt git temporaire (branche feat/x, un
 # commit, origin/main sur ce commit, un fichier modifié et stagé) et un faux
@@ -38,17 +41,35 @@ gate="$(pwd)/opencode_vscode/review-gate.sh"
 [ -f "$gate" ] || { echo "gate introuvable : $gate" >&2; exit 1; }
 
 # Assertions statiques sur le prompt de la gate : périmètre, suffisance, plafond
-# de constats et timeout par défaut aligné sur le wrapper (git-writer.sh).
+# de constats, consignes « Pas de style. » et « N'écris aucun raisonnement sur
+# le verdict. », timeout par défaut aligné sur le wrapper (git-writer.sh).
 # `grep` lit le fichier (ou une here-string), jamais `printf | grep -q` : sous
 # `pipefail` un producteur tué par SIGPIPE transforme une correspondance en
 # échec (SC2337).
 static_fail() { echo "ECHEC (statique): $*" >&2; exit 1; }
-grep -Fq "Un constat exige une ligne du diff et un chemin d'exécution concret. Ne signale pas une hypothèse non atteignable et ne parcours pas les fichiers non modifiés." "$gate" \
+grep -Fq "un constat exige une ligne du diff et un chemin d'exécution concret" "$gate" \
   || static_fail "phrase de périmètre absente du prompt"
-grep -Fq "Après une lecture complète du diff, si aucun constat ne remplit ces conditions, termine par PASS : ne cherche pas un défaut pour en trouver un." "$gate" \
+grep -Fq "après lecture complète, termine par PASS" "$gate" \
   || static_fail "phrase de suffisance absente du prompt"
 grep -Fq 'Maximum 8 constats' "$gate" \
   || static_fail "plafond « Maximum 8 constats » absent"
+# La regle de verdict elle-meme : le prompt lie le reviewer (BLOCK ssi un
+# constat est classé bloquant), la gate bloquant tout BLOCK par ailleurs.
+grep -Fq 'BLOCK si et seulement si un constat est classé bloquant' "$gate" \
+  || static_fail "regle de verdict « BLOCK si et seulement si un constat est classé bloquant » absente du prompt"
+# Deux consignes de bruit, gardees pour leur cout mesure : « Pas de style. »
+# evite les constats de forme, « N'écris aucun raisonnement sur le verdict. »
+# empeche le reviewer de redevelopper son raisonnement de verdict.
+grep -Fq 'Pas de style.' "$gate" \
+  || static_fail "consigne « Pas de style. » absente du prompt"
+grep -Fq "N'écris aucun raisonnement sur le verdict." "$gate" \
+  || static_fail "consigne « N'écris aucun raisonnement sur le verdict. » absente du prompt"
+grep -Fq "celle-ci est toujours le dernier fichier" "$gate" \
+  || static_fail "rappel « la liste des risques est le dernier fichier » absent"
+# shellcheck disable=SC2016  # motif litteral, sans expansion
+if grep -Fq 'risks="$(cat' "$gate"; then
+  static_fail "le contenu des risques est encore injecté dans le prompt"
+fi
 grep -Fq 'REVIEW_GATE_TIMEOUT:-1800' "$gate" \
   || static_fail "timeout par défaut 1800 absent"
 # shellcheck disable=SC2016  # motif litteral, sans expansion
@@ -60,7 +81,7 @@ grep -Fq '.review-gate/last.json' "$gate" \
   || static_fail "opencode_vscode/review-gate-risks.txt absent"
 grep -Fq 'review-gate-risks.txt' "$gate" \
   || static_fail "fichier de risques non référencé par la gate"
-echo "OK  (statique) prompt : périmètre, suffisance, 8 constats, timeout 1800, retry, last.json"
+echo "OK  (statique) prompt : périmètre, suffisance, 8 constats, règle de verdict, pas de style, pas de raisonnement de verdict, risks en dernier --file, timeout 1800, retry, last.json"
 
 mkdir -p /tmp/opencode
 tmpdir="$(mktemp -d /tmp/opencode/review-gate-verdict.XXXXXX)"
@@ -350,19 +371,33 @@ echo "OK  (l) reçu non indexé -> last.json verdict nul, reported PASS"
 # Nombre de `--file` transmis lors du dernier appel (une seule ligne de log par
 # appel : voir le stub).
 file_args() { grep -o -- '--file' "$FAKE_LOG" 2>/dev/null | wc -l || true; }
+# Dernier chemin `--file` de l'appel : la liste des risques doit clore la série
+# (diff complet, delta s'il existe, risks).
+last_file() { awk '{for (i = 1; i < NF; i++) if ($i == "--file") p = $(i + 1)} END {print p}' "$FAKE_LOG"; }
+# Une ligne du fichier de risques, reprise ici en dur : le stub journalise le
+# prompt, on asserte que son contenu n'y est plus recopié.
+RISKS_LINE='filtres, pas un sandbox'
 
-# (n) Aucun reçu précédent : un seul --file et delta 0.
+# (n) Aucun reçu précédent : deux --file (diff + risks), risks en dernier, et le
+# prompt ne contient plus le texte des risques. delta 0.
 reset_receipt
 : > "$FAKE_LOG"
 run_gate 10
 [ "$rc" -eq 0 ] || fail "(n) rc=$rc attendu 0"
-[ "$(file_args)" -eq 1 ] || fail "(n) $(file_args) argument(s) --file, un seul attendu"
+[ "$(file_args)" -eq 2 ] || fail "(n) $(file_args) argument(s) --file, deux attendus (diff + risks)"
+case "$(last_file)" in
+  */review-gate-risks.txt) ;;
+  *) fail "(n) dernier --file $(last_file), la liste des risques doit être le dernier fichier" ;;
+esac
+if grep -Fq "$RISKS_LINE" "$FAKE_LOG"; then
+  fail "(n) le prompt contient encore le texte du fichier de risques"
+fi
 jq -e '.delta == 0' "$repo/.review-gate/last.json" >/dev/null \
   || fail "(n) last.json ne porte pas delta 0"
-echo "OK  (n) sans reçu précédent -> un seul --file, delta 0"
+echo "OK  (n) sans reçu précédent -> deux --file (risks en dernier), delta 0"
 
 # (p) Un reçu de l'arbre de travail aux blobs invalides (JSON cassé) : ignoré
-# (il n'est pas dans HEAD), pas d'échec, un seul --file.
+# (il n'est pas dans HEAD), pas d'échec, deux --file.
 reset_receipt
 : > "$FAKE_LOG"
 mkdir -p "$repo/.review-gate"
@@ -370,11 +405,11 @@ printf '{"verdict":"PASS","blobs":{casse\n' \
   > "$repo/.review-gate/3333333333333333333333333333333333333333.json"
 run_gate 10
 [ "$rc" -eq 0 ] || fail "(p) rc=$rc attendu 0 malgré un reçu précédent illisible"
-[ "$(file_args)" -eq 1 ] || fail "(p) $(file_args) argument(s) --file, un seul attendu"
-echo "OK  (p) reçu précédent invalide -> un seul --file, pas d'échec"
+[ "$(file_args)" -eq 2 ] || fail "(p) $(file_args) argument(s) --file, deux attendus (diff + risks)"
+echo "OK  (p) reçu précédent invalide -> deux --file, pas d'échec"
 
 # (o) Reçu committé dans HEAD avec la même carte de blobs : aucun chemin changé,
-# un seul --file, delta 0.
+# deux --file, delta 0.
 reset_receipt
 : > "$FAKE_LOG"
 mkdir -p "$repo/.review-gate"
@@ -386,15 +421,16 @@ git add .review-gate/2222222222222222222222222222222222222222.json
 git commit -q -m "receipt" -- .review-gate/2222222222222222222222222222222222222222.json
 run_gate 10
 [ "$rc" -eq 0 ] || fail "(o) rc=$rc attendu 0"
-[ "$(file_args)" -eq 1 ] || fail "(o) $(file_args) argument(s) --file, un seul attendu"
+[ "$(file_args)" -eq 2 ] || fail "(o) $(file_args) argument(s) --file, deux attendus (diff + risks)"
 jq -e '.delta == 0' "$repo/.review-gate/last.json" >/dev/null \
   || fail "(o) last.json ne porte pas delta 0"
-echo "OK  (o) reçu committé sans blob changé -> un seul --file"
+echo "OK  (o) reçu committé sans blob changé -> deux --file"
 
 # (m) Deuxième reçu committé dans HEAD, plus récent (`created_at` 03:00) et
 # portant un blob différent pour file.txt : le plus récent l'emporte, le
-# reviewer reçoit le diff complet ET le delta, et last.json porte delta > 0. Le
-# harnais crée un dépôt jetable : le `git add` du reçu y est légitime.
+# reviewer reçoit le diff complet, le delta ET la liste des risques (toujours en
+# dernier), et last.json porte delta > 0. Le harnais crée un dépôt jetable : le
+# `git add` du reçu y est légitime.
 reset_receipt
 export FAKE_MODE=report
 export FAKE_REPORT=$'Aucun défaut.\n\nREVIEW_GATE: PASS'
@@ -408,16 +444,20 @@ git add .review-gate/1111111111111111111111111111111111111111.json
 git commit -q -m "receipt" -- .review-gate/1111111111111111111111111111111111111111.json
 run_gate 10
 [ "$rc" -eq 0 ] || fail "(m) rc=$rc attendu 0"
-[ "$(file_args)" -eq 2 ] || fail "(m) $(file_args) argument(s) --file, deux attendus (diff + delta)"
+[ "$(file_args)" -eq 3 ] || fail "(m) $(file_args) argument(s) --file, trois attendus (diff + delta + risks)"
+case "$(last_file)" in
+  */review-gate-risks.txt) ;;
+  *) fail "(m) dernier --file $(last_file), la liste des risques doit être le dernier fichier" ;;
+esac
 delta="$(jq -r '.delta // 0' "$repo/.review-gate/last.json")"
 [ "$delta" -gt 0 ] || fail "(m) last.json delta=$delta, > 0 attendu"
-echo "OK  (m) reçu committé + fichier changé -> deux --file, delta $delta"
+echo "OK  (m) reçu committé + fichier changé -> trois --file (risks en dernier), delta $delta"
 
 # (q) Mode `range` : le delta ne s'active pas, même avec un reçu committé dans
 # HEAD portant une carte de blobs et un chemin modifié. Le diff relu est
 # origin/main...HEAD, alors que `git diff --cached` comparerait l'index à HEAD :
-# le second fichier porterait du contenu non committé, étranger au range. Un
-# seul --file, delta 0.
+# le second fichier porterait du contenu non committé, étranger au range. Deux
+# --file (diff + risks), delta 0.
 reset_receipt
 : > "$FAKE_LOG"
 printf 'base\nchange\nrange\n' > file.txt
@@ -431,9 +471,9 @@ git add .review-gate/4444444444444444444444444444444444444444.json
 git commit -q -m "receipt" -- .review-gate/4444444444444444444444444444444444444444.json
 run_gate_range 10
 [ "$rc" -eq 0 ] || fail "(q) rc=$rc attendu 0 en mode range"
-[ "$(file_args)" -eq 1 ] || fail "(q) $(file_args) argument(s) --file, un seul attendu en mode range"
+[ "$(file_args)" -eq 2 ] || fail "(q) $(file_args) argument(s) --file, deux attendus en mode range (diff + risks)"
 jq -e '.delta == 0' "$repo/.review-gate/last.json" >/dev/null \
   || fail "(q) last.json ne porte pas delta 0 en mode range"
-echo "OK  (q) mode range -> un seul --file, delta 0"
+echo "OK  (q) mode range -> deux --file, delta 0"
 
 echo "review-gate verdict: tous les cas passent"

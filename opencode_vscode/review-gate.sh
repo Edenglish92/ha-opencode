@@ -113,7 +113,8 @@ prev_blobs='{}'
 # BASE...HEAD alors que `git diff --cached` compare l'index a HEAD : le second
 # fichier porterait du contenu non commite, etranger au range, et le prompt
 # restreindrait les constats a ce delta. `range` garde donc le comportement
-# 0.11.6 : un seul `--file`, delta 0 dans last.json, carte blobs vide au recu.
+# 0.11.6 : un seul `--file` de diff, la liste des risques s'y ajoutant toujours
+# en dernier, delta 0 dans last.json, carte blobs vide au recu.
 if [ "$MODE" = "precommit" ]; then
   names_list="$(mktemp /tmp/review-gate-names.XXXXXX)" || names_list=""
   if [ -n "$names_list" ] && git diff "${DIFF[@]}" --name-only -z -- . ':(exclude).review-gate' >"$names_list" 2>/dev/null; then
@@ -138,8 +139,8 @@ if [ "$MODE" = "precommit" ]; then
   # dans HEAD comptent — leur contenu est lu dans HEAD, pas dans l'arbre de
   # travail — et le `created_at` le plus recent l'emporte (comparaison de
   # chaines ISO), a condition que `.blobs` soit un objet. Sans recu precedent,
-  # sans chemin change ou avec un delta vide, l'appel a opencode garde
-  # exactement un `--file`.
+  # sans chemin change ou avec un delta vide, l'appel a opencode ne joint que le
+  # diff et la liste des risques ; le delta n'ajoute qu'un `--file`.
   prev_receipt=""
   prev_created=""
   while IFS= read -r f; do
@@ -223,32 +224,28 @@ fi
 # Prompt court : une seule passe, gravites definies, regle de verdict mecanique.
 # Le plafond et les gravites viennent de l'agent `reviewer` ; le rappel ici les
 # rend opposables sans redecrire chaque mecanisme (les ADR portent le detail).
+# La liste des risques acceptes n'est plus recopiee dans le prompt : elle est
+# jointe en `--file`, toujours en dernier — le prompt reste donc court et la
+# liste garde sa source unique (review-gate-risks.txt).
 read -r -d '' prompt_head <<'PROMPT'
-Relis le diff joint. Cherche les défauts réels : erreur de logique, cas limite, permission trop large ou incohérente, contradiction avec le code ou la documentation, version incohérente. Pour chaque constat : `fichier:ligne`, gravité, pourquoi ça compte. Pas de style. Maximum 8 constats. Ne modifie rien.
+Relis le diff joint. Défauts : logique, cas limite, permission trop large ou incohérente, contradiction avec le code ou la doc, version incohérente. Par constat : `fichier:ligne`, gravité, pourquoi. Pas de style. Maximum 8 constats. Ne modifie rien.
 
-Périmètre et suffisance :
-- Un constat exige une ligne du diff et un chemin d'exécution concret. Ne signale pas une hypothèse non atteignable et ne parcours pas les fichiers non modifiés.
-- Après une lecture complète du diff, si aucun constat ne remplit ces conditions, termine par PASS : ne cherche pas un défaut pour en trouver un.
+Périmètre : un constat exige une ligne du diff et un chemin d'exécution concret ; sinon, après lecture complète, termine par PASS.
 
-Risques déjà acceptés — signale une régression par rapport à ces décisions, pas la décision elle-même (le détail est dans les ADR) :
+Fichiers joints, dans l'ordre : le diff complet, le delta s'il existe, puis la liste des risques acceptés — celle-ci est toujours le dernier fichier. Signale une régression par rapport à ces décisions, pas la décision elle-même.
 PROMPT
-risks="$(cat "$RISKS")" || {
-  echo "review-gate: lecture du fichier de risques impossible ($RISKS) — commit bloque" >&2
-  exit 1
-}
 read -r -d '' prompt_tail <<'PROMPT'
 
-Verdict : BLOCK si et seulement si au moins un constat est classé bloquant. Sinon PASS, quels que soient les constats à corriger et mineur. N'écris aucun raisonnement sur le verdict. Termine par une ligne commençant par REVIEW_GATE: puis un espace et PASS ou BLOCK, sans autre texte.
+Verdict : BLOCK si et seulement si un constat est classé bloquant, sinon PASS. N'écris aucun raisonnement sur le verdict. Termine par `REVIEW_GATE: PASS` ou `REVIEW_GATE: BLOCK`.
 PROMPT
 # Mode delta : un second fichier porte les seuls chemins changes depuis le recu
-# precedent. Le paragraphe passe avant la regle de verdict, qui doit rester la
-# derniere instruction lue.
+# precedent, la liste des risques venant apres lui. Le paragraphe passe avant la
+# regle de verdict, qui doit rester la derniere instruction lue.
 delta_note=""
 if [ "$delta_count" -gt 0 ]; then
-  delta_note="Un second fichier est joint : le delta de l'index depuis le dernier reçu. Ne rends un constat que sur ce delta, sauf régression manifeste du diff complet ; nomme le fichier sur lequel tu t'appuies."
+  delta_note="Le second fichier joint est le delta de l'index depuis le dernier reçu ; le troisième, toujours en dernier, la liste des risques. Ne rends un constat que sur ce delta, sauf régression manifeste du diff complet ; nomme le fichier sur lequel tu t'appuies."
 fi
 prompt="$prompt_head
-$risks
 ${delta_note:+$delta_note
 }$prompt_tail"
 
@@ -259,6 +256,8 @@ files=(--file "$tmp")
 if [ "$delta_count" -gt 0 ]; then
   files+=(--file "$tmp_delta")
 fi
+# La liste des risques acceptes vient toujours en dernier des fichiers joints.
+files+=(--file "$RISKS")
 
 # Un verdict present arrete la boucle, quel que soit le code de sortie : un
 # BLOCK ne doit jamais etre rejoue, et un PASS n'est accepte qu'avec un code de

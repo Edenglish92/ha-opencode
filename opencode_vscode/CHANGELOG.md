@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.11.10
+
+- **Gate prompt**: the accepted-risk list leaves the prompt and becomes a
+  `--file`, always the last one (order: full diff, delta if any, risks). The
+  prompt drops to 87 words outside the file-order paragraph and keeps its four
+  rules, "Pas de style." and "N'écris aucun raisonnement sur le verdict." (in
+  the prompt since 0.11.2, unchanged). The test asserts the order, the number
+  of attached files, and the absence of the risk text from the prompt.
+  ADR 0031.
+- ADR: 0031.
+
 ## 0.11.9
 
 - **`docs-checker` reads the workspace**: measured on 2026-12-06 — a
