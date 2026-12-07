@@ -6,8 +6,12 @@
 #     credential ; read limite a /share/opencode/* et /tmp/opencode/* (pas de
 #     read *, pas de glob), denies /etc, /proc, /config, /data et secrets apres
 #     les allows ; aucun edit, aucun skill ; aucune sous-commande merge ;
-#   - docs-checker : read-only borne aux arbres /share/opencode et
-#     /share/ha-opencode, skill seul, aucun shell/edit/MCP/web/sous-agent ;
+#   - docs-checker : read et glob sur `*` (le workspace arrive en chemin
+#     relatif, qu'aucun allow absolu ne couvre : mesure du 2026-12-06), portee
+#     par des denies places APRES ces allows (config projet,
+#     .opencode, /config, /data, /etc, /proc, /sys, secrets, .git, .env) ;
+#     external_directory limite aux deux arbres, skill seul, aucun
+#     shell/edit/MCP/web/sous-agent ;
 #   - reviewer : lecture seule sur read/glob/external_directory/skill, et un
 #     seul outil MCP en allow, ha-mcp_ha_get_skill_guide (ADR-0027) ;
 #   - orchestrator : shell en liste blanche, avec le deny `api/config` place
@@ -220,58 +224,88 @@ if [ "$fail" -eq 0 ]; then
   expect_effect "$orch" 'opencode api get /api/config' deny "orchestrator api config"
   expect_effect "$orch" 'opencode api get /api/agent' allow "orchestrator api agent"
 
-  # --- docs-checker : lecture bornee aux deux arbres, aucune ecriture ------
+  # --- docs-checker : read/glob partout sauf les chemins refuses ----------
+  # LIMITE DU MODELE, mesuree le 2026-12-06 : le repertoire de travail d'un
+  # docs-checker est /share/opencode, donc les fichiers du workspace lui
+  # arrivent en chemin RELATIF. Aucun allow absolu ne couvre cette forme, et un
+  # allow etroit ne peut pas exprimer « le workspace ». La portee est donc
+  # portee par `read *`/`glob *` en allow, puis par des denies places APRES.
+  # Ce script compare des chaines (bash `==` sur un motif glob) : il prouve
+  # l'ordre et la presence des denies, PAS l'evaluation relative du runtime. Un
+  # deny mal ordonne est attrape ; un deny qui ne mordrait pas a l'execution ne
+  # l'est pas ici.
   jq -e '.mode == "subagent"' "$dc" >/dev/null || err "docs-checker: mode subagent attendu"
   jq -e '.steps == 12' "$dc" >/dev/null || err "docs-checker: steps 12 attendu"
   jq -e '.permissions[0] == {"action":"*","resource":"*","effect":"deny"}' "$dc" >/dev/null \
     || err "docs-checker: deny global absent en tete"
-  # Aucun shell, edit, sous-agent, MCP ni web : uniquement read/glob/skill/
-  # external_directory, bornes plus bas.
+  # Aucun shell, edit, sous-agent, MCP ni web : read/glob/skill/
+  # external_directory seulement.
   jq -e '[.permissions[] | select(.action == "shell" or .action == "edit" or .action == "subagent" or (.action | startswith("ha-mcp_")) or (.action | startswith("web")))] | length == 0' "$dc" >/dev/null \
     || err "docs-checker: shell/edit/MCP/web/sous-agent present"
-  jq -e '[.permissions[] | select(.action == "read" and .effect == "allow")] | length == 4' "$dc" >/dev/null \
-    || err "docs-checker: le read n'est pas limite aux deux arbres, forme nue incluse"
-  jq -e '[.permissions[] | select(.action == "glob" and .effect == "allow")] | length == 4' "$dc" >/dev/null \
-    || err "docs-checker: le glob n'est pas limite aux deux arbres, forme nue incluse"
-  jq -e '[.permissions[] | select(.action == "external_directory" and .effect == "allow")] | length == 4' "$dc" >/dev/null \
-    || err "docs-checker: external_directory n'est pas limite aux deux arbres, forme nue incluse"
-  # Les quatre allow external_directory (deux arbres x deux formes) : la forme
-  # nue est celle qui ouvre la racine elle-meme, `/*` ne couvre que les enfants.
-  jq -e '[.permissions[] | select(.action == "external_directory" and .effect == "allow" and (.resource == "/share/opencode" or .resource == "/share/opencode/*" or .resource == "/share/ha-opencode" or .resource == "/share/ha-opencode/*"))] | length == 4' "$dc" >/dev/null \
-    || err "docs-checker: les quatre allow external_directory (deux arbres, deux formes) ne sont pas tous presents"
+  # read et glob : un seul allow, sur `*`.
+  for act in read glob; do
+    jq -e --arg a "$act" '[.permissions[] | select(.action == $a and .effect == "allow")] | length == 1' "$dc" >/dev/null \
+      || err "docs-checker: allow $act doit etre unique"
+    jq -e --arg a "$act" '[.permissions[] | select(.action == $a and .effect == "allow" and .resource == "*")] | length == 1' "$dc" >/dev/null \
+      || err "docs-checker: allow $act * absent"
+  done
   jq -e '[.permissions[] | select(.action == "skill" and .effect == "allow" and .resource == "*")] | length == 1' "$dc" >/dev/null \
     || err "docs-checker: allow skill * absent"
-  jq -e '[.permissions[] | select(.action == "read" and .effect == "allow" and .resource == "*")] | length == 0' "$dc" >/dev/null \
-    || err "docs-checker: allow read * present"
-  for tree in '/share/opencode/*' '/share/ha-opencode/*' '/share/opencode' '/share/ha-opencode'; do
-    jq -e --arg r "$tree" 'any(.permissions[]; .action == "read" and .effect == "allow" and .resource == $r)' "$dc" >/dev/null \
-      || err "docs-checker: allow read $tree absent"
-    jq -e --arg r "$tree" 'any(.permissions[]; .action == "glob" and .effect == "allow" and .resource == $r)' "$dc" >/dev/null \
-      || err "docs-checker: allow glob $tree absent"
+  # external_directory : deux arbres x deux formes (nue et `/*`), quatre allow.
+  # La forme nue ouvre la racine elle-meme, `/*` ne couvre que les enfants.
+  jq -e '[.permissions[] | select(.action == "external_directory" and .effect == "allow")] | length == 4' "$dc" >/dev/null \
+    || err "docs-checker: external_directory n'a pas quatre allow (deux arbres, deux formes)"
+  for tree in '/share/opencode' '/share/opencode/*' '/share/ha-opencode' '/share/ha-opencode/*'; do
     jq -e --arg r "$tree" 'any(.permissions[]; .action == "external_directory" and .effect == "allow" and .resource == $r)' "$dc" >/dev/null \
       || err "docs-checker: allow external_directory $tree absent"
   done
-  for deny in '/config/*' '/data/*' '*secrets.yaml' '*/secrets.yaml' '*/.storage' '*/.storage/*' '*/.git-credentials' '/data/home/.git-credentials' '*/.git' '*/.git/*'; do
-    jq -e --arg r "$deny" 'any(.permissions[]; .action == "read" and .effect == "deny" and .resource == $r)' "$dc" >/dev/null \
-      || err "docs-checker: deny read $deny absent"
+  # Denies critiques, pour read ET pour glob : un `*` en allow les ecraserait
+  # s'ils passaient avant, d'ou le controle d'ordre juste apres.
+  for act in read glob; do
+    for deny in '/share/opencode/opencode.json' '/share/opencode/opencode.jsonc' \
+                '/share/opencode/.opencode' '/share/opencode/.opencode/*' \
+                'opencode.json' 'opencode.jsonc' '.opencode' '.opencode/*' \
+                '/config/*' '/data/*' '/etc/*' '/proc/*' '/sys/*' \
+                '*secrets.yaml' '*/secrets.yaml' '*/.storage' '*/.storage/*' \
+                '*/.git' '*/.git/*' '*/.git-credentials' '/data/home/.git-credentials' \
+                '*.env' '*.env.*'; do
+      jq -e --arg a "$act" --arg r "$deny" \
+        'any(.permissions[]; .action == $a and .effect == "deny" and .resource == $r)' "$dc" >/dev/null \
+        || err "docs-checker: deny $act $deny absent"
+    done
+    # « last match wins » : tous les denies de l'action doivent suivre son
+    # unique allow, sinon le `*` l'emporte et la portee annoncee est fausse.
+    allow_idx="$(jq -r --arg a "$act" \
+      '[.permissions | to_entries[] | select(.value.action == $a and .value.effect == "allow") | .key] | max // -1' "$dc")"
+    [ "$allow_idx" != "-1" ] || err "docs-checker: allow $act absent"
+    out_of_order="$(jq -r --arg a "$act" --argjson i "$allow_idx" \
+      '[.permissions | to_entries[] | select(.value.action == $a and .value.effect == "deny" and .key < $i) | .value.resource] | join(", ")' "$dc")"
+    [ -z "$out_of_order" ] \
+      || err "docs-checker: deny $act avant l'allow $act (sans effet) : $out_of_order"
   done
-  expect_read_effect "$dc" '/share/opencode/doc.md' allow "docs-checker read workspace"
+  expect_read_effect "$dc" '/share/opencode/PLAN-ADDON.md' allow "docs-checker read workspace"
   expect_read_effect "$dc" '/share/ha-opencode/DOCS.md' allow "docs-checker read depot"
-  # Forme nue (le repertoire lui-meme) : `/*` ne couvre que les enfants, et un
-  # `glob`/`read` sur la racine tombait sur le deny global alors que l'autre
-  # arbre passait. Les deux racines doivent etre en allow pour les trois actions.
-  expect_read_effect "$dc" '/share/opencode' allow "docs-checker read racine workspace"
-  expect_read_effect "$dc" '/share/ha-opencode' allow "docs-checker read racine depot"
-  expect_read_effect "$dc" '/config/secrets.yaml' deny "docs-checker read config"
+  expect_read_effect "$dc" '/share/opencode/opencode.json' deny "docs-checker read config projet"
+  expect_read_effect "$dc" '/etc/passwd' deny "docs-checker read etc"
   expect_read_effect "$dc" '/data/options.json' deny "docs-checker read data"
+  expect_read_effect "$dc" '/share/opencode/.opencode/skills/x/SKILL.md' deny "docs-checker read .opencode"
   expect_read_effect "$dc" '/share/opencode/secrets.yaml' deny "docs-checker read secret workspace"
   expect_read_effect "$dc" '/share/ha-opencode/.storage/x' deny "docs-checker read storage"
-  expect_read_effect "$dc" '/share/opencode/.git-credentials' deny "docs-checker read credentials"
   expect_read_effect "$dc" '/data/home/.git-credentials' deny "docs-checker read credentials data"
-  # `.git` n'est pas de la documentation : le deny de fin de liste doit gagner
-  # sur l'allow de l'arbre, sans deborder sur un fichier voisin.
+  # `.git` n'est pas de la documentation : le deny de fin de liste doit gagner.
   expect_read_effect "$dc" '/share/ha-opencode/.git/config' deny "docs-checker read .git"
   expect_read_effect "$dc" '/share/ha-opencode/DOCS.md' allow "docs-checker read doc hors .git"
+  # Formes RELATIVES du repertoire de travail `/share/opencode` (le cas que la
+  # revue a trouve) : `*/.git/*` exige un `/` devant `.git`, donc `.git/config`
+  # ne rencontrait que le allow `*`. Les denies `.git` et `.git/*` nus le
+  # couvrent.
+  expect_read_effect "$dc" '.git/config' deny "docs-checker read .git relatif"
+  # `*/.git-credentials` exerce hors de `/data/*` : la forme nue ne couvre pas
+  # ce chemin, c'est le motif `*/` qui le porte.
+  expect_read_effect "$dc" '/share/ha-opencode/.git-credentials' deny "docs-checker read credentials depot"
+  # Forme `./` : ni `opencode.json` nu ni le chemin absolu ne couvrent
+  # `./opencode.json`.
+  expect_read_effect "$dc" './opencode.json' deny "docs-checker read config projet ./"
   grep -Fq 'DOC_CHECK: PASS' "$dc" || err "docs-checker: sortie DOC_CHECK: PASS absente"
   grep -Fq 'DOC_CHECK: BLOCK' "$dc" || err "docs-checker: sortie DOC_CHECK: BLOCK absente"
   grep -Fq 'AUCUNE PREUVE' "$dc" || err "docs-checker: regle AUCUNE PREUVE absente"

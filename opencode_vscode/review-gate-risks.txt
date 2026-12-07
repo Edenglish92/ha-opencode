@@ -3,4 +3,5 @@
 - le `coder` a `shell`/`edit` larges ;
 - le `ha-writer` peut appeler tout service ;
 - `read /data/*` est un garde-fou ;
-- `webfetch https://*` inclut l'HTTPS interne (ADR-0022).
+- `webfetch https://*` inclut l'HTTPS interne (ADR-0022) ;
+- A change to an agent definition applies to **both** profiles: one image, one /etc/<agent>.json. opencode_vscode_ro/config.yaml carries only the version and the option, so a version bump there is not a missing copy.

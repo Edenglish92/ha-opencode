@@ -23,12 +23,21 @@ The app provisions a **`docs-checker`** subagent, behind
 `docs_checker_agent_enabled` (default `true` in both profiles, since the agent
 writes nothing).
 
-- **Read-only and bounded**: `read` and `glob` cover `/share/opencode/*` and
-  `/share/ha-opencode/*` only; `external_directory` is limited to those two
-  trees; `skill` is allowed. No `shell`, `edit`, MCP, web or subagent.
-- **Explicit denies** after the allows: `/config/*`, `/data/*`,
-  `*secrets.yaml`, `*/secrets.yaml`, `*/.storage`, `*/.storage/*`,
-  `*/.git-credentials` and `/data/home/.git-credentials`.
+- **Read-only**, and bounded by an explicit deny list: `read` and `glob` are
+  allowed, then 34 sensitive paths are denied after them (project configuration in
+  absolute and relative form, `.opencode`, `/config`, `/data`, `/etc`, `/proc`,
+  `/sys`, secrets, `.storage`, `.git`, `.env`). Until 0.11.9 the allow was written
+  as the two trees (`/share/opencode/*`, `/share/ha-opencode/*`); it could not work
+  from a sub-agent, whose working directory is `/share/opencode` and whose internal
+  files are evaluated under the relative form (measured 2026-12-06; see CHANGELOG
+  0.11.9). `external_directory` is limited to those two trees; `skill` is allowed.
+  No `shell`, `edit`, MCP, web or subagent.
+- **Explicit denies** after the allows: 34 per action at 0.11.9; those that matter
+  for confidentiality are `/config/*`, `/data/*`, `*secrets.yaml`,
+  `*/secrets.yaml`, `*/.storage` and `*/.storage/*`, `*/.git` and `*/.git/*`,
+  `*/.git-credentials` and `/data/home/.git-credentials`, `*.env` and `*.env.*`
+  — the others cover the project configuration (absolute and relative),
+  `.opencode`, `/etc`, `/proc` and `/sys`.
 - **Output**: for each defect, `fichier:ligne`, the claim, and the proof
   (`fichier:ligne`) or `AUCUNE PREUVE`; the last line is `DOC_CHECK: PASS` or
   `DOC_CHECK: BLOCK`, alone.

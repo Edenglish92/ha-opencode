@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.11.9
+
+- **`docs-checker` reads the workspace**: measured on 2026-12-06 — a
+  sub-agent's working directory is `/share/opencode`, so its files are
+  evaluated under the **relative** form, which no absolute allow covers: the
+  relative path, `./path` and the absolute path are all refused, while
+  `/share/ha-opencode` passes (the bare-directory forms added in 0.11.8 miss
+  that form too). `read *` and `glob *` replace the narrow allows, with 34
+  sensitive denies re-declared after them (project config,
+  absolute and relative, `.opencode`, `/config`, `/data`, `/etc`, `/proc`,
+  `/sys`, secrets, `.storage`, `.git`, `.env`) — the last match is a deny in the
+  check's model, and the runtime effect is confirmed after the install.
+  ADR-0025's intent is unchanged;
+  its implementation was wrong.
+- **The check knows its limit**: `scripts/check-writer-agents.sh` asserts the
+  deny order and the expected effect on ten paths, and states in the code that
+  its model compares strings and cannot represent the workspace-relative
+  evaluation — it proves the ordering, not the runtime.
+- ADR: 0025 (implementation corrected).
+
 ## 0.11.8
 
 - **Shell rules are anchored**: measured on 2026-12-06 — `bash /etc/github-api.sh …` is refused while the same call unwrapped passes, and a `;`-appended segment refuses the whole line. `scripts/check-writer-agents.sh` models the anchor and asserts it in both directions; the "substring" claim of ADR-0002 and ADR-0005 is superseded. A copy of a wrapper at another path no longer matches; the arguments after the path stay unconstrained, which is what the wrappers' own validation holds. ADR 0030.

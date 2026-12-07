@@ -1,0 +1,22 @@
+{
+  "verdict": "PASS",
+  "hash": "73097121039b8abb731cb1445ff3f72b7f300110a208ab0e6ee49c17eb42fbd3",
+  "session": "ses_db233f172ffe9RLy8H3msBxXUV",
+  "agent": "reviewer",
+  "created_at": "2026-12-07T00:02:45Z",
+  "findings": "Voici les constats, sur le delta (identique au diff complet). Aucun n'est bloquant.\n\n**1. `opencode_vscode/CHANGELOG.md:18` (copies `CHANGELOG.md`, `opencode_vscode_ro/CHANGELOG.md`) — mineur**\nAffirmation : le check « asserts … the expected effect on ten paths ». Réel : `scripts/check-writer-agents.sh:286-308` contient 14 appels `expect_read_effect`, soit 13 chemins distincts (`/share/ha-opencode/DOCS.md` testé deux fois aux lignes 287 et 297). Un mainteneur qui se fie à « ten » sous-estime la couverture réelle ; la documentation contredit le code.\n\n**2. `scripts/check-writer-agents.sh:234` — mineur**\nAffirmation : « il prouve l'ordre et la presence des denies ». Réel : la boucle de présence (lignes 265-271) ne contrôle que 23 des 34 denies ; les formes relatives nues `.git`, `.git/*`, `.storage`, `.storage/*`, `.git-credentials`, `.env`, `.env.*` et `./opencode.jsonc`, `./.opencode`, `./.opencode/*` n'y sont pas, et aucune assertion d'effet ne les couvre. Supprimer les denies `.env`/`.storage` relatifs laisserait le check vert alors que DOCS/ADR les annoncent.\n\n**3. `docs/adr/0025-docs-checker.md:39-40` — mineur**\nAffirmation : « the others cover the project configuration (absolute and relative), `.opencode`, `/etc`, `/proc` and `/sys` ». Réel : les denies restants incluent aussi les formes relatives de confidentialité `.git` (`opencode_vscode/config/docs-checker-agent.json:37`), `.git/*` (38), `.storage` (39), `.storage/*` (40), `.git-credentials` (41), `.env` (42), `.env.*` (43). La classification de l'ADR contredit la liste réellement configurée.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "cdd03221fd45d1d8f1007bd43de49c331014446f",
+    "README.md": "f7da2e2bb14a419fc00a1d5afef2a13294d80f8f",
+    "docs/adr/0025-docs-checker.md": "2998b4ad826a631ab8a5aead490414902ba1f204",
+    "integrations/opencode_assist/manifest.json": "67b195b460581648bdaa53029bae98aa224376ec",
+    "opencode_vscode/CHANGELOG.md": "cdd03221fd45d1d8f1007bd43de49c331014446f",
+    "opencode_vscode/DOCS.md": "8db9aa3c992606c214cd0485ecf66b7a5fa18d1d",
+    "opencode_vscode/config.yaml": "50ddd0505458fe949226746c270ef0856e4f20eb",
+    "opencode_vscode/config/docs-checker-agent.json": "8a96f4f2dc7993af3720f225bd0a3fc79d56ffe8",
+    "opencode_vscode/review-gate-risks.txt": "f7241c741220319b0f222425e9a55ae4e18dde89",
+    "opencode_vscode_ro/CHANGELOG.md": "cdd03221fd45d1d8f1007bd43de49c331014446f",
+    "opencode_vscode_ro/config.yaml": "202a39696fd73cb78c7c33eed14585c947ae3798",
+    "scripts/check-writer-agents.sh": "4765e0184f16c1f8b0b4de92f66696897e14c9aa"
+  }
+}
