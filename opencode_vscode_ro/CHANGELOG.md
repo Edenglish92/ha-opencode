@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.11.12
+
+- **`coder` en `#high`** : essai borné en production, relevé du benchmark du
+  2026-12-09 (+1,7 % de qualité globale, +3,0 points sur les tests complexes,
+  sous la dispersion ; +16 % de raisonnement). La variante est portée par le
+  suffixe du modèle dans le fichier d'agent. Durée, mesure et critère de retour
+  sont dans l'ADR. ADR: 0032.
+
 ## 0.11.11
 
 - OpenCode: pinned default 2.4.4 → 2.4.5. ADR: 0014, 0018.

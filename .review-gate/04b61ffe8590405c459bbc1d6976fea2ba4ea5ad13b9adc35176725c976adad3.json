@@ -1,0 +1,19 @@
+{
+  "verdict": "PASS",
+  "hash": "04b61ffe8590405c459bbc1d6976fea2ba4ea5ad13b9adc35176725c976adad3",
+  "session": "ses_da4e2f41fffe3dqgzCSD2ndQtf",
+  "agent": "reviewer",
+  "created_at": "2026-12-09T14:05:38Z",
+  "findings": "Lecture complète du delta (identique au diff complet), y compris les fichiers nommés (`config.yaml` des deux profils, `manifest.json`, `coder-agent.json`).\n\nAucun constat ne satisfait la condition « ligne du diff + chemin d'exécution concret » :\n- le pin `model` (`opencode_vscode/config/coder-agent.json:4`) est unique dans le fichier et cohérent avec l'ADR-0032 ;\n- les versions sont alignées en `0.11.12` (`opencode_vscode/config.yaml:2`, `opencode_vscode_ro/config.yaml:2`, `integrations/opencode_assist/manifest.json:17`) ;\n- le bump du profil `ro` est explicitement couvert par la liste des risques acceptés (une image, un agent json partagé), et `coder_agent_enabled: false` y est déjà l'état existant, non modifié par le delta ;\n- l'arithmétique du benchmark de l'ADR est cohérente (1,7 %, +3,0 points/+3,5 %, +16 % et +6 % arrondis correctement).\n\nAucun défaut réel avec chemin d'exécution n'a été identifié.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "065988d6dd71fd5d7eb7783ec50c6d00b077f15e",
+    "docs/adr/0032-coder-high-variant-trial.md": "7c38064af6b6308720e5a8ab3fe3e2cb605408e3",
+    "docs/adr/README.md": "3263ca345c5bd382e47322eaa1352873109136a2",
+    "integrations/opencode_assist/manifest.json": "1a07c5ebb2960e1345fd62f6be258b9ab158f40c",
+    "opencode_vscode/CHANGELOG.md": "065988d6dd71fd5d7eb7783ec50c6d00b077f15e",
+    "opencode_vscode/config.yaml": "0c9f3c4d29b892d1d728b49593f3bf8c9adb4b37",
+    "opencode_vscode/config/coder-agent.json": "b9bea78f8f9877866cffde06a5edcfd743d206f5",
+    "opencode_vscode_ro/CHANGELOG.md": "065988d6dd71fd5d7eb7783ec50c6d00b077f15e",
+    "opencode_vscode_ro/config.yaml": "6f6e83670e2958baa3e8e46232d951c60e6e566d"
+  }
+}
