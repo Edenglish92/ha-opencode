@@ -1,0 +1,16 @@
+{
+  "verdict": "PASS",
+  "hash": "c7ff14a27b806e523d0d3b9aa20160e81a12fbc916a0153238f1a115c70f18ac",
+  "session": "ses_da43c5c15ffeXM9Z1xYea19abu",
+  "agent": "reviewer",
+  "created_at": "2026-12-09T17:06:23Z",
+  "findings": "Lecture complète du diff, du delta et de la liste des risques. Le delta est identique au diff complet ; il ne touche que des fichiers de documentation (CHANGELOG, ADR-0018, nouvel ADR-0033, index ADR). Aucun YAML Home Assistant ni `/config` modifié : la skill HA n'est pas requise ici.\n\nVérifications menées sur les lignes ajoutées :\n- `docs/adr/0033-runsh-fallback-pin.md` : cohérence interne (contexte 2.4.4/2.4.5 → objectif 2.5.0, valeurs couplées, rollback) ; pas de contradiction avec les lignes de contexte du CHANGELOG (`pinned default (2.5.0)`, `trailing it at 2.4.4`) une fois lu comme état historique puis cible.\n- `docs/adr/0018-weekly-opencode-refresh.md` : la suppression de l'amendement est compensée par le renvoi explicite vers ADR-0033, et le rollback reste cohérent.\n- `docs/adr/README.md` : numéro 0033 unique, statut/date alignés sur l'ADR.\n- `CHANGELOG.md` (3 copies) : ajout de référence ADR-0033 sans version incohérente détectable dans les lignes fournies.\n\nAucun défaut réel (logique, cas limite, permission, contradiction code/doc, version) ne peut être rattaché à une ligne du delta avec un chemin d'exécution concret. Je ne relève pas de régression par rapport aux risques acceptés.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "d88b01829c3e7fd05c1ac435dc4370c9abfce5b5",
+    "docs/adr/0018-weekly-opencode-refresh.md": "2c922230b15dae93aba113dfa4320f51d995c8fa",
+    "docs/adr/0033-runsh-fallback-pin.md": "c8a12e8ec0f73608cdd1bee2ae60e5f32e2cbc69",
+    "docs/adr/README.md": "a092f3ba1497e7b9cc28a89d8fbb6534a9804ac5",
+    "opencode_vscode/CHANGELOG.md": "d88b01829c3e7fd05c1ac435dc4370c9abfce5b5",
+    "opencode_vscode_ro/CHANGELOG.md": "d88b01829c3e7fd05c1ac435dc4370c9abfce5b5"
+  }
+}

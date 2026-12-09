@@ -7,7 +7,7 @@
   migration in the upstream 2.5.0 release notes). ADR: 0014, 0018.
 - `run.sh`: the fallback version now equals the pinned default (2.5.0) instead
   of trailing it at 2.4.4, so an `options.json` without the key no longer
-  installs a server older than the app ships.
+  installs a server older than the app ships. ADR: 0033.
 - `run.sh`: the comment on the `latest` channel no longer claims that
   `/releases/latest` still designates the V1 line — measured false on
   2026-12-09; picking the highest stable `v2.x` from the list is unchanged
