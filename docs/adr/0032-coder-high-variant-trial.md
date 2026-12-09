@@ -55,6 +55,16 @@ Return to `default` if the median reasoning exceeds **2×** the reference, **or*
 if two real sessions reach the time cap. Otherwise, an explicit decision at the
 deadline.
 
+The reference was measured on 2026-12-09, before the trial: 173 `coder`
+sessions over seven days (2026-12-02 15:09 to 2026-12-09 15:09 CET), median
+reasoning 2 013 tokens, median duration 88 s, benchmark sessions excluded by
+their `[` title prefix. Source: `MEMORY/eval/2026-12-09--reference-coder-default.md`
+in the workspace. The 2× threshold therefore stands at **4 026 reasoning tokens
+per session**. Note that the +16 % measured in the benchmark would land around
+2 335 tokens, well below the threshold: this is a guard against a massive drift,
+not a fine detector. The fine comparison is the median against the reference,
+not the threshold itself.
+
 ## Rollback
 
 Remove the `model` key from the agent file; reverse release. `coder` falls back

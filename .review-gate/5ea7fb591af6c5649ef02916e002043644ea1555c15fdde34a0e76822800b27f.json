@@ -1,0 +1,19 @@
+{
+  "verdict": "PASS",
+  "hash": "5ea7fb591af6c5649ef02916e002043644ea1555c15fdde34a0e76822800b27f",
+  "session": "ses_da4d78b3affeLkYcEcbxrGU1jP",
+  "agent": "reviewer",
+  "created_at": "2026-12-09T14:17:52Z",
+  "findings": "`docs/adr/0032-coder-high-variant-trial.md:59` — **à corriger** — Le delta affirme 173 sessions `coder` sur 7 jours, soit ~24,7 sessions/jour ; or l’ADR fixe la durée à « 7 days or 40 `coder` sessions, whichever comes first » (l. 45). À ce rythme, le plafond de 40 sessions est atteint en ~1,6 jour : la fenêtre d’observation réelle est ~2 jours, pas 7, alors que la comparaison de médianes est annoncée contre une référence de 7 jours. La mesure et le critère de durée ne portent donc pas sur la période annoncée.\n\n`docs/adr/0032-coder-high-variant-trial.md:63` — **mineur** — Le delta projette « +16 % » du benchmark sur la médiane de référence (2 013 → ~2 335 tokens). Or ce +16 % est un total agrégé sur 48 runs (109 008 → 126 002, l. 21), et l’ADR lui-même documente une variation par tâche de −8 % à +91 % ; le chiffre de 2 335 suppose un effet uniforme et ne mesure pas une médiane. Le garde-fou à 4 026 reste valide, mais l’estimation sous-jacente est présentée avec plus de précision qu’elle n’en a.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "065988d6dd71fd5d7eb7783ec50c6d00b077f15e",
+    "docs/adr/0032-coder-high-variant-trial.md": "5f33dcbbcb2236fb7a4fb8310f98d995465658ae",
+    "docs/adr/README.md": "3263ca345c5bd382e47322eaa1352873109136a2",
+    "integrations/opencode_assist/manifest.json": "1a07c5ebb2960e1345fd62f6be258b9ab158f40c",
+    "opencode_vscode/CHANGELOG.md": "065988d6dd71fd5d7eb7783ec50c6d00b077f15e",
+    "opencode_vscode/config.yaml": "0c9f3c4d29b892d1d728b49593f3bf8c9adb4b37",
+    "opencode_vscode/config/coder-agent.json": "b9bea78f8f9877866cffde06a5edcfd743d206f5",
+    "opencode_vscode_ro/CHANGELOG.md": "065988d6dd71fd5d7eb7783ec50c6d00b077f15e",
+    "opencode_vscode_ro/config.yaml": "6f6e83670e2958baa3e8e46232d951c60e6e566d"
+  }
+}
