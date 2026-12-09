@@ -27,6 +27,10 @@ workflow, a branch, a pull request, an approved Lint run, a merge, then a Lint
 dispatch on `main`. Nothing new is needed to run the same chain weekly for a
 single option.
 
+ADR-0033 extends this record for the `run.sh` fallback: the fallback must
+follow the pin, and `Lint` enforces it. This record remains the record of the
+weekly refresh.
+
 ## Decision
 
 A weekly workflow, `OpenCode refresh` (`.github/workflows/opencode-refresh.yml`),
@@ -79,24 +83,7 @@ the pin is already current, and refuses to run when the default is `latest`.
 ## Rollback
 
 Disable the schedule or delete the workflow: the pin stays where it is and moves
-by hand as before. A hand move must change the `run.sh` fallback in the same
-commit: `Lint` refuses a pin and a fallback that diverge. To go back to an older
-release, dispatch the same workflow with an explicit version input — the
-automatic path refuses to downgrade, the manual one does not.
-
-## Amendment (2026-12-09, release 0.11.13)
-
-This record's contract covers one more file. `run.sh` carries a fallback for
-`opencode_version` (`OC_VERSION_OPT`, used when `options.json` lacks the key); it
-trailed the pin — 2.4.4 while the pin was 2.4.5 — so a missing key installed a
-server older than the app ships. The workflow therefore also:
-
-- rewrites the `run.sh` fallback when it moves the pin, and refuses to start when
-  the two already disagree;
-- is covered by a `Lint` step, "Pin and run.sh fallback agree", which fails when
-  the two apps and the fallback diverge. The step sits inside the existing
-  `versions` job, so no required check is renamed.
-
-`DOCS.md` and `README.md` no longer carry a literal default: they point at the pin
-in `config.yaml`, because a version written by hand drifts from the one the app
-runs. Nothing else changes; the rollback above only gains the fallback constraint.
+by hand as before. To go back to an older release, dispatch the same workflow
+with an explicit version input — the automatic path refuses to downgrade, the
+manual one does not.
+The `run.sh` fallback constraint is in ADR-0033.
