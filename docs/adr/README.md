@@ -67,3 +67,4 @@ Four digits, assigned at creation, never reused. No file is deleted.
 | [0029](0029-review-gate-delta.md) | The review gate reviews only the delta since the previous receipt | accepted | 2026-12-06 |
 | [0030](0030-shell-rule-anchoring.md) | `shell` rules are matched at the start of the command, not by substring | accepted | 2026-12-06 |
 | [0031](0031-review-gate-prompt.md) | The accepted-risk list is a joined file, not prompt text | accepted | 2026-12-07 |
+| [0032](0032-coder-high-variant-trial.md) | `coder` runs on the `#high` variant, as a bounded production trial | accepted | 2026-12-09 |

@@ -1,6 +1,7 @@
 {
   "description": "Exécutant en écriture. Applique un changement précis dans le workspace, le dépôt de l'app ou la configuration Home Assistant, lance les contrôles, et rend un compte rendu. Ne commit pas, ne pousse pas, ne touche pas aux secrets. Les éditions sous `/config` demandent toujours confirmation, quelle que soit l'option `hardening_ask_config_edit`.",
   "mode": "subagent",
+  "model": "opencode-go/deepseek-v4.1-flash#high",
   "permissions": [
     { "action": "*", "resource": "*", "effect": "deny" },
     { "action": "read", "resource": "*", "effect": "allow" },
