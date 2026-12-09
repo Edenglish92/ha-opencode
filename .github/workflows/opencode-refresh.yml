@@ -59,6 +59,11 @@ jobs:
             echo "::error::The default is 'latest'; this workflow assumes a pinned version (ADR-0014)."
             exit 1
           fi
+          fallback="$(sed -n 's/^OC_VERSION_OPT=.*\.opencode_version \/\/ "\([^"]*\)".*$/\1/p' opencode_vscode/run.sh | head -n1)"
+          if [ -z "$fallback" ] || [ "$fallback" != "$current" ]; then
+            echo "::error::run.sh fallback (${fallback:-?}) differs from the pinned default (${current:-?})"
+            exit 1
+          fi
 
           if [ -n "$WANTED" ]; then
             # Explicit human choice: any exact release is accepted, including an
@@ -66,8 +71,9 @@ jobs:
             target="$WANTED"
             release="$(curl -fsSL --max-time 20 "${OC_API}/tags/v${target}")"
           else
-            # Same rule as run.sh (ADR-0017): /releases/latest still points at
-            # the V1 line, so take the highest stable v2.x of the list.
+            # Same rule as run.sh (ADR-0017): do not trust the API "latest"
+            # marker, which has already pointed at the V1 line. Take the
+            # highest stable v2.x of the list.
             list="$(curl -fsSL --max-time 20 "${OC_API}?per_page=100")"
             target="$(printf '%s' "$list" | jq -r '
               [ .[] | select(.draft == false and .prerelease == false)
@@ -148,6 +154,14 @@ jobs:
             }
           done
 
+          # The fallback in run.sh is the value used when options.json lacks the
+          # key: it must follow the pin, and Lint asserts they agree.
+          sed -i "s|\.opencode_version // \"${CURRENT_OC}\"|.opencode_version // \"${TARGET_OC}\"|" opencode_vscode/run.sh
+          grep -q "\.opencode_version // \"${TARGET_OC}\"" opencode_vscode/run.sh || {
+            echo "::error::Could not align the run.sh fallback with ${TARGET_OC}"
+            exit 1
+          }
+
           # Lint requires the component version to equal the app version.
           manifest="integrations/opencode_assist/manifest.json"
           jq --arg v "$next" '.version = $v' "$manifest" > "$manifest.new"
@@ -196,6 +210,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add opencode_vscode/config.yaml opencode_vscode_ro/config.yaml \
+                  opencode_vscode/run.sh \
                   CHANGELOG.md opencode_vscode/CHANGELOG.md opencode_vscode_ro/CHANGELOG.md \
                   integrations/opencode_assist/manifest.json
           if git diff --cached --quiet; then

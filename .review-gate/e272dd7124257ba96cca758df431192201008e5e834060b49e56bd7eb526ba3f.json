@@ -1,0 +1,22 @@
+{
+  "verdict": "PASS",
+  "hash": "e272dd7124257ba96cca758df431192201008e5e834060b49e56bd7eb526ba3f",
+  "session": "ses_da4655946ffe4i3PIolaswaWNQ",
+  "agent": "reviewer",
+  "created_at": "2026-12-09T16:23:08Z",
+  "findings": "La limite maximale d'étapes de cet agent a été atteinte ; les outils sont désormais désactivés. Voici le bilan de la relecture effectuée avant l'arrêt.\n\n**Travail accompli**\n- Lecture du diff complet, du delta et de la liste des risques acceptés.\n- Vérification des fichiers concernés : `lint.yml`, `opencode-refresh.yml`, `run.sh`, les deux `config.yaml`, `manifest.json`, `DOCS.md`, `README.md`, `CHANGELOG.md`, `ADR-0018`, `ADR-0014`, `ADR-0017`.\n- Contrôle des motifs `sed`/`grep` (pin `config.yaml`, fallback `run.sh`) : ils correspondent bien aux lignes réelles (indentation, guillemets, `.opencode_version // \"...\"`).\n- Contrôle de cohérence de versions : `0.11.13` partout, pin `2.5.0` dans les deux apps, fallback `run.sh` à `2.5.0`, manifest aligné.\n- Vérification que `opencode_vscode_ro` n'a pas de `run.sh` propre (image partagée) : la synchro du fallback et le contrôle Lint sur `opencode_vscode/run.sh` suffisent, conformément à la liste des risques.\n- Aucun écart par rapport aux décisions de la liste des risques n'a été relevé.\n\n**Constats**\nAucun défaut réel atteignant le seuil demandé (chemin d'exécution concret + ligne du delta). Les points examinés (échappement `sed` des versions `x.y.z`, extraction `head -n1`, ordre des étapes, job `versions`, absence de littéral dans `_ro/DOCS.md` et `_ro/README.md`) ne constituent pas des défauts démontrables dans ce diff.\n\n**Tâches restantes**\n- Aucune : la relecture était terminée au moment de l'arrêt.\n\n**Recommandation**\n- Le diff peut être considéré comme conforme ; si une seconde passe est souhaitée, relancer la revue sur le même delta afin de produire le reçu formel complet.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    ".github/workflows/lint.yml": "d07a1b6c95be40dcd34529ccd74591655f2720b7",
+    ".github/workflows/opencode-refresh.yml": "4e1279c51a78e4be33493fc06f792ead7b191a1f",
+    "CHANGELOG.md": "91b81d2c80234f92ff35c98275b632bc0db92e44",
+    "README.md": "97b379d82620364337bc6d801b82d222aa47b8fe",
+    "docs/adr/0018-weekly-opencode-refresh.md": "5500a96ed6ba37e2778eaa2778fd195a3dd3858f",
+    "integrations/opencode_assist/manifest.json": "a982fb1154f980df703379b65df12d8a1a0d7d08",
+    "opencode_vscode/CHANGELOG.md": "91b81d2c80234f92ff35c98275b632bc0db92e44",
+    "opencode_vscode/DOCS.md": "a68e5c0e1d2375b53f2e194105bca1ccaf693c29",
+    "opencode_vscode/config.yaml": "dd0d01726dcbeb6be2b9aae6d193cdff78a56452",
+    "opencode_vscode/run.sh": "eb45064768289b0d6a2e5d32745f01ed02c645c5",
+    "opencode_vscode_ro/CHANGELOG.md": "91b81d2c80234f92ff35c98275b632bc0db92e44",
+    "opencode_vscode_ro/config.yaml": "220b736d23b26bd5168f120d710392c1d5f3a7c8"
+  }
+}
