@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.11.13
+
+- OpenCode: pinned default 2.4.5 → 2.5.0 (MCP connection pooling across
+  directories, stricter `plugin.use` for Git and URL wildcards; no config
+  migration in the upstream 2.5.0 release notes). ADR: 0014, 0018.
+- `run.sh`: the fallback version now equals the pinned default (2.5.0) instead
+  of trailing it at 2.4.4, so an `options.json` without the key no longer
+  installs a server older than the app ships.
+- `run.sh`: the comment on the `latest` channel no longer claims that
+  `/releases/latest` still designates the V1 line — measured false on
+  2026-12-09; picking the highest stable `v2.x` from the list is unchanged
+  (ADR-0017).
+- `DOCS.md`, `README.md`: the default is no longer written by hand; they point
+  at the pin in `config.yaml`, so a weekly refresh cannot leave them behind (a
+  version is computed, not written).
+- `.github/workflows/opencode-refresh.yml`: the weekly refresh moves the
+  `run.sh` fallback with the pin and refuses to run when they disagree;
+  `Lint` fails when the pin, the read-only app and the fallback diverge.
+
 ## 0.11.12
 
 - **`coder` en `#high`** : essai borné en production, relevé du benchmark du

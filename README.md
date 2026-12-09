@@ -102,7 +102,7 @@ Administrators only by default. One OpenCode session per HA conversation (6 h TT
 | `opencode_password` | — | **Required.** Basic auth password for the OpenCode API, at least 16 characters. |
 | `public_url` | — | Public URL used by `opencode-pair` to build pairing links. |
 | `ha_mcp_url` | — | Full URL of a remote `ha-mcp` server (contains a token, stored privately). |
-| `opencode_version` | `2.4.4` | OpenCode version to install, or `latest` (highest stable v2 release). |
+| `opencode_version` | pinned in `config.yaml` | OpenCode version to install, or `latest` (highest stable v2 release). |
 | `default_agent` | `plan` | Default agent written to `opencode.json`. Empty leaves the key unchanged. |
 | `default_model` | — | Default model id, e.g. `opencode-go/deepseek-v4.1-flash`. Empty leaves the key unchanged. |
 | `hardening_deny_secrets` | `true` | Deny reading and editing `secrets.yaml`, `.storage` and the listed `/data` paths (options, OpenCode config/state, credentials, history; the broad `/data` permission is a guardrail, not a boundary); deny shell commands that mention those paths or the app's credential files (`~/.config/opencode`, `~/.local/share/opencode`, `~/.vscode/cli`, `~/.copilot`, `~/.git-credentials`, `~/.opencode-client.env`); disable the `grep` tool. The critical ones are also written as non-overridable policies. Disabling stops writing the rules; the rules already written stay in `opencode.json` and must be removed manually (an identical user rule cannot be told apart). |
