@@ -1,0 +1,12 @@
+{
+  "verdict": "PASS",
+  "hash": "f52ac6155e592e9d3a55a349f9dabf7de950cd71c7432a90d8c87427a374cbba",
+  "session": "ses_d98949573ffeb9wBAKBSSfx7SZ",
+  "agent": "reviewer",
+  "created_at": "2026-12-11T23:26:14Z",
+  "findings": "Constat sur le delta (`review-gate-delta.AFPKWY`), sauf mention contraire ; aucun constat bloquant.\n\n1. `docs/adr/0034-memory-commit-writer.md:16` — **à corriger** — L'ADR fixe des chemins relatifs (`PLAN-ADDON.md`, `MEMORY/INDEX.md`) sans fixer le dépôt ni le cwd du wrapper ; or le contexte (:10) situe la mémoire dans `/share/opencode` alors que le seul accès git décrit est confiné à `/share/ha-opencode`. Lancé depuis le répertoire du `git-writer`, le wrapper commite dans le dépôt add-on ou échoue sur « chemin absent » ; le dépôt racine manque aussi à la liste « Still to settle ».\n\n2. `docs/adr/0034-memory-commit-writer.md:18` — **à corriger** — Précondition « `§` obligatoire » alors que l'allowlist (:16) inclut `MEMORY/QUESTIONS.md` et `MEMORY/eval/**`, qui ne se rattachent pas nécessairement à une section de `PLAN-ADDON.md`. Un commit légitime sur ces chemins pourtant autorisés est refusé : une partie de l'allowlist devient inutilisable. Cas limite non traité.\n\n3. `docs/adr/0034-memory-commit-writer.md:35` — **mineur** — Le rollback supprime « its `shell allow` entry », mais la Decision ne crée ni ne nomme cette entrée, ni l'agent qui la détient. La frontière de permission reste indéfinie ; `review-gate-risks.txt` rappelle qu'une entrée d'agent vaut pour les deux profils, donc l'octroi doit être explicite.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "docs/adr/0034-memory-commit-writer.md": "1384a1ea2463f45f9ef95913501ac05a8bfc4ff5",
+    "docs/adr/README.md": "27296ce677854ff6de9e4cd86703513de140ef66"
+  }
+}
