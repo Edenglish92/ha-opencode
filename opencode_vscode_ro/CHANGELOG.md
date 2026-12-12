@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.11.14
+
+- **Nouveau wrapper `memory-writer`** : chemin d'écriture git dédié à la
+  mémoire locale (`/share/opencode`), livré avec l'agent `memory-writer` (option
+  `memory_writer_agent_enabled`, `true` en profil standard, `false` en `_ro`) et
+  un seul `shell allow`, la commande **littérale**
+  `/etc/memory-writer.sh --message-file /tmp/opencode/memory-commit-msg.md` :
+  chemin de message fixe, agent sans `--dry-run`, et toute adjonction
+  (`; git push`, `$(id)`) rend la chaîne non correspondante et tombe sur le deny
+  global. ADR: 0034.
+- L'allowlist est fixe dans le script (`PLAN-ADDON.md`, `MEMORY/INDEX.md`,
+  `MEMORY/QUESTIONS.md`, `MEMORY/eval`) : aucune option de fichier, tout autre
+  chemin est refusé. Le wrapper refuse un distant, une branche autre que
+  `master`, un HEAD détaché, un index sale, un `.git` en fichier, un dépôt
+  imbriqué et un message sans `docs(memory):` ni §.
+- **Route `memory-writer`** : l'`orchestrator` peut adresser l'agent
+  (`subagent`, ressource `memory-writer`) ; la route est filtrée par
+  `gate_subagents` et disparaît quand `memory_writer_agent_enabled` est `false`.
+  ADR: 0034.
+- Sans réseau : aucun chemin de push, `git remote` seulement lu (et refusé s'il
+  apparaît) ; hooks neutralisés (`core.hooksPath=/dev/null`, `--no-verify`) et
+  config locale refusée (`filter.*`, `include`, `pager.*`, `credential.*`,
+  `core.*` exécutants, `core.worktree`), en plus de
+  `GIT_CONFIG_GLOBAL=/dev/null` et `GIT_CONFIG_NOSYSTEM=1`.
+- `scripts/test-memory-writer.sh` : 79 assertions (interface, préconditions,
+  allowlist, config locale, réseau absent, dry-run, hooks) ; exécuté par le job
+  `Writer agents gated`. `scripts/check-writer-agents.sh` vérifie l'agent, le
+  wrapper, l'image, l'option et la fusion `run.sh`.
+
 ## 0.11.13
 
 - OpenCode: pinned default 2.4.5 → 2.5.0 (MCP connection pooling across

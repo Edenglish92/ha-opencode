@@ -56,11 +56,13 @@ COPY config/ha-writer-agent.json /etc/ha-writer-agent.json
 COPY config/git-writer-agent.json /etc/git-writer-agent.json
 COPY config/github-writer-agent.json /etc/github-writer-agent.json
 COPY config/docs-checker-agent.json /etc/docs-checker-agent.json
+COPY config/memory-writer-agent.json /etc/memory-writer-agent.json
 COPY github-api.sh /etc/github-api.sh
 COPY git-writer.sh /etc/git-writer.sh
+COPY memory-writer.sh /etc/memory-writer.sh
 COPY review-gate.sh /etc/review-gate.sh
 COPY review-gate-risks.txt /etc/review-gate-risks.txt
 COPY run.sh /run.sh
-RUN chmod +x /run.sh /etc/git-writer.sh /etc/github-api.sh /etc/review-gate.sh
+RUN chmod +x /run.sh /etc/git-writer.sh /etc/memory-writer.sh /etc/github-api.sh /etc/review-gate.sh
 
 CMD ["/run.sh"]

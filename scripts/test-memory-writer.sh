@@ -1,0 +1,867 @@
+#!/usr/bin/env bash
+# Test hermetique de /etc/memory-writer.sh (ADR-0034) :
+#   - interface : --help sort en 0, --message-file est obligatoire (code 2 sans
+#     lui), et les arguments inconnus sont refuses — dont les options de fichier
+#     de git-writer (--file, --branch) et tout chemin de push, qui n'a aucun
+#     sens dans un wrapper commit-only ;
+#   - preconditions : depot absent, branche courante differente de master, HEAD
+#     detache, `.git` en fichier (gitdir externe), distant present, configuration
+#     locale executante ou detournante (filter.* dans .git/config et dans
+#     .git/config.worktree, core.worktree),
+#     message absent/vide/sans `docs(memory):`/sans §, index deja sale, diff
+#     vide — chaque refus laisse le depot sans commit ;
+#   - allowlist : seuls PLAN-ADDON.md, MEMORY/INDEX.md, MEMORY/QUESTIONS.md et
+#     MEMORY/eval entrent dans le commit ; MEMORY/journal/**, secrets.yaml et un
+#     fichier quelconque ne sont jamais indexes, meme presents dans le depot ;
+#     MEMORY/QUESTIONS.md absent est ignore ; un lien symbolique a la place d'une
+#     entree est refuse, et un depot imbrique sous MEMORY/eval aussi (gitlink :
+#     `git add` sort en 0 et son contenu n'entre pas dans le commit) ;
+#   - MEMORY/eval est exerce reellement : modification, creation et suppression
+#     (non stagee) entrent dans le commit ; un .gitignore qui masquerait un
+#     fichier ne peut pas produire un succes partiel silencieux ;
+#   - cas nominal : un commit, auteur `memory writer <memory-writer@localhost>`,
+#     sortie du wrapper avec SHA et `remote: absent`, depot toujours sans
+#     distant ;
+#   - dry-run : les commandes sont imprimees, aucun commit, index inchange ;
+#   - hooks pre-commit ET post-commit executables deposes dans le depot : aucun
+#     temoin n'apparait (core.hooksPath=/dev/null ; --no-verify ne suffirait pas
+#     pour post-commit) ;
+#   - absence de reseau et neutralisation de la config git : preuve statique sur
+#     le texte du wrapper (GIT_CONFIG_GLOBAL/GIT_CONFIG_NOSYSTEM, les cinq
+#     options de GIT_SAFE, aucune invocation de git hors GIT_SAFE, et les
+#     sous-commandes distantes — push, fetch, pull, clone, ls-remote,
+#     send-email — cherchees comme mots, sans prefixe `git `) ;
+#   - check_no_partial_commit : son appel est verifie statiquement, APRES la
+#     ligne de commit. C'est une defense en profondeur dont la branche d'echec
+#     n'est pas atteignable par un test deterministe (voir le commentaire du
+#     cas dans le fichier).
+# Aucun commit hors des depots temporaires crees par le test.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+wrapper="$(pwd)/opencode_vscode/memory-writer.sh"
+mkdir -p /tmp/opencode
+tmpdir="$(mktemp -d /tmp/opencode/memory-writer-test.XXXXXX)"
+trap 'rm -rf "$tmpdir"' EXIT
+mkdir -p "$tmpdir/home"
+export HOME="$tmpdir/home"
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+# Le test pose GIT_CONFIG_GLOBAL=/dev/null, comme le wrapper : aucune config
+# globale n'est lue. Ce fichier n'est donc pas la source de l'identite (les
+# depots de test posent user.* en local, et le wrapper passe -c) ; il rend
+# seulement visible une regression qui relirait la config globale.
+cat > "$tmpdir/home/.gitconfig" <<'EOF'
+[user]
+	name = test-global
+	email = test-global@example.invalid
+EOF
+
+# Copie de travail : le wrapper livre cd /share/opencode et HOME=/data/home ; en
+# CI le depot de test est ailleurs. La copie ne change que les lignes REPO et
+# HOME, le reste du script teste est identique. Le PATH epingle du wrapper est
+# conserve (c'est lui qui rend un faux binaire inutile).
+make_wrapper() {
+  local out="$1" repo="$2"
+  awk -v repo="$repo" -v home="$tmpdir/home" '
+    $0 == "REPO=/share/opencode" { print "REPO=" repo; next }
+    $0 == "HOME=/data/home" { print "HOME=" home; next }
+    { print }' "$wrapper" > "$out"
+  chmod +x "$out"
+  grep -Fq "REPO=$repo" "$out" || { echo "erreur: copie du wrapper sans REPO" >&2; exit 1; }
+  grep -Fq "HOME=$tmpdir/home" "$out" || { echo "erreur: copie du wrapper sans HOME temporaire" >&2; exit 1; }
+  if grep -Eq '^[[:space:]]*HOME=/data/home' "$out"; then
+    echo "erreur: copie du wrapper dependant de /data/home" >&2
+    exit 1
+  fi
+}
+
+# Derniere copie preparee (evite de lancer make_wrapper en sous-shell).
+W=""
+wrapper_for() {
+  W="$tmpdir/w-$1.sh"
+  make_wrapper "$W" "$2"
+}
+
+fail=0
+ok() { printf 'ok: %s\n' "$1"; }
+ko() { printf 'erreur: %s\n' "$1" >&2; fail=1; }
+
+run_ok() {
+  local desc="$1"
+  shift
+  if "$@" >"$tmpdir/out" 2>"$tmpdir/err"; then
+    ok "$desc"
+  else
+    ko "$desc (rc non nul)"
+    sed 's/^/  /' "$tmpdir/err" >&2
+  fi
+}
+
+run_fail() {
+  local desc="$1"
+  shift
+  if "$@" >"$tmpdir/out" 2>"$tmpdir/err"; then
+    ko "$desc (aurait du echouer)"
+  else
+    ok "$desc"
+  fi
+}
+
+# Echec attendu, avec un motif present sur stderr : sans le motif, un refus
+# pour une autre raison passerait pour le bon.
+run_fail_msg() {
+  local desc="$1" pattern="$2"
+  shift 2
+  if "$@" >"$tmpdir/out" 2>"$tmpdir/err"; then
+    ko "$desc (aurait du echouer)"
+  elif grep -qF -- "$pattern" "$tmpdir/err"; then
+    ok "$desc"
+  else
+    ko "$desc (message attendu absent: $pattern)"
+    sed 's/^/  /' "$tmpdir/err" >&2
+  fi
+}
+
+commit_count() { git -C "$1" rev-list --count HEAD; }
+
+# Depot de test standard : master, un commit initial, l'allowlist complete et
+# AUCUN distant — c'est justement l'absence de distant qui est testee.
+new_repo() {
+  local dir="$1" branch="${2:-master}" with_questions="${3:-yes}"
+  git init -q -b "$branch" "$dir"
+  git -C "$dir" config user.email test@example.invalid
+  git -C "$dir" config user.name test
+  mkdir -p "$dir/MEMORY/eval"
+  printf 'plan initial\n' > "$dir/PLAN-ADDON.md"
+  printf 'index initial\n' > "$dir/MEMORY/INDEX.md"
+  if [ "$with_questions" = yes ]; then
+    printf 'questions initiales\n' > "$dir/MEMORY/QUESTIONS.md"
+  fi
+  printf 'eval initiale\n' > "$dir/MEMORY/eval/case.md"
+  git -C "$dir" add -A
+  git -C "$dir" commit -qm init
+}
+
+# Fichiers de message, ecrits une fois : le corps porte un § (condition 4).
+msg_ok="$tmpdir/msg-ok.txt"
+msg_no_prefix="$tmpdir/msg-sans-prefixe.txt"
+msg_no_section="$tmpdir/msg-sans-section.txt"
+msg_empty="$tmpdir/msg-vide.txt"
+msg_missing="$tmpdir/msg-absent.txt"
+printf 'docs(memory): decision test\n\nVoir PLAN-ADDON.md §2.38.\n' > "$msg_ok"
+printf 'decision sans prefixe\n\nVoir PLAN-ADDON.md §2.38.\n' > "$msg_no_prefix"
+printf 'docs(memory): decision test\n\nSans reference de section.\n' > "$msg_no_section"
+: > "$msg_empty"
+
+# --- interface -------------------------------------------------------------
+baserepo="$tmpdir/repo-base"
+new_repo "$baserepo"
+wrapper_for base "$baserepo"
+
+run_ok "--help sort en 0" "$W" --help
+grep -q '^usage: memory-writer.sh --message-file' "$tmpdir/err" \
+  || ko "--help: usage absent de la sortie"
+
+# Les options de fichier et de push de git-writer n'existent pas ici : elles
+# doivent etre refusees comme arguments inconnus, pas ignorees.
+run_fail_msg "argument inconnu --push" "argument inconnu: --push" \
+  "$W" --message-file "$msg_ok" --push
+run_fail_msg "argument inconnu --branch" "argument inconnu: --branch" \
+  "$W" --branch master --message-file "$msg_ok"
+run_fail_msg "argument inconnu --file" "argument inconnu: --file" \
+  "$W" --message-file "$msg_ok" --file PLAN-ADDON.md
+run_fail_msg "argument inconnu --message" "argument inconnu: --message" \
+  "$W" --message test
+
+# --message-file obligatoire : usage puis code 2 (et non 1 comme un refus).
+for args in "" "--dry-run"; do
+  set +e
+  # shellcheck disable=SC2086  # decoupage volontaire des deux cas
+  "$W" $args >"$tmpdir/out" 2>"$tmpdir/err"
+  missing_rc=$?
+  set -e
+  if [ "$missing_rc" -eq 2 ]; then
+    ok "sans --message-file (${args:-aucun argument}): code 2"
+  else
+    ko "sans --message-file (${args:-aucun argument}): code $missing_rc (2 attendu)"
+    sed 's/^/  /' "$tmpdir/err" >&2
+  fi
+done
+
+# --- fichier de message ----------------------------------------------------
+msgrepo="$tmpdir/repo-message"
+new_repo "$msgrepo"
+wrapper_for message "$msgrepo"
+printf 'modif message\n' >> "$msgrepo/PLAN-ADDON.md"
+msg_base="$(commit_count "$msgrepo")"
+run_fail_msg "message absent" "fichier de message introuvable" \
+  "$W" --message-file "$msg_missing"
+run_fail_msg "message vide" "fichier de message vide" \
+  "$W" --message-file "$msg_empty"
+run_fail_msg "message sans docs(memory):" "sans prefixe 'docs(memory):'" \
+  "$W" --message-file "$msg_no_prefix"
+run_fail_msg "message sans §" "sans reference '§'" \
+  "$W" --message-file "$msg_no_section"
+if [ "$(commit_count "$msgrepo")" = "$msg_base" ]; then
+  ok "message refuse: aucun commit cree"
+else
+  ko "message refuse: un commit a ete cree"
+fi
+
+# --- preconditions de depot ------------------------------------------------
+branchrepo="$tmpdir/repo-branche"
+new_repo "$branchrepo" feat/x
+wrapper_for branche "$branchrepo"
+printf 'modif branche\n' >> "$branchrepo/PLAN-ADDON.md"
+branch_base="$(commit_count "$branchrepo")"
+if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+  ko "branche feat/x (aurait du echouer)"
+elif grep -qF 'feat/x' "$tmpdir/err" && grep -qF 'master' "$tmpdir/err"; then
+  ok "branche feat/x: refus nommant la branche courante et master"
+else
+  ko "branche feat/x: message de refus attendu absent"
+  sed 's/^/  /' "$tmpdir/err" >&2
+fi
+if [ "$(commit_count "$branchrepo")" = "$branch_base" ]; then
+  ok "branche feat/x: aucun commit"
+else
+  ko "branche feat/x: un commit a eu lieu"
+fi
+
+detrepo="$tmpdir/repo-detache"
+new_repo "$detrepo"
+git -C "$detrepo" checkout -q --detach
+wrapper_for detache "$detrepo"
+printf 'modif detache\n' >> "$detrepo/PLAN-ADDON.md"
+det_base="$(commit_count "$detrepo")"
+run_fail_msg "HEAD detache" "HEAD detache" "$W" --message-file "$msg_ok"
+if [ "$(commit_count "$detrepo")" = "$det_base" ]; then
+  ok "HEAD detache: aucun commit"
+else
+  ko "HEAD detache: un commit a eu lieu"
+fi
+
+# .git en fichier : gitdir externe. check_repo refuse avant toute lecture de
+# configuration, car $REPO/.git/config serait le fichier de renvoi et la vraie
+# configuration (dans le gitdir) echapperait au controle. Refuser plutot que de
+# resoudre le gitdir : la memoire est un depot local ordinaire.
+gitdirrepo="$tmpdir/repo-gitdir"
+git init -q -b master --separate-git-dir "$tmpdir/gitdir-externe" "$gitdirrepo"
+git -C "$gitdirrepo" config user.email test@example.invalid
+git -C "$gitdirrepo" config user.name test
+mkdir -p "$gitdirrepo/MEMORY/eval"
+printf 'plan initial\n' > "$gitdirrepo/PLAN-ADDON.md"
+printf 'index initial\n' > "$gitdirrepo/MEMORY/INDEX.md"
+printf 'questions initiales\n' > "$gitdirrepo/MEMORY/QUESTIONS.md"
+printf 'eval initiale\n' > "$gitdirrepo/MEMORY/eval/case.md"
+git -C "$gitdirrepo" add -A
+git -C "$gitdirrepo" commit -qm init
+wrapper_for gitdir "$gitdirrepo"
+printf 'modif gitdir\n' >> "$gitdirrepo/PLAN-ADDON.md"
+gitdir_base="$(commit_count "$gitdirrepo")"
+if [ -f "$gitdirrepo/.git" ]; then
+  ok "gitdir externe: le depot de test a bien .git en fichier (cas valide)"
+else
+  ko "gitdir externe: .git n'est pas un fichier (test invalide)"
+fi
+run_fail_msg "gitdir externe (.git en fichier)" "depot a .git en fichier" \
+  "$W" --message-file "$msg_ok"
+if [ "$(commit_count "$gitdirrepo")" = "$gitdir_base" ]; then
+  ok "gitdir externe: aucun commit"
+else
+  ko "gitdir externe: un commit a eu lieu"
+fi
+
+remoterepo="$tmpdir/repo-distant"
+new_repo "$remoterepo"
+git init -q --bare "$tmpdir/distant.git"
+git -C "$remoterepo" remote add origin "$tmpdir/distant.git"
+wrapper_for distant "$remoterepo"
+printf 'modif distant\n' >> "$remoterepo/PLAN-ADDON.md"
+remote_base="$(commit_count "$remoterepo")"
+if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+  ko "distant present (aurait du echouer)"
+elif grep -qF 'distant present' "$tmpdir/err" && grep -qF 'origin' "$tmpdir/err"; then
+  ok "distant present: refus nommant origin"
+else
+  ko "distant present: message de refus attendu absent"
+  sed 's/^/  /' "$tmpdir/err" >&2
+fi
+if [ "$(commit_count "$remoterepo")" = "$remote_base" ]; then
+  ok "distant present: aucun commit"
+else
+  ko "distant present: un commit a eu lieu"
+fi
+
+# Index sale avant execution : le staging de l'utilisateur ne doit pas partir
+# dans le commit, et le refus doit nommer le premier intrus.
+dirtyrepo="$tmpdir/repo-index-sale"
+new_repo "$dirtyrepo"
+wrapper_for index-sale "$dirtyrepo"
+printf 'hors allowlist\n' > "$dirtyrepo/extra.txt"
+git -C "$dirtyrepo" add extra.txt
+printf 'modif index sale\n' >> "$dirtyrepo/PLAN-ADDON.md"
+dirty_base="$(commit_count "$dirtyrepo")"
+if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+  ko "index sale (aurait du echouer)"
+elif grep -qF 'index non vide avant staging' "$tmpdir/err" \
+     && grep -qF 'extra.txt' "$tmpdir/err"; then
+  ok "index sale: refus avant staging, intrus nomme"
+else
+  ko "index sale: message de refus attendu absent"
+  sed 's/^/  /' "$tmpdir/err" >&2
+fi
+if [ "$(commit_count "$dirtyrepo")" = "$dirty_base" ]; then
+  ok "index sale: aucun commit"
+else
+  ko "index sale: un commit a eu lieu"
+fi
+if grep -qxF 'extra.txt' <<<"$(git -C "$dirtyrepo" diff --cached --name-only)"; then
+  ok "index sale: le staging de l'utilisateur est intact"
+else
+  ko "index sale: le wrapper a touche l'index de l'utilisateur"
+fi
+
+# Aucun des chemins de l'allowlist n'existe dans le depot : rien a commiter,
+# refus explicite plutot qu'un `git add` sur une liste vide.
+nopathrepo="$tmpdir/repo-sans-allowlist"
+git init -q -b master "$nopathrepo"
+git -C "$nopathrepo" config user.email test@example.invalid
+git -C "$nopathrepo" config user.name test
+printf 'readme\n' > "$nopathrepo/README.md"
+git -C "$nopathrepo" add README.md
+git -C "$nopathrepo" commit -qm init
+wrapper_for sans-allowlist "$nopathrepo"
+run_fail_msg "aucun chemin de l'allowlist present" "aucun chemin de l'allowlist" \
+  "$W" --message-file "$msg_ok"
+
+# Aucun chemin de l'allowlist modifie : diff vide, pas de commit.
+nodiffrepo="$tmpdir/repo-diff-vide"
+new_repo "$nodiffrepo"
+wrapper_for diff-vide "$nodiffrepo"
+nodiff_base="$(commit_count "$nodiffrepo")"
+run_fail_msg "diff vide" "diff vide" "$W" --message-file "$msg_ok"
+if [ "$(commit_count "$nodiffrepo")" = "$nodiff_base" ]; then
+  ok "diff vide: aucun commit"
+else
+  ko "diff vide: un commit a ete cree"
+fi
+
+# --- chemins hors allowlist presents dans le depot -------------------------
+# MEMORY/journal/**, secrets.yaml et NOTE.md existent mais ne doivent jamais
+# entrer dans le commit : l'allowlist est fixee dans le script, il n'y a pas
+# d'argument fichier.
+foreignrepo="$tmpdir/repo-hors-allowlist"
+new_repo "$foreignrepo"
+wrapper_for hors-allowlist "$foreignrepo"
+mkdir -p "$foreignrepo/MEMORY/journal"
+printf 'journal\n' > "$foreignrepo/MEMORY/journal/2026-12-11.md"
+printf 'secret\n' > "$foreignrepo/secrets.yaml"
+printf 'note\n' > "$foreignrepo/NOTE.md"
+printf 'modif allowlist\n' >> "$foreignrepo/PLAN-ADDON.md"
+if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+  ok "hors allowlist: le commit du fichier autorise passe"
+else
+  ko "hors allowlist: echec inattendu"
+  sed 's/^/  /' "$tmpdir/err" >&2
+fi
+foreign_files="$(git -C "$foreignrepo" show --name-only --format= HEAD)"
+if [ "$foreign_files" = "PLAN-ADDON.md" ]; then
+  ok "hors allowlist: le commit ne contient que PLAN-ADDON.md"
+else
+  ko "hors allowlist: contenu du commit inattendu: $foreign_files"
+fi
+foreign_tracked="$(git -C "$foreignrepo" ls-files)"
+case "$foreign_tracked" in
+  *MEMORY/journal/*|*secrets.yaml*|*NOTE.md*)
+    ko "hors allowlist: un chemin interdit est suivi par git ($foreign_tracked)"
+    ;;
+  *)
+    ok "hors allowlist: MEMORY/journal, secrets.yaml et NOTE.md restent non suivis"
+    ;;
+esac
+if [ -z "$(git -C "$foreignrepo" diff --cached --name-only)" ]; then
+  ok "hors allowlist: index vide apres le commit"
+else
+  ko "hors allowlist: un chemin interdit est encore stage"
+fi
+
+# MEMORY/QUESTIONS.md absent : ignore, pas d'erreur.
+noqrepo="$tmpdir/repo-sans-questions"
+new_repo "$noqrepo" master no
+wrapper_for sans-questions "$noqrepo"
+printf 'modif sans questions\n' >> "$noqrepo/PLAN-ADDON.md"
+if [ -e "$noqrepo/MEMORY/QUESTIONS.md" ]; then
+  ko "sans QUESTIONS.md: le depot de test le contient (test invalide)"
+fi
+if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+  ok "MEMORY/QUESTIONS.md absent: chemin ignore, le commit passe"
+else
+  ko "MEMORY/QUESTIONS.md absent: echec inattendu"
+  sed 's/^/  /' "$tmpdir/err" >&2
+fi
+if [ -z "$(git -C "$noqrepo" show --name-only --format= HEAD | grep -F 'MEMORY/QUESTIONS.md' || true)" ]; then
+  ok "MEMORY/QUESTIONS.md absent: absent du commit"
+else
+  ko "MEMORY/QUESTIONS.md absent: present dans le commit"
+fi
+
+# --- MEMORY/eval exerce reellement -----------------------------------------
+# Le repertoire de l'allowlist n'est pas qu'une entree : `git add -A -f --
+# MEMORY/eval` doit couvrir son contenu, creations comprises, et une suppression
+# non stagee doit etre enregistree par le commit.
+evalrepo="$tmpdir/repo-eval"
+new_repo "$evalrepo"
+wrapper_for eval "$evalrepo"
+printf 'eval modifiee\n' >> "$evalrepo/MEMORY/eval/case.md"
+mkdir -p "$evalrepo/MEMORY/eval/sub"
+printf 'nouvelle eval\n' > "$evalrepo/MEMORY/eval/sub/x.md"
+if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+  ok "MEMORY/eval: le commit passe avec une modification et une creation"
+else
+  ko "MEMORY/eval: echec inattendu sur modification + creation"
+  sed 's/^/  /' "$tmpdir/err" >&2
+fi
+eval_files="$(git -C "$evalrepo" show --name-only --format= HEAD | sort)"
+eval_expected="$(printf 'MEMORY/eval/case.md\nMEMORY/eval/sub/x.md\n' | sort)"
+if [ "$eval_files" = "$eval_expected" ]; then
+  ok "MEMORY/eval: modification et creation sont dans le commit"
+else
+  ko "MEMORY/eval: contenu du commit inattendu: $eval_files"
+fi
+# Suppression NON stagee : `rm` et non `git rm` (git rm stage la suppression, ce
+# que check_index_clean refuse a juste titre — comportement deja teste). C'est
+# l'etat que -A doit rattraper.
+rm -f "$evalrepo/MEMORY/eval/sub/x.md"
+if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+  ok "MEMORY/eval: le commit passe apres une suppression non stagee"
+else
+  ko "MEMORY/eval: echec inattendu apres suppression non stagee"
+  sed 's/^/  /' "$tmpdir/err" >&2
+fi
+if grep -qxF 'MEMORY/eval/sub/x.md' <<<"$(git -C "$evalrepo" show --name-only --format= HEAD)"; then
+  # Comportement exige : la suppression entre dans le commit. Sur git >= 2.0 un
+  # `add <repertoire>` simple la stage aussi ; c'est l'assertion dry-run qui
+  # epingle litteralement le -A, pas ce cas.
+  ok "MEMORY/eval: la suppression est enregistree par le commit"
+else
+  ko "MEMORY/eval: la suppression n'est pas dans le commit"
+fi
+if git -C "$evalrepo" ls-files --error-unmatch MEMORY/eval/sub/x.md >/dev/null 2>&1; then
+  ko "MEMORY/eval: le fichier supprime est encore suivi"
+else
+  ok "MEMORY/eval: le fichier supprime n'est plus suivi"
+fi
+
+# --- .gitignore sous MEMORY/eval : pas de succes partiel -------------------
+# case.md est rendu non suivi, puis ignore par MEMORY/eval/.gitignore ; il est
+# aussi modifie, et PLAN-ADDON.md avec lui. Avec -f le fichier ignore entre dans
+# le commit ; sinon le wrapper doit echouer, jamais annoncer un SHA en laissant
+# case.md dehors. L'assertion porte sur l'etat final, pas sur le message.
+ignrepo="$tmpdir/repo-gitignore"
+new_repo "$ignrepo"
+git -C "$ignrepo" rm -q --cached MEMORY/eval/case.md
+git -C "$ignrepo" commit -qm "case.md rendu non suivi"
+printf '*.md\n' > "$ignrepo/MEMORY/eval/.gitignore"
+printf 'modif ignoree\n' >> "$ignrepo/MEMORY/eval/case.md"
+printf 'modif plan\n' >> "$ignrepo/PLAN-ADDON.md"
+wrapper_for gitignore "$ignrepo"
+ign_head="$(git -C "$ignrepo" rev-parse HEAD)"
+ign_rc=0
+"$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err" || ign_rc=$?
+if [ "$ign_rc" -eq 0 ]; then
+  if grep -qF 'modif ignoree' <<<"$(git -C "$ignrepo" show HEAD:MEMORY/eval/case.md 2>/dev/null)"; then
+    ok "MEMORY/eval ignore par .gitignore: -f stage le fichier, il est dans le commit"
+  else
+    ko "MEMORY/eval ignore par .gitignore: succes annonce mais case.md reste dehors"
+  fi
+else
+  if grep -qF '[memory-writer] SHA:' "$tmpdir/out"; then
+    ko "MEMORY/eval ignore par .gitignore: echec apres avoir annonce un SHA"
+  elif [ "$(git -C "$ignrepo" rev-parse HEAD)" != "$ign_head" ]; then
+    ko "MEMORY/eval ignore par .gitignore: echec annonce mais un commit a ete cree"
+  else
+    ok "MEMORY/eval ignore par .gitignore: refus (rc=$ign_rc), aucun commit partiel"
+  fi
+fi
+
+# --- depot imbrique sous MEMORY/eval ---------------------------------------
+# Un sous-depot devient un gitlink : `git add -A -f -- MEMORY/eval` sort en 0,
+# le contenu du sous-depot n'entre pas dans le commit, et le wrapper annoncerait
+# un commit partiel. Refus explicite, nommant le .git trouve sous MEMORY/eval.
+nestedrepo="$tmpdir/repo-imbrique"
+new_repo "$nestedrepo"
+git init -q -b master "$nestedrepo/MEMORY/eval/sous"
+git -C "$nestedrepo/MEMORY/eval/sous" config user.email test@example.invalid
+git -C "$nestedrepo/MEMORY/eval/sous" config user.name test
+printf 'sous-depot\n' > "$nestedrepo/MEMORY/eval/sous/f.md"
+git -C "$nestedrepo/MEMORY/eval/sous" add -A
+git -C "$nestedrepo/MEMORY/eval/sous" commit -qm init
+printf 'modif imbriquee\n' >> "$nestedrepo/PLAN-ADDON.md"
+wrapper_for imbrique "$nestedrepo"
+nested_base="$(commit_count "$nestedrepo")"
+if [ -e "$nestedrepo/MEMORY/eval/sous/.git" ]; then
+  ok "depot imbrique: le depot de test a bien un .git sous MEMORY/eval"
+else
+  ko "depot imbrique: .git du sous-depot introuvable (test invalide)"
+fi
+run_fail_msg "depot imbrique sous MEMORY/eval" "depot imbrique sous MEMORY/eval: " \
+  "$W" --message-file "$msg_ok"
+if [ "$(commit_count "$nestedrepo")" = "$nested_base" ]; then
+  ok "depot imbrique: aucun commit"
+else
+  ko "depot imbrique: un commit a eu lieu"
+fi
+if [ -n "$(git -C "$nestedrepo" ls-files -- MEMORY/eval/sous)" ]; then
+  ko "depot imbrique: un gitlink a ete indexe"
+else
+  ok "depot imbrique: aucun gitlink indexe"
+fi
+
+# --- configuration locale dangereuse ---------------------------------------
+# filter.*.clean execute une commande : le wrapper doit refuser le depot, pas
+# se contenter des -c de GIT_SAFE.
+cfgrepo="$tmpdir/repo-config"
+new_repo "$cfgrepo"
+printf 'modif config\n' >> "$cfgrepo/PLAN-ADDON.md"
+cat >> "$cfgrepo/.git/config" <<'EOF'
+
+[filter "x"]
+	clean = /bin/true
+EOF
+wrapper_for config "$cfgrepo"
+cfg_base="$(commit_count "$cfgrepo")"
+if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+  ko "config locale [filter]: le depot aurait du etre refuse"
+elif grep -qF 'configuration locale interdite' "$tmpdir/err" \
+     && grep -qF 'filter' "$tmpdir/err"; then
+  ok "config locale [filter]: refus, section/cle nommee"
+else
+  ko "config locale [filter]: refus sans le message attendu"
+  sed 's/^/  /' "$tmpdir/err" >&2
+fi
+if [ "$(commit_count "$cfgrepo")" = "$cfg_base" ]; then
+  ok "config locale [filter]: aucun commit"
+else
+  ko "config locale [filter]: un commit a ete cree"
+fi
+
+# .git/config.worktree : git le lit des que extensions.worktreeConfig est vrai,
+# et il echappe a un controle limite a .git/config. Meme cle executante, meme
+# refus ; le message doit nommer le fichier fautif, pas seulement la section.
+wtcfgrepo="$tmpdir/repo-config-worktree"
+new_repo "$wtcfgrepo"
+printf 'modif worktree\n' >> "$wtcfgrepo/PLAN-ADDON.md"
+cat > "$wtcfgrepo/.git/config.worktree" <<'EOF'
+[filter "y"]
+	clean = /bin/true
+EOF
+wrapper_for config-worktree "$wtcfgrepo"
+wtcfg_base="$(commit_count "$wtcfgrepo")"
+if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+  ko "config locale .git/config.worktree [filter]: le depot aurait du etre refuse"
+elif grep -qF 'configuration locale interdite' "$tmpdir/err" \
+     && grep -qF '.git/config.worktree' "$tmpdir/err" \
+     && grep -qF 'filter' "$tmpdir/err"; then
+  ok "config locale .git/config.worktree [filter]: refus, fichier et section nommes"
+else
+  ko "config locale .git/config.worktree [filter]: refus sans le message attendu"
+  sed 's/^/  /' "$tmpdir/err" >&2
+fi
+if [ "$(commit_count "$wtcfgrepo")" = "$wtcfg_base" ]; then
+  ok "config locale .git/config.worktree: aucun commit"
+else
+  ko "config locale .git/config.worktree: un commit a ete cree"
+fi
+
+# core.worktree deplace l'arbre de travail : le contenu commite sous un nom de
+# l'allowlist pourrait venir d'ailleurs que du depot. La cle est refusee comme
+# les cles executantes ; le message doit la nommer.
+wtrepo="$tmpdir/repo-core-worktree"
+new_repo "$wtrepo"
+printf 'modif core.worktree\n' >> "$wtrepo/PLAN-ADDON.md"
+cat >> "$wtrepo/.git/config" <<EOF
+
+[core]
+	worktree = $wtrepo
+EOF
+wrapper_for core-worktree "$wtrepo"
+wt_base="$(commit_count "$wtrepo")"
+run_fail_msg "config locale core.worktree" "core.worktree" \
+  "$W" --message-file "$msg_ok"
+if [ "$(commit_count "$wtrepo")" = "$wt_base" ]; then
+  ok "config locale core.worktree: aucun commit"
+else
+  ko "config locale core.worktree: un commit a ete cree"
+fi
+
+# --- lien symbolique dans l'allowlist --------------------------------------
+# MEMORY/eval remplace par un lien vers un repertoire hors depot : le wrapper
+# doit refuser l'entree elle-meme (controle -L), sans stager ni commiter. Le
+# second garde-fou (realpath sous REPO_REAL) refuserait aussi ; l'assertion
+# porte sur le message du premier, pour qu'il ne soit pas contourne en silence.
+symrepo="$tmpdir/repo-lien"
+new_repo "$symrepo"
+mv "$symrepo/MEMORY/eval" "$tmpdir/eval-cible"
+ln -s "$tmpdir/eval-cible" "$symrepo/MEMORY/eval"
+printf 'modif lien\n' >> "$symrepo/PLAN-ADDON.md"
+wrapper_for lien "$symrepo"
+sym_base="$(commit_count "$symrepo")"
+if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+  ko "allowlist lien symbolique: le depot aurait du etre refuse"
+elif grep -qF 'est un lien symbolique: MEMORY/eval' "$tmpdir/err"; then
+  ok "allowlist lien symbolique: refus par le controle -L, entree fautive nommee"
+else
+  ko "allowlist lien symbolique: refus sans le message attendu"
+  sed 's/^/  /' "$tmpdir/err" >&2
+fi
+if [ "$(commit_count "$symrepo")" = "$sym_base" ]; then
+  ok "allowlist lien symbolique: aucun commit"
+else
+  ko "allowlist lien symbolique: un commit a ete cree"
+fi
+
+# --- cas nominal -----------------------------------------------------------
+nominal="$tmpdir/repo-nominal"
+new_repo "$nominal"
+wrapper_for nominal "$nominal"
+printf 'modif nominale\n' >> "$nominal/PLAN-ADDON.md"
+# Le wrapper est execute directement : son shebang (#!/bin/bash -p) est exerce.
+if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+  ok "nominal: commit cree"
+else
+  ko "nominal: echec inattendu"
+  sed 's/^/  /' "$tmpdir/err" >&2
+fi
+if [ "$(git -C "$nominal" log -1 --format=%s)" = "docs(memory): decision test" ]; then
+  ok "nominal: message du commit issu du fichier"
+else
+  ko "nominal: message du commit inattendu"
+fi
+if [ "$(git -C "$nominal" log -1 --format=%b)" = "Voir PLAN-ADDON.md §2.38." ]; then
+  ok "nominal: corps du message issu du fichier (section citee)"
+else
+  ko "nominal: corps du message inattendu"
+fi
+if [ "$(git -C "$nominal" log -1 --format='%an <%ae>')" = "memory writer <memory-writer@localhost>" ]; then
+  ok "nominal: auteur memory writer <memory-writer@localhost>"
+else
+  ko "nominal: auteur inattendu: $(git -C "$nominal" log -1 --format='%an <%ae>')"
+fi
+nominal_files="$(git -C "$nominal" show --name-only --format= HEAD)"
+if [ "$nominal_files" = "PLAN-ADDON.md" ]; then
+  ok "nominal: le commit ne contient que PLAN-ADDON.md"
+else
+  ko "nominal: contenu du commit inattendu: $nominal_files"
+fi
+grep -q '^\[memory-writer\] SHA: ' "$tmpdir/out" \
+  || ko "nominal: la sortie ne porte pas [memory-writer] SHA:"
+grep -q '^\[memory-writer\] remote: absent$' "$tmpdir/out" \
+  || ko "nominal: la sortie ne porte pas [memory-writer] remote: absent"
+grep -q 'fichiers: PLAN-ADDON.md' "$tmpdir/out" \
+  || ko "nominal: la sortie ne liste pas les fichiers du commit"
+if [ -z "$(git -C "$nominal" remote)" ]; then
+  ok "nominal: le depot n'a toujours aucun distant"
+else
+  ko "nominal: un distant est apparu"
+fi
+if [ -z "$(git -C "$nominal" status --porcelain)" ]; then
+  ok "nominal: plus rien a commiter apres le commit"
+else
+  ko "nominal: index ou arbre de travail encore modifie"
+fi
+
+# --- dry-run ---------------------------------------------------------------
+dryrepo="$tmpdir/repo-dry-run"
+new_repo "$dryrepo"
+wrapper_for dry-run "$dryrepo"
+printf 'modif dry-run\n' >> "$dryrepo/PLAN-ADDON.md"
+dry_head="$(git -C "$dryrepo" rev-parse HEAD)"
+run_ok "dry-run: sortie 0" "$W" --message-file "$msg_ok" --dry-run
+# Les chemins sont fixes : la ligne imprimee doit etre exactement l'allowlist
+# complete, pas un chemin fourni par l'appelant, avec la neutralisation GIT_SAFE
+# et le staging des suppressions (-A) et des fichiers ignores (-f).
+add_line="$(grep -m1 '^\[dry-run\] git ' "$tmpdir/out" || true)"
+add_expected='[dry-run] git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.pager=cat -c core.attributesFile=/dev/null --no-optional-locks --literal-pathspecs add -A -f -- PLAN-ADDON.md MEMORY/INDEX.md MEMORY/QUESTIONS.md MEMORY/eval'
+if [ "$add_line" = "$add_expected" ]; then
+  ok "dry-run: git add (GIT_SAFE, literal-pathspecs, -A -f) sur l'allowlist fixee"
+else
+  ko "dry-run: ligne git add inattendue: $add_line"
+fi
+grep -q 'commit --no-verify' "$tmpdir/out" \
+  || ko "dry-run: commit absent"
+grep -q 'core.hooksPath=/dev/null' "$tmpdir/out" \
+  || ko "dry-run: neutralisation des hooks absente"
+if [ "$(git -C "$dryrepo" rev-parse HEAD)" = "$dry_head" ]; then
+  ok "dry-run: aucun commit cree"
+else
+  ko "dry-run: un commit a ete cree"
+fi
+if [ -z "$(git -C "$dryrepo" diff --cached --name-only)" ]; then
+  ok "dry-run: index inchange"
+else
+  ko "dry-run: l'index a ete modifie"
+fi
+
+# --- hooks neutralises -----------------------------------------------------
+# Deux hooks sont deposes, chacun ecrivant un temoin : pre-commit sort en 1
+# (saute par --no-verify) et post-commit sort en 0 (que --no-verify ne saute
+# PAS : seul core.hooksPath=/dev/null l'empeche). Signaux verifies separement :
+# temoins absents, et un seul commit ajoute.
+hookrepo="$tmpdir/repo-hook"
+new_repo "$hookrepo"
+pre_marker="$tmpdir/hook-temoin-pre-commit"
+post_marker="$tmpdir/hook-temoin-post-commit"
+rm -f "$pre_marker" "$post_marker"
+cat > "$hookrepo/.git/hooks/pre-commit" <<EOF
+#!/bin/sh
+printf 'execute\n' > "$pre_marker"
+exit 1
+EOF
+chmod +x "$hookrepo/.git/hooks/pre-commit"
+cat > "$hookrepo/.git/hooks/post-commit" <<EOF
+#!/bin/sh
+printf 'execute\n' > "$post_marker"
+exit 0
+EOF
+chmod +x "$hookrepo/.git/hooks/post-commit"
+printf 'modif hook\n' >> "$hookrepo/PLAN-ADDON.md"
+wrapper_for hook "$hookrepo"
+hook_base="$(commit_count "$hookrepo")"
+if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+  ok "hooks: le commit passe malgre pre-commit et post-commit executables"
+else
+  ko "hooks: le commit a echoue (un hook a ete execute)"
+  sed 's/^/  /' "$tmpdir/err" >&2
+fi
+if [ -e "$pre_marker" ]; then
+  ko "hook pre-commit: temoin present (le hook a ete execute)"
+else
+  ok "hook pre-commit: temoin absent (--no-verify + core.hooksPath=/dev/null)"
+fi
+if [ -e "$post_marker" ]; then
+  ko "hook post-commit: temoin present (core.hooksPath non neutralise ?)"
+else
+  ok "hook post-commit: temoin absent (core.hooksPath=/dev/null, pas --no-verify)"
+fi
+if [ "$(commit_count "$hookrepo")" = "$((hook_base + 1))" ]; then
+  ok "hooks: un seul commit ajoute"
+else
+  ko "hooks: nombre de commits inattendu"
+fi
+
+# --- absence de reseau : preuve statique -----------------------------------
+# Aucune commande reseau dans le wrapper. Les sous-commandes git qui parlent a un
+# distant sont cherchees comme MOTS, sans prefixe `git ` : `"${GIT_SAFE[@]}"
+# fetch` ou `command push` les declencheraient aussi, et un `git push` litteral
+# ne verrait pas la premiere forme. Les outils reseau directs (curl, wget, nc)
+# sont cherches comme mots pour la meme raison : le litteral 'nc ' matchait
+# 'donc '. `remote` n'est pas banni : `git remote` est lu pour exiger qu'aucun
+# distant n'existe.
+net_hits=""
+for sub in push fetch pull clone ls-remote send-email; do
+  if grep -Eq "(^|[^[:alnum:]_-])${sub}([^[:alnum:]_-]|\$)" "$wrapper"; then
+    net_hits="$net_hits [$sub]"
+  fi
+done
+for tool in curl wget nc; do
+  if grep -Eq "(^|[^[:alnum:]_-])${tool}([^[:alnum:]_-]|\$)" "$wrapper"; then
+    net_hits="$net_hits [$tool]"
+  fi
+done
+if [ -z "$net_hits" ]; then
+  ok "absence de reseau: aucune sous-commande distante ni outil reseau dans le wrapper"
+else
+  ko "absence de reseau: motif(s) trouve(s):$net_hits"
+fi
+
+# --- configuration git neutralisee : preuve statique -----------------------
+# Le texte du wrapper doit porter les deux coupures d'environnement et les cinq
+# options de GIT_SAFE : les cas fonctionnels n'exercent que celles qu'un depot
+# de test declenche, pas la neutralisation complete (pager, fsmonitor,
+# attributesFile, --no-optional-locks).
+# Les deux coupures sont epinglees sur leur ligne `export`, pas sur le texte
+# libre : les commentaires d'en-tete nomment les memes variables et suffiraient
+# a faire passer l'assertion alors que l'export aurait disparu.
+if grep -Eq '^export GIT_CONFIG_GLOBAL=/dev/null$' "$wrapper"; then
+  ok "config git: GIT_CONFIG_GLOBAL=/dev/null exporte"
+else
+  ko "config git: GIT_CONFIG_GLOBAL=/dev/null non exporte par le wrapper"
+fi
+if grep -Eq '^export .*GIT_CONFIG_NOSYSTEM=1$' "$wrapper"; then
+  ok "config git: GIT_CONFIG_NOSYSTEM=1 exporte"
+else
+  ko "config git: GIT_CONFIG_NOSYSTEM=1 non exporte par le wrapper"
+fi
+safe_line="$(grep -m1 '^GIT_SAFE=(' "$wrapper" || true)"
+if [ -n "$safe_line" ]; then
+  ok "config git: tableau GIT_SAFE declare"
+else
+  ko "config git: tableau GIT_SAFE introuvable dans le wrapper"
+fi
+for opt in 'core.hooksPath=/dev/null' 'core.fsmonitor=false' 'core.pager=cat' 'core.attributesFile=/dev/null' '--no-optional-locks'; do
+  if grep -Fq -- "$opt" <<<"$safe_line"; then
+    ok "config git: GIT_SAFE porte $opt"
+  else
+    ko "config git: GIT_SAFE ne porte pas $opt"
+  fi
+done
+
+# Toute invocation de git doit passer par "${GIT_SAFE[@]}" : un `git` nu
+# echapperait aux -c (hooks, pager, fsmonitor, attributesFile). Un simple
+# comptage de `git ` serait faux — commentaires et messages d'erreur en
+# contiennent —, donc on retire les commentaires (y compris indentés), la
+# definition du tableau et les chaines entre guillemets, puis tout `git` restant
+# comme mot de commande est un echec. Ce test est plus strict que « aucune ligne
+# ne commence par un espace suivi de git » : il attrape aussi `x=1 + git ...` et
+# `then git ...`.
+if grep -Fq -- '=git ' "$wrapper"; then
+  ko "config git: ligne contenant '=git ' (invocation hors GIT_SAFE)"
+else
+  ok "config git: aucune ligne ne contient '=git '"
+fi
+bare_git=""
+while IFS= read -r cfg_line; do
+  case "$cfg_line" in ''|'#'*) continue ;; esac
+  case "$cfg_line" in 'GIT_SAFE='*) continue ;; esac
+  # Commentaire indenté : premier caractere non blanc `#`.
+  trimmed_line="${cfg_line#"${cfg_line%%[![:space:]]*}"}"
+  case "$trimmed_line" in '#'*) continue ;; esac
+  cleaned_line="$(printf '%s' "$cfg_line" | sed -e 's/"[^"]*"//g')"
+  if grep -Eq '(^|[^[:alnum:]_./:-])git([[:space:]]|$)' <<<"$cleaned_line"; then
+    bare_git="$bare_git [$cfg_line]"
+  fi
+done < "$wrapper"
+if [ -z "$bare_git" ]; then
+  ok "config git: aucun git nu hors GIT_SAFE"
+else
+  ko "config git: invocation(s) hors GIT_SAFE:$bare_git"
+fi
+
+# --- check_no_partial_commit : appel apres le commit -----------------------
+# Defense en profondeur. Avec `add -A -f` sur des chemins fixes, aucun
+# declencheur deterministe n'a ete trouve dans un depot sain : un .gitignore ou
+# .git/info/exclude est passe outre par -f ; le bit skip-worktree fait echouer
+# `git add` (le wrapper s'arrete, aucun commit) ; un sous-depot est refuse avant
+# par collect_paths. La branche d'echec n'est donc pas exercable par un test
+# deterministe : on epingle l'appel — une seule occurrence, placee apres la ligne
+# de commit, et non court-circuitee.
+npc_calls="$(grep -cE '^check_no_partial_commit$' "$wrapper" || true)"
+# shellcheck disable=SC2016  # motif litteral : "$MESSAGE" n'est pas a developper
+commit_ln="$(grep -nF 'commit --no-verify -m "$MESSAGE" 2>&1' "$wrapper" | head -1 | cut -d: -f1 || true)"
+npc_ln="$(grep -nE '^check_no_partial_commit$' "$wrapper" | head -1 | cut -d: -f1 || true)"
+if [ "$npc_calls" = 1 ]; then
+  ok "check_no_partial_commit: un seul appel"
+else
+  ko "check_no_partial_commit: $npc_calls appel(s) (1 attendu)"
+fi
+if [ -n "$commit_ln" ] && [ -n "$npc_ln" ] && [ "$npc_ln" -gt "$commit_ln" ]; then
+  ok "check_no_partial_commit: appele apres la ligne de commit ($npc_ln > $commit_ln)"
+else
+  ko "check_no_partial_commit: appel absent ou place avant le commit (commit=$commit_ln, appel=$npc_ln)"
+fi
+
+if [ "$fail" -ne 0 ]; then
+  exit 1
+fi
+echo "memory-writer: interface, preconditions, allowlist (eval incluse), config locale, reseau absent, dry-run et hooks bornes"

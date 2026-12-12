@@ -6,6 +6,11 @@
 #     credential ; read limite a /share/opencode/* et /tmp/opencode/* (pas de
 #     read *, pas de glob), denies /etc, /proc, /config, /data et secrets apres
 #     les allows ; aucun edit, aucun skill ; aucune sous-commande merge ;
+#   - memory-writer : un seul shell allow, la commande LITTERALE
+#     `/etc/memory-writer.sh --message-file /tmp/opencode/memory-commit-msg.md`
+#     (aucun wildcard : l'appariement porte sur la chaine entiere) ; aucun read/
+#     glob/edit/external/skill ; wrapper a allowlist fixe, sans reseau, hooks et
+#     config locale neutralises (ADR-0034) ;
 #   - docs-checker : read et glob sur `*` (le workspace arrive en chemin
 #     relatif, qu'aucun allow absolu ne couvre : mesure du 2026-12-06), portee
 #     par des denies places APRES ces allows (config projet,
@@ -24,9 +29,20 @@
 #   - aucun --push dans le wrapper ni dans la documentation ; le bloc
 #     d'assainissement de l'environnement est present a l'identique dans les
 #     deux wrappers.
-# Les regles `shell` sont evaluees par ancre de debut de commande (mesure du
-# 2026-12-06, ADR-0030) et les regles `read` en « last match wins » sur un motif
-# de chemin.
+# Modelisation de l'evaluation `shell`. Le runtime decoupe d'abord la ligne en
+# segments (`;`, `&&`, `||`, `|`, retour a la ligne) et refuse la ligne entiere
+# des qu'un segment n'est pas couvert (mesure du 2026-12-06, ADR-0030). Le
+# script fait de meme : `shell_effect` decoupe, evalue chaque segment en
+# « derniere regle gagnante » avec un motif ancre debut et fin (`*` = « zero or
+# more characters », tout le reste litteral), puis combine — `deny` si un
+# segment sort `deny` ou n'est couvert par rien, sinon `ask` si un segment sort
+# `ask`, sinon `allow`. Les regles `read` restent en « last match wins » sur un
+# motif de chemin.
+# LIMITES DU MODELE : le decoupage est TEXTUEL et ne comprend pas les
+# guillemets (un `;` entre quotes coupe le segment comme un autre) ; et une
+# commande que le runtime ne sait pas analyser est evaluee d'un bloc, ce que ce
+# script ne represente pas. L'ancienne mesure (ADR-0030) n'avait que l'ancre de
+# debut ; la fin est ajoutee ici.
 # Verifie aussi l'interpreteur et le PATH figes des deux wrappers, la
 # neutralisation askpass, REVIEW_GATE_NO_REUSE et l'extraction du recu, le
 # wrapper et le Dockerfile, les options et les fusions run.sh, et que le profil
@@ -37,6 +53,7 @@ cd "$(git rev-parse --show-toplevel)"
 
 gw=opencode_vscode/config/git-writer-agent.json
 gh=opencode_vscode/config/github-writer-agent.json
+mw=opencode_vscode/config/memory-writer-agent.json
 dc=opencode_vscode/config/docs-checker-agent.json
 rv=opencode_vscode/config/reviewer-agent.json
 orch=opencode_vscode/config/orchestrator-agent.json
@@ -49,29 +66,54 @@ err() {
 }
 
 # Motif glob -> regex : echappe les metacaracteres, puis `*` devient `.*`, et
-# le motif est ancre au debut de la commande (`^`). Sert a modeliser la
-# semantique des regles `shell` mesuree le 2026-12-06 : l'ancre de debut, pas
-# une correspondance par sous-chaine (ADR-0030, qui supersede la clause
-# « sous-chaine » d'ADR-0002 et ADR-0005).
+# le motif est ancre au DEBUT ET A LA FIN (`^`, `$`). Modelise la semantique
+# documentee des regles `shell` : correspondance de la chaine entiere, `*` =
+# « zero or more characters ». Une commande qui ajoute du texte apres une
+# ressource litterale ne correspond donc plus, et tombe sur le deny global
+# (ADR-0034 pour memory-writer, ADR-0030 pour la mesure d'origine).
 glob_to_regex() {
-  printf '^%s' "$(printf '%s' "$1" | sed -e 's/[][\.^$*+?(){}|]/\\&/g' -e 's/\\\*/.*/g')"
+  printf '^%s$' "$(printf '%s' "$1" | sed -e 's/[][\.^$*+?(){}|]/\\&/g' -e 's/\\\*/.*/g')"
 }
 
-# Derniere regle gagnante pour une commande shell (modele du scanner : les
-# regles sont appliquees aux sous-commandes ; ici on evalue un segment).
-# Le motif est ancre au debut (`^`, ADR-0030) : `*` est le seul joker, tout le
-# reste est litteral. Une copie du wrapper ailleurs (ex.
-# /tmp/x/etc/git-writer.sh) ne matche donc plus l'allow ; en revanche un `*`
-# qui suit le chemin accepte tous les arguments, et c'est la que reste le
-# risque. Un prefixe (`bash`, `cd`, `env`, `PATH=`) sort de l'ancre et tombe
-# sur le deny global.
-shell_effect() {
+# Derniere regle gagnante pour un SEGMENT de commande shell : les regles
+# `shell` sont appliquees segment par segment par le runtime. Le motif est
+# ancre debut et fin (`^`, `$`) : `*` est le seul joker, tout le reste est
+# litteral, et un suffixe ajoute a une chaine litterale ne correspond plus.
+# Une copie du wrapper ailleurs (ex. /tmp/x/etc/git-writer.sh) ne matche donc
+# plus l'allow, comme un prefixe (`bash`, `cd`, `env`, `PATH=`) au sein d'un
+# meme segment, qui tombe sur le deny global.
+shell_segment_effect() {
   local file="$1" cmd="$2" res eff effect=deny re
   while IFS=$'\t' read -r res eff; do
     re="$(glob_to_regex "$res")"
     if [[ "$cmd" =~ $re ]]; then effect="$eff"; fi
   done < <(jq -r '.permissions[] | select(.action == "shell" or .action == "*") | [.resource, .effect] | @tsv' "$file")
   printf '%s' "$effect"
+}
+
+# Effet d'une LIGNE de commande : decoupage en segments sur `;`, `&&`, `||`,
+# `|` et retours a la ligne, effet de chaque segment, puis combinaison. Le
+# runtime refuse la ligne entiere des qu'un segment n'est pas couvert
+# (ADR-0030, mesure du 2026-12-06), d'ou le `deny` prioritaire ; `ask` ne passe
+# que si aucun segment ne refuse ; `allow` sinon.
+# LIMITES (voir l'en-tete) : decoupage textuel, insensible aux guillemets ; une
+# commande non analysable par le runtime est evaluee d'un bloc, ce qui n'est pas
+# represente ici. Les segments sont elagues de leurs espaces de bord, comme le
+# runtime les separe.
+shell_effect() {
+  local file="$1" cmd="$2" seg eff any_ask=0
+  while IFS= read -r seg; do
+    # Segment vide (`;;`, `|` en fin de ligne) : aucun effet propre.
+    case "$seg" in *[![:space:]]*) ;; *) continue ;; esac
+    eff="$(shell_segment_effect "$file" "$seg")"
+    case "$eff" in
+      deny) printf 'deny'; return 0 ;;
+      ask) any_ask=1 ;;
+    esac
+  done < <(printf '%s\n' "$cmd" \
+    | sed -e 's/&&/\n/g' -e 's/||/\n/g' -e 's/|/\n/g' -e 's/;/\n/g' \
+          -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+  if [ "$any_ask" -eq 1 ]; then printf 'ask'; else printf 'allow'; fi
 }
 
 # Derniere regle gagnante pour un chemin lu (actions `read` et `*`) : les
@@ -97,7 +139,7 @@ expect_read_effect() {
   [ "$got" = "$want" ] || err "$label: '$path' -> $got (attendu $want)"
 }
 
-for f in "$gw" "$gh" "$dc" "$rv" "$orch" "$coder"; do
+for f in "$gw" "$gh" "$mw" "$dc" "$rv" "$orch" "$coder"; do
   if [ ! -f "$f" ]; then
     err "$f absent"
   elif ! jq -e . "$f" >/dev/null 2>&1; then
@@ -128,12 +170,25 @@ if [ "$fail" -eq 0 ]; then
   # gate), pas le chemin d'invocation.
   expect_effect "$gw" 'bash /etc/git-writer.sh --branch x --message m --file README.md --dry-run' deny "git-writer prefixe bash"
   expect_effect "$gw" '/etc/git-writer.sh --branch x --message m --file README.md --dry-run' allow "git-writer sans prefixe"
-  # Meme mesure (ADR-0030) pour les deux autres prefixes cites par le DOCS :
-  # `cd … &&` et `PATH=…` sortent de l'ancre et tombent sur le deny global, ce
-  # qui rend vraies les phrases « cd refuse » et « PATH= refuse ».
+  # Meme mesure (ADR-0030) : `cd … &&` place le wrapper dans un SECOND segment.
+  # Le deny ne vient plus de l'ancre (le segment du wrapper y correspond) mais
+  # de la segmentation : `cd /tmp` seul n'est couvert par aucune allow, donc la
+  # ligne composee est refusee. Le resultat attendu ne change pas ; la raison,
+  # si — c'est le modele qui se rapproche du runtime.
   expect_effect "$gw" 'cd /tmp && /etc/git-writer.sh --branch x --message m --file README.md --dry-run' deny "git-writer prefixe cd"
   # shellcheck disable=SC2016  # motif litteral, sans expansion
   expect_effect "$gw" 'PATH=/tmp/x:$PATH /etc/git-writer.sh --branch x --message m --file README.md --dry-run' deny "git-writer prefixe PATH="
+  # Segmentation (ADR-0030) : `; git push` ajoute un second segment. L'allow du
+  # wrapper ne le couvre pas et `git push` tombe sur le deny global, donc la
+  # ligne entiere est refusee — le comportement mesure du runtime.
+  expect_effect "$gw" '/etc/git-writer.sh --branch x --message m --file README.md --dry-run; git push' deny "git-writer suffixe ; git push"
+  # Risque residuel assume (ADR-0030) : `$(id)` n'est pas un separateur, il
+  # reste dans le segment du wrapper, et le `*` qui suit le chemin couvre la
+  # substitution. `shell` ne voit pas l'expansion ; ce que le wrapper valide,
+  # ce sont ses arguments. memory-writer evite le cas par une ressource
+  # litterale (le meme `$(id)` y sort `deny`, plus bas).
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  expect_effect "$gw" '/etc/git-writer.sh --branch x --message m --file README.md --dry-run $(id)' allow "git-writer: substitution de commande dans le segment permis (risque residuel assume, ADR-0030 ; memory-writer l'evite par une ressource litterale)"
 
   # --- github-writer : wrapper API + denies credential/read ----------------
   jq -e '.mode == "subagent"' "$gh" >/dev/null || err "github-writer: mode subagent attendu"
@@ -214,9 +269,105 @@ if [ "$fail" -eq 0 ]; then
   grep -Fq 'aucune redirection' "$gh" \
     || err "github-writer: 'aucune redirection' absente du prompt"
 
+  # --- memory-writer : wrapper commit-only, allowlist fixe ----------------
+  # Meme surface que git-writer : un seul shell allow, aucune lecture, aucun
+  # edit. Le wrapper ne prend aucun chemin de fichier (allowlist interne).
+  jq -e '.mode == "subagent"' "$mw" >/dev/null || err "memory-writer: mode subagent attendu"
+  jq -e '.steps == 6' "$mw" >/dev/null || err "memory-writer: steps 6 attendu"
+  jq -e '.permissions[0] == {"action":"*","resource":"*","effect":"deny"}' "$mw" >/dev/null \
+    || err "memory-writer: deny global absent en tete"
+  mw_allows="$(jq '[.permissions[] | select(.effect == "allow")] | length' "$mw")"
+  [ "$mw_allows" = "1" ] || err "memory-writer: $mw_allows allow (un seul attendu)"
+  mw_shell="$(jq '[.permissions[] | select(.action == "shell" and .effect == "allow")] | length' "$mw")"
+  [ "$mw_shell" = "1" ] || err "memory-writer: $mw_shell shell allow (un seul attendu)"
+  # Ressource LITTERALE, sans wildcard : l'appariement porte sur la chaine
+  # entiere et `shell` n'offre aucune syntaxe d'ancrage, donc un `*` final
+  # accepterait n'importe quel suffixe (`; git push`, `$(id)`). Le chemin de
+  # message est donc fixe et la permission couvre la commande exacte
+  # (ADR-0034).
+  mw_cmd='/etc/memory-writer.sh --message-file /tmp/opencode/memory-commit-msg.md'
+  jq -e --arg p "$mw_cmd" '[.permissions[] | select(.action == "shell" and .effect == "allow" and .resource == $p)] | length == 1' "$mw" >/dev/null \
+    || err "memory-writer: le shell allow n'est pas la commande litterale exacte"
+  jq -e '[.permissions[] | select(.action == "shell" and .effect == "allow" and (.resource | contains("*")))] | length == 0' "$mw" >/dev/null \
+    || err "memory-writer: le shell allow contient encore un wildcard"
+  jq -e '[.permissions[] | select(.action == "read" or .action == "glob" or .action == "edit" or .action == "external_directory" or .action == "skill")] | length == 0' "$mw" >/dev/null \
+    || err "memory-writer: une permission read/glob/edit/external/skill est presente"
+  # La commande litterale exacte passe. `; git push` ajoute un segment non
+  # couvert, donc la ligne est refusee par la segmentation ; `$(id)` reste dans
+  # le segment mais rend la chaine non correspondante au motif litteral (aucun
+  # wildcard), d'ou le deny par l'ancre de fin (ADR-0034).
+  expect_effect "$mw" "$mw_cmd" allow "memory-writer commande litterale"
+  expect_effect "$mw" "$mw_cmd; git push -u origin master" deny "memory-writer suffixe ; git push"
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  expect_effect "$mw" "$mw_cmd \$(id)" deny "memory-writer suffixe \$(id)"
+  expect_effect "$mw" 'git push origin feat' deny "memory-writer git direct"
+  expect_effect "$mw" 'git credential fill' deny "memory-writer credential"
+  # Meme mesure qu'ADR-0030 : un prefixe colle au wrapper (`bash`, `PATH=`) sort
+  # de l'ancre et tombe sur le deny global ; `cd /tmp &&` est refuse parce que
+  # `cd /tmp` forme un segment non couvert. Le prompt le dit, et le wrapper
+  # refuse en plus de lui-meme.
+  expect_effect "$mw" "bash $mw_cmd" deny "memory-writer prefixe bash"
+  expect_effect "$mw" "cd /tmp && $mw_cmd" deny "memory-writer prefixe cd"
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  expect_effect "$mw" "PATH=/tmp/x:\$PATH $mw_cmd" deny "memory-writer prefixe PATH="
+  # Le prompt porte l'interface exacte du wrapper : invocation seule, chemin de
+  # message FIXE (fichier prepare par l'appelant, non cree ni lu par l'agent),
+  # absence de --dry-run, aucun prefixe ni enchainement, commit sans push.
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  grep -Fq 'Appelle le wrapper **seul**, sans `cd` ni `workdir` : il se place lui-même dans le dépôt.' "$mw" \
+    || err "memory-writer: phrase d'invocation seule absente du prompt"
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  grep -Fq 'Le fichier de message a un chemin fixe, `/tmp/opencode/memory-commit-msg.md`' "$mw" \
+    || err "memory-writer: phrase du chemin de message fixe absente du prompt"
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  grep -Fq 'Tu n'\''as pas `--dry-run`' "$mw" \
+    || err "memory-writer: phrase « pas de --dry-run » absente du prompt"
+  grep -Fq 'Aucun préfixe, aucune redirection, aucun enchaînement de commandes.' "$mw" \
+    || err "memory-writer: phrase aucun prefixe/redirection/enchainement absente du prompt"
+  grep -Fq 'Le wrapper commite et ne pousse jamais ; rends le SHA et la liste des fichiers.' "$mw" \
+    || err "memory-writer: phrase commit sans push absente du prompt"
+  # Wrapper : interpreteur et PATH figes, environnement assaini, config git
+  # globale et hooks neutralises (voir ADR-0034).
+  grep -Fqx '#!/bin/bash -p' opencode_vscode/memory-writer.sh \
+    || err "memory-writer.sh: shebang '#!/bin/bash -p' absent"
+  grep -Fqx 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/data/bin' opencode_vscode/memory-writer.sh \
+    || err "memory-writer.sh: PATH epingle absent"
+  grep -Fq 'done < <(compgen -e)' opencode_vscode/memory-writer.sh \
+    || err "memory-writer.sh: assainissement par compgen -e absent"
+  grep -Fqx 'HOME=/data/home' opencode_vscode/memory-writer.sh \
+    || err "memory-writer.sh: HOME=/data/home absent"
+  grep -Fqx 'export GIT_CONFIG_GLOBAL=/dev/null' opencode_vscode/memory-writer.sh \
+    || err "memory-writer.sh: GIT_CONFIG_GLOBAL=/dev/null absent"
+  for opt in 'core.hooksPath=/dev/null' 'core.fsmonitor=false' 'core.pager=cat' \
+             'core.attributesFile=/dev/null' '--no-optional-locks'; do
+    grep -Fq -- "$opt" opencode_vscode/memory-writer.sh \
+      || err "memory-writer.sh: option GIT_SAFE '$opt' absente"
+  done
+  # Integration : image, option, fusion run.sh et profils.
+  grep -Fq 'COPY memory-writer.sh /etc/memory-writer.sh' opencode_vscode/Dockerfile \
+    || err "Dockerfile: COPY memory-writer.sh absent"
+  grep -Eq '^RUN chmod \+x .*/etc/memory-writer\.sh' opencode_vscode/Dockerfile \
+    || err "Dockerfile: /etc/memory-writer.sh absent du chmod"
+  grep -Fq 'MEMORY_WRITER_AGENT=' opencode_vscode/run.sh \
+    || err "run.sh: variable MEMORY_WRITER_AGENT absente"
+  grep -Fq -- '--slurpfile memory_writerfile /etc/memory-writer-agent.json' opencode_vscode/run.sh \
+    || err "run.sh: slurpfile memory-writer absent"
+  grep -Fq '.agents["memory-writer"]' opencode_vscode/run.sh \
+    || err "run.sh: fusion memory-writer absente"
+  grep -Eq '^[[:space:]]*memory_writer_agent_enabled:[[:space:]]*true[[:space:]]*$' opencode_vscode/config.yaml \
+    || err "config.yaml: memory_writer_agent_enabled n'est pas true"
+  grep -Eq '^[[:space:]]*memory_writer_agent_enabled:[[:space:]]*false[[:space:]]*$' opencode_vscode_ro/config.yaml \
+    || err "config.yaml ro: memory_writer_agent_enabled n'est pas false"
+
   # --- orchestrator : deny plus specifique apres l'allow ------------------
   jq -e '.permissions[0] == {"action":"*","resource":"*","effect":"deny"}' "$orch" >/dev/null \
     || err "orchestrator: deny global absent en tete"
+  # Route vers memory-writer : entree exacte, au meme format que git-writer et
+  # github-writer. L'emission reelle est filtree par gate_subagents dans run.sh
+  # (assertion statique plus bas, ligne de fusion memory-writer) : cette regle
+  # n'expose la route que si l'agent est actif.
+  jq -e 'any(.permissions[]; .action == "subagent" and .resource == "memory-writer" and .effect == "allow")' "$orch" >/dev/null \
+    || err "orchestrator: allow subagent memory-writer absent"
   jq -e 'any(.permissions[]; .action == "shell" and .effect == "deny" and .resource == "*opencode api get*/api/config*")' "$orch" >/dev/null \
     || err "orchestrator: deny shell '*opencode api get*/api/config*' absent"
   # La derniere regle gagnante doit refuser `/api/config` et laisser passer le
@@ -629,10 +780,14 @@ if [ "$fail" -eq 0 ]; then
     || err "Dockerfile: COPY github-api.sh absent"
   grep -Fq 'COPY review-gate.sh /etc/review-gate.sh' opencode_vscode/Dockerfile \
     || err "Dockerfile: COPY review-gate.sh absent"
-  grep -Fq 'chmod +x /run.sh /etc/git-writer.sh /etc/github-api.sh /etc/review-gate.sh' opencode_vscode/Dockerfile \
+  grep -Fq 'chmod +x /run.sh /etc/git-writer.sh /etc/memory-writer.sh /etc/github-api.sh /etc/review-gate.sh' opencode_vscode/Dockerfile \
     || err "Dockerfile: chmod des wrappers et de la gate absent"
   grep -Fq 'COPY config/docs-checker-agent.json /etc/docs-checker-agent.json' opencode_vscode/Dockerfile \
     || err "Dockerfile: COPY docs-checker-agent.json absent"
+  # Sans ce COPY, run.sh fait `--slurpfile memory_writerfile` sur un fichier
+  # absent : jq echoue et l'app ne demarre pas.
+  grep -Fq 'COPY config/memory-writer-agent.json /etc/memory-writer-agent.json' opencode_vscode/Dockerfile \
+    || err "Dockerfile: COPY memory-writer-agent.json absent"
   grep -Fq 'COPY review-gate-risks.txt /etc/review-gate-risks.txt' opencode_vscode/Dockerfile \
     || err "Dockerfile: COPY review-gate-risks.txt absent"
   [ -f opencode_vscode/review-gate-risks.txt ] || err "opencode_vscode/review-gate-risks.txt absent"
@@ -681,6 +836,18 @@ if [ "$fail" -eq 0 ]; then
   # shellcheck disable=SC2016  # motif litteral, sans expansion
   grep -Fq 'or (.resource == "docs-checker" and $docs_checker)' opencode_vscode/run.sh \
     || err "run.sh: gate_subagents docs-checker absent"
+  # memory-writer est routable par l'orchestrator comme git-writer et
+  # github-writer : meme forme, meme porte ($memory_writer).
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  grep -Fq 'or (.resource == "memory-writer" and $memory_writer)' opencode_vscode/run.sh \
+    || err "run.sh: gate_subagents memory-writer absent"
+  # hardening_ask_shell : le script n'a pas de test dynamique de la conversion
+  # (aucun equivalent pour git-writer) ; l'assertion est donc STATIQUE : la ligne
+  # de conversion de memory-writer doit exister a l'identique des autres
+  # writers. Elle ne prouve pas l'evaluation jq a l'execution.
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  grep -Fq '.agents["memory-writer"] |= with_ask_shell(.)' opencode_vscode/run.sh \
+    || err "run.sh: conversion with_ask_shell memory-writer absente"
 
   grep -Eq '^[[:space:]]*git_writer_agent_enabled:[[:space:]]*true[[:space:]]*$' opencode_vscode/config.yaml \
     || err "config.yaml: git_writer_agent_enabled n'est pas true"
@@ -705,4 +872,4 @@ fi
 if [ "$fail" -ne 0 ]; then
   exit 1
 fi
-echo "writer agents: git-writer (wrapper) et github-writer (wrapper API) bornes"
+echo "writer agents: git-writer (wrapper), github-writer (wrapper API) et memory-writer (commit memoire local) bornes"

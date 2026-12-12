@@ -27,6 +27,7 @@ grep -q 'def items' "$prog" || { echo "erreur: programme jq non extrait" >&2; ex
 
 run_prog() {
   local input="$1" output="$2" deny="${3:-true}" ask_s="${4:-false}" ask_c="${5:-false}"
+  local mw="${6:-true}"
   jq -f "$prog" \
     --arg agent "" --arg model "" \
     --argjson deny_secrets "$deny" --argjson ask_config "$ask_c" --argjson ask_shell "$ask_s" \
@@ -34,6 +35,7 @@ run_prog() {
     --argjson assist true --argjson retrieval true --argjson reviewer true \
     --argjson orchestrator true --argjson coder true --argjson ha_writer true \
     --argjson git_writer true --argjson github_writer true \
+    --argjson memory_writer "$mw" \
     --argjson docs_checker true \
     --slurpfile assistfile opencode_vscode/config/assist-agent.json \
     --slurpfile retrievalfile opencode_vscode/config/retrieval-agent.json \
@@ -43,6 +45,7 @@ run_prog() {
     --slurpfile ha_writerfile opencode_vscode/config/ha-writer-agent.json \
     --slurpfile git_writerfile opencode_vscode/config/git-writer-agent.json \
     --slurpfile github_writerfile opencode_vscode/config/github-writer-agent.json \
+    --slurpfile memory_writerfile opencode_vscode/config/memory-writer-agent.json \
     --slurpfile docs_checkerfile opencode_vscode/config/docs-checker-agent.json \
     "$input" > "$output"
 }
@@ -344,6 +347,20 @@ paskoff_edit="$(jq -r '.edit_ask_kept' <<<"$paskoff_values")"
 pdn_on_secrets="$(jq -r '.secrets_deny' <<<"$pdn_on_values")"
 pdn_off_secrets="$(jq -r '.secrets_deny_kept' <<<"$pdn_off_values")"
 
+# Option memory_writer=false : chemin « desactive » du programme (.agents sans
+# memory-writer, aucune route subagent vers lui). Reutilise $out, libre depuis
+# l extraction de $values, et $empty : aucun fichier temporaire supplementaire.
+mw_off_rc=0
+run_prog "$empty" "$out" true false false false || mw_off_rc=$?
+mw_off_values="$(jq '{
+  subagent_memory_writer: ([.agents.orchestrator.permissions[] | select(.action == "subagent" and .resource == "memory-writer")] | length),
+  agent_memory_writer: (if (.agents | has("memory-writer")) then 1 else 0 end)
+}' "$out")"
+echo "sortie memory_writer=false: $mw_off_values"
+
+mw_off_subagent="$(jq -r '.subagent_memory_writer' <<<"$mw_off_values")"
+mw_off_agent="$(jq -r '.agent_memory_writer' <<<"$mw_off_values")"
+
 fail=0
 [ "$plan_call" = "deny" ] || { echo "erreur: plan_call=$plan_call (attendu deny)" >&2; fail=1; }
 [ "$plan_set" = "deny" ] || { echo "erreur: plan_set=$plan_set (attendu deny)" >&2; fail=1; }
@@ -408,6 +425,10 @@ fail=0
 
 [ "$pdn_on_secrets" = "1" ] || { echo "erreur: deny secrets.yaml absente avec deny_secrets=true" >&2; fail=1; }
 [ "$pdn_off_secrets" = "1" ] || { echo "erreur: deny secrets.yaml non conservee quand deny_secrets=false" >&2; fail=1; }
+
+[ "$mw_off_rc" = "0" ] || { echo "erreur: memory_writer=false rc=$mw_off_rc (attendu 0)" >&2; fail=1; }
+[ "$mw_off_subagent" = "0" ] || { echo "erreur: memory_writer=false subagent memory-writer emis ($mw_off_subagent)" >&2; fail=1; }
+[ "$mw_off_agent" = "0" ] || { echo "erreur: memory_writer=false .agents contient memory-writer" >&2; fail=1; }
 
 if [ "$fail" -ne 0 ]; then exit 1; fi
 echo "HA write tools: emission OK"

@@ -14,6 +14,7 @@
     { "action": "subagent", "resource": "ha-writer", "effect": "allow" },
     { "action": "subagent", "resource": "git-writer", "effect": "allow" },
     { "action": "subagent", "resource": "github-writer", "effect": "allow" },
+    { "action": "subagent", "resource": "memory-writer", "effect": "allow" },
     { "action": "ha-mcp_ha_get_state", "resource": "*", "effect": "allow" },
     { "action": "ha-mcp_ha_get_entity", "resource": "*", "effect": "allow" },
     { "action": "ha-mcp_ha_get_overview", "resource": "*", "effect": "allow" },
