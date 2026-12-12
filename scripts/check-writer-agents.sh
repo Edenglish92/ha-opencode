@@ -383,8 +383,10 @@ if [ "$fail" -eq 0 ]; then
   # shellcheck disable=SC2016  # motif litteral, sans expansion
   grep -Fq -- '--argjson builtin_read_only "$BUILTIN_READ_ONLY"' opencode_vscode/run.sh \
     || err "run.sh: argjson builtin_read_only absent"
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
   grep -Fq '.agents.build = ((.agents.build // {}) + {disabled: $builtin_read_only})' opencode_vscode/run.sh \
     || err "run.sh: ecriture de build absente"
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
   grep -Fq '.agents.general = ((.agents.general // {}) + {disabled: $builtin_read_only})' opencode_vscode/run.sh \
     || err "run.sh: ecriture de general absente"
 
