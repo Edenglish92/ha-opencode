@@ -8,7 +8,8 @@
 #     detache, `.git` en fichier (gitdir externe), distant present, configuration
 #     locale executante ou detournante (filter.* dans .git/config et dans
 #     .git/config.worktree, core.worktree),
-#     message absent/vide/sans `docs(memory):`/sans §, index deja sale, diff
+#     message absent/vide/sans `docs(memory):`/sans § dans le corps (un § present
+#     seulement dans le sujet est refuse), index deja sale, diff
 #     vide — chaque refus laisse le depot sans commit ;
 #   - allowlist : seuls PLAN-ADDON.md, MEMORY/INDEX.md, MEMORY/QUESTIONS.md et
 #     MEMORY/eval entrent dans le commit ; MEMORY/journal/**, secrets.yaml et un
@@ -146,11 +147,18 @@ new_repo() {
 msg_ok="$tmpdir/msg-ok.txt"
 msg_no_prefix="$tmpdir/msg-sans-prefixe.txt"
 msg_no_section="$tmpdir/msg-sans-section.txt"
+# Deux variantes du § mal place : dans le sujet seul, puis dans le sujet avec un
+# corps qui n'en porte pas. Le § exige porte sur le corps (a partir de la
+# deuxieme ligne).
+msg_subject_only="$tmpdir/msg-sujet-seul-section.txt"
+msg_subject_body_no_section="$tmpdir/msg-sujet-et-corps-sans-section.txt"
 msg_empty="$tmpdir/msg-vide.txt"
 msg_missing="$tmpdir/msg-absent.txt"
 printf 'docs(memory): decision test\n\nVoir PLAN-ADDON.md §2.38.\n' > "$msg_ok"
 printf 'decision sans prefixe\n\nVoir PLAN-ADDON.md §2.38.\n' > "$msg_no_prefix"
 printf 'docs(memory): decision test\n\nSans reference de section.\n' > "$msg_no_section"
+printf 'docs(memory): §2.38 sans corps\n' > "$msg_subject_only"
+printf 'docs(memory): §2.38 decision test\n\nCorps sans reference de section.\n' > "$msg_subject_body_no_section"
 : > "$msg_empty"
 
 # --- interface -------------------------------------------------------------
@@ -202,6 +210,25 @@ run_fail_msg "message sans docs(memory):" "sans prefixe 'docs(memory):'" \
   "$W" --message-file "$msg_no_prefix"
 run_fail_msg "message sans §" "sans reference '§'" \
   "$W" --message-file "$msg_no_section"
+# Le § exigé porte sur le corps (à partir de la 2e ligne), pas sur le sujet.
+# Deux cas distincts, chacun vérifié par l'absence de commit (git rev-list
+# --count HEAD), pour qu'un refus pour une autre raison ne passe pas.
+run_fail_msg "§ uniquement dans le sujet: refus" \
+  "sans reference '§' dans le corps" \
+  "$W" --message-file "$msg_subject_only"
+if [ "$(commit_count "$msgrepo")" = "$msg_base" ]; then
+  ok "§ uniquement dans le sujet: aucun commit"
+else
+  ko "§ uniquement dans le sujet: un commit a ete cree"
+fi
+run_fail_msg "§ dans le sujet mais corps sans §: refus" \
+  "sans reference '§' dans le corps" \
+  "$W" --message-file "$msg_subject_body_no_section"
+if [ "$(commit_count "$msgrepo")" = "$msg_base" ]; then
+  ok "§ dans le sujet, corps sans §: aucun commit"
+else
+  ko "§ dans le sujet, corps sans §: un commit a ete cree"
+fi
 if [ "$(commit_count "$msgrepo")" = "$msg_base" ]; then
   ok "message refuse: aucun commit cree"
 else

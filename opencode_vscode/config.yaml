@@ -1,5 +1,5 @@
 name: OpenCode VS Code Tunnel
-version: "0.11.14"
+version: "0.11.15"
 slug: opencode_vscode
 description: VS Code tunnel (GitHub auth) and OpenCode server on Home Assistant
 url: https://github.com/Edenglish92/ha-opencode/tree/main/opencode_vscode
@@ -23,8 +23,9 @@ options:
   opencode_version: "2.5.0"
   default_agent: plan
   default_model: ""
+  builtin_agents: full
   hardening_deny_secrets: true
-  hardening_ask_config_edit: false
+  hardening_ask_config_edit: true
   hardening_ask_shell: false
   hardening_deny_paths: []
   seed_agents_md: true
@@ -48,6 +49,7 @@ schema:
   opencode_version: str
   default_agent: str
   default_model: str
+  builtin_agents: list(full|read_only)
   hardening_deny_secrets: bool
   hardening_ask_config_edit: bool
   hardening_ask_shell: bool

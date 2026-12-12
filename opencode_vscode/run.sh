@@ -10,6 +10,15 @@ MCP_URL="$(jq -r '.ha_mcp_url // ""' "$OPTIONS")"
 OC_VERSION_OPT="$(jq -r '.opencode_version // "2.5.0"' "$OPTIONS")"
 DEFAULT_AGENT_OPT="$(jq -r '.default_agent // ""' "$OPTIONS")"
 DEFAULT_MODEL_OPT="$(jq -r '.default_model // ""' "$OPTIONS")"
+# Agents integres : 'read_only' desactive build et general (ecriture hors
+# workspace et acces large), laisse plan et explore (lecture seule) et les trois
+# agents masques. Toute autre valeur, absente comprise, ecrit disabled: false :
+# un `true` residuel d un demarrage en read_only est donc efface.
+BUILTIN_AGENTS="$(jq -r '.builtin_agents // "full"' "$OPTIONS")"
+BUILTIN_READ_ONLY=false
+if [ "$BUILTIN_AGENTS" = "read_only" ]; then
+  BUILTIN_READ_ONLY=true
+fi
 # jq '//' traite false comme absent : comparer explicitement pour garder le defaut vrai
 HARDEN_DENY_SECRETS="$(jq -r 'if .hardening_deny_secrets == false then "false" else "true" end' "$OPTIONS")"
 HARDEN_ASK_CONFIG="$(jq -r 'if .hardening_ask_config_edit == true then "true" else "false" end' "$OPTIONS")"
@@ -421,6 +430,7 @@ fi
 #                  opencode.json de projet ecrit par l'agent lui-meme.
 # ---------------------------------------------------------------------------
 if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
+   || [ "$BUILTIN_READ_ONLY" = "true" ] \
    || [ "$HARDEN_DENY_SECRETS" = "true" ] \
    || [ "$HARDEN_ASK_CONFIG" = "true" ] \
    || [ "$HARDEN_ASK_SHELL" = "true" ] \
@@ -437,7 +447,7 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
    || [ "$MEMORY_WRITER_AGENT" = "true" ] \
    || [ "$DOCS_CHECKER_AGENT" = "true" ] \
    || [ "$HA_WRITE_RULES" = "true" ] \
-   || { [ -f "$CFG" ] && jq -e '.agents.assist // .agents.retrieval // .agents.reviewer // .agents.orchestrator // .agents.coder // .agents["ha-writer"] // .agents["git-writer"] // .agents["github-writer"] // .agents["memory-writer"] // .agents["docs-checker"]' "$CFG" >/dev/null 2>&1; }; then
+   || { [ -f "$CFG" ] && jq -e '.agents.assist // .agents.retrieval // .agents.reviewer // .agents.orchestrator // .agents.coder // .agents["ha-writer"] // .agents["git-writer"] // .agents["github-writer"] // .agents["memory-writer"] // .agents["docs-checker"] // .agents.build.disabled // .agents.general.disabled' "$CFG" >/dev/null 2>&1; }; then
   if jq \
       --arg agent "$DEFAULT_AGENT_OPT" \
       --arg model "$DEFAULT_MODEL_OPT" \
@@ -456,6 +466,7 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
       --argjson github_writer "$GITHUB_WRITER_AGENT" \
       --argjson memory_writer "$MEMORY_WRITER_AGENT" \
       --argjson docs_checker "$DOCS_CHECKER_AGENT" \
+      --argjson builtin_read_only "$BUILTIN_READ_ONLY" \
       --slurpfile assistfile /etc/assist-agent.json \
       --slurpfile retrievalfile /etc/retrieval-agent.json \
       --slurpfile reviewerfile /etc/reviewer-agent.json \
@@ -750,6 +761,15 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
          | (if $docs_checker and ($docs_checkerfile | length) > 0 then
              .agents["docs-checker"] = $docs_checkerfile[0]
            else del(.agents["docs-checker"]) end)
+         # builtin_agents : les deux agents integres qui ecrivent hors du
+         # workspace ou disposent d un acces large recoivent toujours une cle
+         # `disabled` explicite. read_only l ecrit a true ; toute autre valeur
+         # (full, defaut) a false, ce qui efface un `true` residuel d un
+         # demarrage precedent. plan et explore restent (lecture seule), ainsi
+         # que compaction, title et summary (agents masques : leur documentation
+         # ne dit pas qu ils acceptent disabled) : aucune cle pour eux.
+         | .agents.build = ((.agents.build // {}) + {disabled: $builtin_read_only})
+         | .agents.general = ((.agents.general // {}) + {disabled: $builtin_read_only})
         # Le ask global (permissions racine) couvre plan/build et les agents sans
         # regle shell. Pour orchestrator, coder, git-writer, github-writer et
         # memory-writer, seuls agents a declarer leur propre allow shell, l option

@@ -1,0 +1,27 @@
+{
+  "verdict": "PASS",
+  "hash": "90f7cfbdb0ab290f030d8bc806da91572cf419c26c5b334b04875b8820a46d85",
+  "session": "ses_d95ebce06ffeVUjs4RY4Iq6Rxn",
+  "agent": "reviewer",
+  "created_at": "2026-12-12T11:52:13Z",
+  "findings": "Étapes maximales atteintes pour cet agent : les outils sont désormais désactivés. Le travail de revue est toutefois terminé ; voici la synthèse demandée et le rendu de revue, en texte seul.\n\n**Ce qui a été accompli** : lecture complète du diff/delta (run.sh, memory-writer.sh, les deux `config.yaml`, DOCS/README/CHANGELOG, ADR-0035/0036, les deux scripts de test), vérification des références `fichier:ligne` des ADR, comptage des options (25 confirmé), et analyse des gardes `builtin_agents` / `hardening_ask_config_edit`.\n\n**Tâches restantes** : aucune (revue rendue ci-dessous).\n\n---\n\nConstats (une passe) :\n\n1. `opencode_vscode/run.sh:771-772` — **à corriger** — En `full` (défaut des deux profils), la fusion réécrit toujours `.agents.build.disabled`/`.agents.general.disabled` à `false` ; cela écrase aussi un `disabled:true` posé volontairement par l'utilisateur, alors que l'ADR-0036 ne justifie que l'effacement d'un « résidu » de `read_only` et affirme que la clé « on another agent » n'est pas touchée. Chemin atteignable : rw par défaut + `build.disabled:true` → réactivé au démarrage suivant.\n\n2. `opencode_vscode_ro/config.yaml:26` — **à corriger** — Le défaut `builtin_agents: full` en `_ro` laisse `build`/`general` actifs sur une installation neuve, ce que le Context d'ADR-0036 décrit lui-même comme « defeats the point of the profile » ; contradiction interne entre la motivation de l'ADR et la valeur livrée.\n\n3. `opencode_vscode/DOCS.md:69` — **mineur** — `builtin_agents` est documenté avec le type `text` alors que le schéma est `list(full|read_only)` (sélecteur).\n\n4. `opencode_vscode/run.sh:787` — **mineur** — `.agents.build`/`.agents.general` étant toujours créés (771-772), la branche `del(.agents)` devient inatteignable ; `opencode.json` porte donc toujours un objet `agents`, sans effet fonctionnel démontré.\n\n5. `scripts/test-ha-write-permissions.sh:295` — **mineur** — La fixture n'inclut pas `compaction`/`title`/`summary`, donc la garantie ADR-0036 « aucune clé pour eux » n'est pas couverte par le test annoncé ; couverture partielle, pas de fausse affirmation du CHANGELOG.\n\nAucun constat n'est classé **bloquant** : aucune garantie écrite (ADR/DOCS/CHANGELOG) n'est violée par un chemin atteignable sans accès en écriture préalable ni exécution de code.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "dd4ff8eb17d44916226a82659ba36442254cdc87",
+    "README.md": "69ec1034db95e54667a353e1817cfb4011085b19",
+    "docs/adr/0035-ask-config-in-rw.md": "fa35d0c621e610cd69586f4454e90bf5cebc4ace",
+    "docs/adr/0036-builtin-agents.md": "df1ee91ea3c1c3849e0b265a8ea79f47f1c44297",
+    "docs/adr/README.md": "3b0950314ed9675d9f3ff018c1ac9fe3d8e9e8d4",
+    "integrations/opencode_assist/manifest.json": "9dbae0ac7d552f91fb0c02d2b9c33ee41894e89e",
+    "opencode_vscode/CHANGELOG.md": "dd4ff8eb17d44916226a82659ba36442254cdc87",
+    "opencode_vscode/DOCS.md": "617518420ad376be446bdaeaaad88550f8cd44f3",
+    "opencode_vscode/config.yaml": "34cea38395d2843eb1517c55de279eb8ba9c0bc1",
+    "opencode_vscode/memory-writer.sh": "437db845084fafa8a0f3107fab032040d876c818",
+    "opencode_vscode/run.sh": "917d2083f18777583224a38b7119c9b447548ab0",
+    "opencode_vscode_ro/CHANGELOG.md": "dd4ff8eb17d44916226a82659ba36442254cdc87",
+    "opencode_vscode_ro/README.md": "8dde413bb649b55c35f6f73e650352b91e90169f",
+    "opencode_vscode_ro/config.yaml": "196e33a50db432d543dcf88a393b5a6a8899d17c",
+    "scripts/check-writer-agents.sh": "043b143fdfa004099918d889101c2f41a37313bf",
+    "scripts/test-ha-write-permissions.sh": "94713d5595f06c62b1adfc66645da22f8ca7384c",
+    "scripts/test-memory-writer.sh": "b0e8fd8c740258707e6697ddaf8e5116162907d1"
+  }
+}

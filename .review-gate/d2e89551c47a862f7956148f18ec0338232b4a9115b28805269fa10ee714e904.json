@@ -1,0 +1,27 @@
+{
+  "verdict": "PASS",
+  "hash": "d2e89551c47a862f7956148f18ec0338232b4a9115b28805269fa10ee714e904",
+  "session": "ses_d959a77a0ffewQXPiHF4ONIdjd",
+  "agent": "reviewer",
+  "created_at": "2026-12-12T13:16:57Z",
+  "findings": "Delta (`scripts/check-writer-agents.sh`) : les deux lignes ajoutées sont uniquement des directives `# shellcheck disable=SC2016` placées directement avant deux `grep -Fq` à motif littéral (`.agents.build = ...`, `.agents.general = ...`). Aucun changement de comportement, aucune permission élargie, et la directive manquante corrige un warning de lint sur des motifs `$...` entre quotes simples. Rien de fautif.\n\nDiff complet : pas de régression manifeste identifiée ligne à ligne (condition de reconstruction `run.sh` inchangée dans sa logique, `//` sur `disabled:false` reste couvert par les valeurs par défaut de `hardening_*`).\n\nPASS\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "dd4ff8eb17d44916226a82659ba36442254cdc87",
+    "README.md": "69ec1034db95e54667a353e1817cfb4011085b19",
+    "docs/adr/0035-ask-config-in-rw.md": "fa35d0c621e610cd69586f4454e90bf5cebc4ace",
+    "docs/adr/0036-builtin-agents.md": "df1ee91ea3c1c3849e0b265a8ea79f47f1c44297",
+    "docs/adr/README.md": "3b0950314ed9675d9f3ff018c1ac9fe3d8e9e8d4",
+    "integrations/opencode_assist/manifest.json": "9dbae0ac7d552f91fb0c02d2b9c33ee41894e89e",
+    "opencode_vscode/CHANGELOG.md": "dd4ff8eb17d44916226a82659ba36442254cdc87",
+    "opencode_vscode/DOCS.md": "617518420ad376be446bdaeaaad88550f8cd44f3",
+    "opencode_vscode/config.yaml": "34cea38395d2843eb1517c55de279eb8ba9c0bc1",
+    "opencode_vscode/memory-writer.sh": "437db845084fafa8a0f3107fab032040d876c818",
+    "opencode_vscode/run.sh": "917d2083f18777583224a38b7119c9b447548ab0",
+    "opencode_vscode_ro/CHANGELOG.md": "dd4ff8eb17d44916226a82659ba36442254cdc87",
+    "opencode_vscode_ro/README.md": "8dde413bb649b55c35f6f73e650352b91e90169f",
+    "opencode_vscode_ro/config.yaml": "196e33a50db432d543dcf88a393b5a6a8899d17c",
+    "scripts/check-writer-agents.sh": "5f2deb3e8038060d3c3c4f8bb08ae511e651f0e6",
+    "scripts/test-ha-write-permissions.sh": "94713d5595f06c62b1adfc66645da22f8ca7384c",
+    "scripts/test-memory-writer.sh": "b0e8fd8c740258707e6697ddaf8e5116162907d1"
+  }
+}
