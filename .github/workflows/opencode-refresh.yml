@@ -49,19 +49,15 @@ jobs:
         run: |
           set -euo pipefail
 
-          current="$(sed -n 's/^  opencode_version:[[:space:]]*"\(.*\)"$/\1/p' opencode_vscode/config.yaml | head -n1)"
-          other="$(sed -n 's/^  opencode_version:[[:space:]]*"\(.*\)"$/\1/p' opencode_vscode_ro/config.yaml | head -n1)"
-          if [ -z "$current" ] || [ "$current" != "$other" ]; then
-            echo "::error::opencode_version unreadable or inconsistent (rw=${current:-?}, ro=${other:-?})"
-            exit 1
-          fi
-          if [ "$current" = "latest" ]; then
-            echo "::error::The default is 'latest'; this workflow assumes a pinned version (ADR-0014)."
-            exit 1
-          fi
-          fallback="$(sed -n 's/^OC_VERSION_OPT=.*\.opencode_version \/\/ "\([^"]*\)".*$/\1/p' opencode_vscode/run.sh | head -n1)"
-          if [ -z "$fallback" ] || [ "$fallback" != "$current" ]; then
-            echo "::error::run.sh fallback (${fallback:-?}) differs from the pinned default (${current:-?})"
+          for f in opencode_vscode/config.yaml opencode_vscode_ro/config.yaml; do
+            if ! grep -qx '  opencode_version: ""' "$f"; then
+              echo "::error::$f must declare an empty opencode_version (empty = follow the image pin)"
+              exit 1
+            fi
+          done
+          current="$(sed -n 's/^OC_PIN="\([0-9][0-9.]*\)"$/\1/p' opencode_vscode/run.sh | head -n1)"
+          if ! printf '%s' "$current" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::OC_PIN unreadable or not a stable version in opencode_vscode/run.sh"
             exit 1
           fi
 
@@ -147,18 +143,13 @@ jobs:
 
           for file in "$primary" "$secondary"; do
             sed -i "s/^version:[[:space:]]*\"${current}\"$/version: \"${next}\"/" "$file"
-            sed -i "s/^  opencode_version:[[:space:]]*\"${CURRENT_OC}\"$/  opencode_version: \"${TARGET_OC}\"/" "$file"
-            grep -q "^  opencode_version: \"${TARGET_OC}\"$" "$file" || {
-              echo "::error::Could not pin ${TARGET_OC} in $file"
-              exit 1
-            }
           done
 
-          # The fallback in run.sh is the value used when options.json lacks the
-          # key: it must follow the pin, and Lint asserts they agree.
-          sed -i "s|\.opencode_version // \"${CURRENT_OC}\"|.opencode_version // \"${TARGET_OC}\"|" opencode_vscode/run.sh
-          grep -q "\.opencode_version // \"${TARGET_OC}\"" opencode_vscode/run.sh || {
-            echo "::error::Could not align the run.sh fallback with ${TARGET_OC}"
+          # The image pin is the single source of the default version (ADR 0037):
+          # it lives in run.sh, and Lint asserts the schema stays empty.
+          sed -i "s/^OC_PIN=\"${CURRENT_OC}\"$/OC_PIN=\"${TARGET_OC}\"/" opencode_vscode/run.sh
+          grep -q "^OC_PIN=\"${TARGET_OC}\"$" opencode_vscode/run.sh || {
+            echo "::error::Could not move OC_PIN to ${TARGET_OC}"
             exit 1
           }
 

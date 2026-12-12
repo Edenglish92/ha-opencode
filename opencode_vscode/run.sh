@@ -7,7 +7,10 @@ ACCEPT="$(jq -r '.accept_license // false' "$OPTIONS")"
 PASSWORD="$(jq -r '.opencode_password // ""' "$OPTIONS")"
 PUBLIC_URL="$(jq -r '.public_url // ""' "$OPTIONS")"
 MCP_URL="$(jq -r '.ha_mcp_url // ""' "$OPTIONS")"
-OC_VERSION_OPT="$(jq -r '.opencode_version // "2.5.0"' "$OPTIONS")"
+# Pin livre par l'image : source unique de la version par defaut (ADR-0037).
+# Une option vide suit ce pin ; une valeur explicite (x.y.z, latest) gagne.
+OC_PIN="2.5.0"
+OC_VERSION_OPT="$(jq -r '.opencode_version // ""' "$OPTIONS")"
 DEFAULT_AGENT_OPT="$(jq -r '.default_agent // ""' "$OPTIONS")"
 DEFAULT_MODEL_OPT="$(jq -r '.default_model // ""' "$OPTIONS")"
 # Agents integres : 'read_only' desactive build et general (ecriture hors
@@ -208,7 +211,7 @@ fi
 # OpenCode (binaire linux-${ARCH}, version configurable)
 # ---------------------------------------------------------------------------
 OC_BIN=/data/bin/opencode
-OC_VERSION="$OC_VERSION_OPT"
+OC_VERSION="${OC_VERSION_OPT:-$OC_PIN}"
 OC_API="https://api.github.com/repos/anomalyco/opencode/releases"
 RELEASE_JSON=""
 if [ "$OC_VERSION" = "latest" ]; then

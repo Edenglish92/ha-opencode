@@ -102,7 +102,7 @@ Administrators only by default. One OpenCode session per HA conversation (6 h TT
 | `opencode_password` | — | **Required.** Basic auth password for the OpenCode API, at least 16 characters. |
 | `public_url` | — | Public URL used by `opencode-pair` to build pairing links. |
 | `ha_mcp_url` | — | Full URL of a remote `ha-mcp` server (contains a token, stored privately). |
-| `opencode_version` | pinned in `config.yaml` | OpenCode version to install, or `latest` (highest stable v2 release). |
+| `opencode_version` | empty | OpenCode version to install. Empty follows the version pinned in the image (`OC_PIN` in `run.sh`, raised weekly by pull request, ADR-0018/0037), so an app update moves the running version; `x.y.z` pins explicitly, `latest` takes the highest stable v2 release. |
 | `default_agent` | `plan` | Default agent written to `opencode.json`. Empty leaves the key unchanged. |
 | `default_model` | — | Default model id, e.g. `opencode-go/deepseek-v4.1-flash`. Empty leaves the key unchanged. |
 | `builtin_agents` | `full` | `full` keeps OpenCode's built-in agents enabled. `read_only` disables `build` (its tools reach outside the workspace by default, and it carries none of the app's global denies) and `general` (a broad-access subagent); `plan` and `explore` stay available, and so do the hidden `compaction`, `title` and `summary` agents. The merge program writes both keys: `read_only` writes `disabled: true`, `full` writes `disabled: false`, so going back to `full` clears a previous `true`. The value name describes the resulting posture — no built-in agent able to write — not a permission change: `build` and `general` are removed, not restricted to read-only. |
@@ -254,7 +254,7 @@ Client (VS Code)        ──► Microsoft dev tunnel    ──► code tunnel
 
 ## 🛠️ Maintenance
 
-- **OpenCode**: change `opencode_version` and restart; the binary is downloaded only when the version changes. A weekly workflow moves the pinned default to the latest stable `v2.x` release by pull request (ADR-0018), so the pin follows upstream without becoming `latest`.
+- **OpenCode**: change `opencode_version` and restart; empty follows the pin shipped in the image, `x.y.z` pins explicitly, `latest` takes the highest stable `v2.x` release. The binary is downloaded only when the version changes. A weekly workflow moves the image pin (`OC_PIN` in `run.sh`) to the latest stable `v2.x` release by pull request (ADR-0018/0037), so an app update moves the running version without becoming `latest`.
 - **VS Code CLI**: compared with the current stable commit at every start, replaced automatically when it changes.
 - **Download integrity**: both binaries are verified against the `sha256` published by their vendor (the GitHub release asset digest for OpenCode, the VS Code update API for the CLI) before extraction. A mismatch rejects the archive and keeps the installed binary; a first install with a mismatch stops the app.
 - **App**: `Check for updates` → `Update` after a `config.yaml` change; `Rebuild` for code changes.

@@ -1,9 +1,9 @@
 # ADR-0033 — The `run.sh` fallback follows the pin, enforced by Lint
 
-- Status: accepted
+- Status: superseded
 - Date: 2026-12-09
 - Release: 0.11.13
-- Supersedes: — · Superseded by: —
+- Supersedes: — · Superseded by: ADR-0037 (the pin now lives in `OC_PIN`)
 
 ## Context
 

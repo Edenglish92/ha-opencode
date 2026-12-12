@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.16
+
+- **`opencode_version` vide suit le pin de l'image** : le défaut des deux profils passe à `""`, et le pin vit désormais à un seul endroit, `OC_PIN` dans `run.sh` ; une valeur explicite (`x.y.z`, `latest`) reste l'échappatoire. Une mise à jour de l'app déplace donc la version en service au lieu de laisser une valeur stockée figée. Migration : vider l'option une fois, puis redémarrer. ADR: 0037.
+- **CI** : « Pin and run.sh fallback agree » devient « Pin and schema agree » (schémas vides, `OC_PIN` semver), et `scripts/check-version-pin.sh` / `scripts/test-version-pin.sh` couvrent le contrat.
+- **Workflow** : le rafraîchissement hebdomadaire déplace `OC_PIN` dans `run.sh` au lieu d'écrire `opencode_version` dans les schémas.
+
 ## 0.11.15
 
 - **`hardening_ask_config_edit` par défaut dans le profil rw** : l'option passe
