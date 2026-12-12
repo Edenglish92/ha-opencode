@@ -1,0 +1,26 @@
+{
+  "verdict": "PASS",
+  "hash": "6b22df1685b12cd8c84d5557d40e66254a6577f7f74420153b8a6c5372dcc8ba",
+  "session": "ses_d96fd3af4ffe0LvoW3PRg38wUn",
+  "agent": "reviewer",
+  "created_at": "2026-12-12T06:54:28Z",
+  "findings": "1. `scripts/check-writer-agents.sh:75` — **à corriger** : le modèle ajoute une ancre de fin (`printf '^%s$'`) et le CHANGELOG/ADR en déduisent que tout suffixe (`$(id)`) tombe sur le deny global. Or la seule mesure citée (ADR-0030) établit une ancre de début ; sans ancre de fin, la ressource littérale matche le préfixe `…memory-commit-msg.md$(id)` et la substitution s'exécute. Le test valide donc une sémantique non mesurée, pas le comportement réel.\n\n2. `scripts/check-writer-agents.sh:114` — **mineur** : le `sed` n'élague que le début et la fin du pattern space ; les segments intérieurs conservent leurs espaces, contrairement au commentaire « segments élagués de leurs espaces de bord ». Le modèle refuse donc à tort une ligne composée dont chaque segment serait autorisé ; aucun cas de test ne couvre une composition autorisée.\n\n3. `scripts/test-ha-write-permissions.sh:353` — **mineur** : le nouveau test n'exerce que `memory_writer=false` ; aucune assertion dynamique ne vérifie que `true` émet bien la route `subagent` et l'agent. Une porte qui supprimerait toujours la route passerait, les greps statiques de `check-writer-agents.sh` ne prouvant pas l'évaluation jq.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    ".github/workflows/lint.yml": "734d6fa4b95308a10a67c3935a53969a8505b442",
+    "CHANGELOG.md": "797d94656ddebc374364041ea006387518d61cc0",
+    "docs/adr/0034-memory-commit-writer.md": "4929e1d6873b52b70004b7bb936a41d1cf0cac61",
+    "integrations/opencode_assist/manifest.json": "0a234b3413528c28543ae3d0f82593bbdc3eb60b",
+    "opencode_vscode/CHANGELOG.md": "797d94656ddebc374364041ea006387518d61cc0",
+    "opencode_vscode/Dockerfile": "98fded1addb6a4c436f2ffdf3d7df15949d22f53",
+    "opencode_vscode/config.yaml": "c348cc268defd1d32069294fd856d1e950e67016",
+    "opencode_vscode/config/memory-writer-agent.json": "b9692eb4df624e7ae8e84acee424a30701a2af7b",
+    "opencode_vscode/config/orchestrator-agent.json": "2b6a15dc9c270dac421a851a466b8de5d21d4423",
+    "opencode_vscode/memory-writer.sh": "b2dccc24273ffb44084e2639b227ee5912a1a3eb",
+    "opencode_vscode/run.sh": "806c0e502289bc60b9b87f60849d15681426a5af",
+    "opencode_vscode_ro/CHANGELOG.md": "797d94656ddebc374364041ea006387518d61cc0",
+    "opencode_vscode_ro/config.yaml": "be83c30007b0cf669e3bc81cbea7107a3f90f7c7",
+    "scripts/check-writer-agents.sh": "08212db79726157d172b3ce1e4cc42fe5f9dcd15",
+    "scripts/test-ha-write-permissions.sh": "cc4f68a832c7386ef28eee9e62e57b49b8466a49",
+    "scripts/test-memory-writer.sh": "4f61420dc7315bf3890c7f989b3217f2f88f9670"
+  }
+}

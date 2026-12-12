@@ -27,8 +27,8 @@ if [ "$ORCHESTRATOR_AGENT" = "false" ] && [ "$DEFAULT_AGENT_OPT" = "orchestrator
 fi
 # Filet pour une option absente (null) : le Supervisor ecrit normalement les
 # defauts de config.yaml dans options.json. Le profil ro est le seul a livrer
-# coder, ha-writer, git-writer et github-writer a false ; le profil standard
-# les livre a true.
+# coder, ha-writer, git-writer, github-writer et memory-writer a false ; le
+# profil standard les livre a true.
 RO_PROFILE=false
 config_opts="$(sed -n 's|^[^ ]* /config [^ ]* \([^ ]*\).*|\1|p' /proc/mounts | head -n1)"
 case ",$config_opts," in
@@ -38,16 +38,19 @@ CODER_DEFAULT=true
 HA_WRITER_DEFAULT=true
 GIT_WRITER_DEFAULT=true
 GITHUB_WRITER_DEFAULT=true
+MEMORY_WRITER_DEFAULT=true
 if [ "$RO_PROFILE" = "true" ]; then
   CODER_DEFAULT=false
   HA_WRITER_DEFAULT=false
   GIT_WRITER_DEFAULT=false
   GITHUB_WRITER_DEFAULT=false
+  MEMORY_WRITER_DEFAULT=false
 fi
 CODER_AGENT="$(jq -r --argjson d "$CODER_DEFAULT" 'if .coder_agent_enabled == null then $d elif .coder_agent_enabled == false then false else true end' "$OPTIONS")"
 HA_WRITER_AGENT="$(jq -r --argjson d "$HA_WRITER_DEFAULT" 'if .ha_writer_agent_enabled == null then $d elif .ha_writer_agent_enabled == false then false else true end' "$OPTIONS")"
 GIT_WRITER_AGENT="$(jq -r --argjson d "$GIT_WRITER_DEFAULT" 'if .git_writer_agent_enabled == null then $d elif .git_writer_agent_enabled == false then false else true end' "$OPTIONS")"
 GITHUB_WRITER_AGENT="$(jq -r --argjson d "$GITHUB_WRITER_DEFAULT" 'if .github_writer_agent_enabled == null then $d elif .github_writer_agent_enabled == false then false else true end' "$OPTIONS")"
+MEMORY_WRITER_AGENT="$(jq -r --argjson d "$MEMORY_WRITER_DEFAULT" 'if .memory_writer_agent_enabled == null then $d elif .memory_writer_agent_enabled == false then false else true end' "$OPTIONS")"
 # Le verificateur de doc n'ecrit rien : livre dans les deux profils.
 DOCS_CHECKER_AGENT="$(jq -r 'if .docs_checker_agent_enabled == false then "false" else "true" end' "$OPTIONS")"
 # Chemins sensibles propres a l'installation (fichiers de secrets d'autres
@@ -431,9 +434,10 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
    || [ "$HA_WRITER_AGENT" = "true" ] \
    || [ "$GIT_WRITER_AGENT" = "true" ] \
    || [ "$GITHUB_WRITER_AGENT" = "true" ] \
+   || [ "$MEMORY_WRITER_AGENT" = "true" ] \
    || [ "$DOCS_CHECKER_AGENT" = "true" ] \
    || [ "$HA_WRITE_RULES" = "true" ] \
-   || { [ -f "$CFG" ] && jq -e '.agents.assist // .agents.retrieval // .agents.reviewer // .agents.orchestrator // .agents.coder // .agents["ha-writer"] // .agents["git-writer"] // .agents["github-writer"] // .agents["docs-checker"]' "$CFG" >/dev/null 2>&1; }; then
+   || { [ -f "$CFG" ] && jq -e '.agents.assist // .agents.retrieval // .agents.reviewer // .agents.orchestrator // .agents.coder // .agents["ha-writer"] // .agents["git-writer"] // .agents["github-writer"] // .agents["memory-writer"] // .agents["docs-checker"]' "$CFG" >/dev/null 2>&1; }; then
   if jq \
       --arg agent "$DEFAULT_AGENT_OPT" \
       --arg model "$DEFAULT_MODEL_OPT" \
@@ -450,6 +454,7 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
       --argjson ha_writer "$HA_WRITER_AGENT" \
       --argjson git_writer "$GIT_WRITER_AGENT" \
       --argjson github_writer "$GITHUB_WRITER_AGENT" \
+      --argjson memory_writer "$MEMORY_WRITER_AGENT" \
       --argjson docs_checker "$DOCS_CHECKER_AGENT" \
       --slurpfile assistfile /etc/assist-agent.json \
       --slurpfile retrievalfile /etc/retrieval-agent.json \
@@ -459,6 +464,7 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
       --slurpfile ha_writerfile /etc/ha-writer-agent.json \
       --slurpfile git_writerfile /etc/git-writer-agent.json \
       --slurpfile github_writerfile /etc/github-writer-agent.json \
+      --slurpfile memory_writerfile /etc/memory-writer-agent.json \
       --slurpfile docs_checkerfile /etc/docs-checker-agent.json '
         # BEGIN JQ PROGRAM
         def items($v): ($v // []) | if type == "array" then .[] else empty end;
@@ -633,6 +639,7 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
             or (.resource == "ha-writer" and $ha_writer)
             or (.resource == "git-writer" and $git_writer)
             or (.resource == "github-writer" and $github_writer)
+            or (.resource == "memory-writer" and $memory_writer)
             or (.resource == "docs-checker" and $docs_checker)
           ) ];
 
@@ -737,21 +744,25 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
          | (if $github_writer and ($github_writerfile | length) > 0 then
              .agents["github-writer"] = $github_writerfile[0]
            else del(.agents["github-writer"]) end)
+         | (if $memory_writer and ($memory_writerfile | length) > 0 then
+             .agents["memory-writer"] = $memory_writerfile[0]
+           else del(.agents["memory-writer"]) end)
          | (if $docs_checker and ($docs_checkerfile | length) > 0 then
              .agents["docs-checker"] = $docs_checkerfile[0]
            else del(.agents["docs-checker"]) end)
         # Le ask global (permissions racine) couvre plan/build et les agents sans
-        # regle shell. Pour orchestrator, coder, git-writer et github-writer,
-        # seuls agents a declarer leur propre allow shell, l option convertit ces
-        # allow en ask sur place : les deny restent et gagnent. Le shell * ask
-        # racine reste quand l option repasse a false ; la conversion est
-        # reevaluee a chaque demarrage et disparait avec l option (definitions
+        # regle shell. Pour orchestrator, coder, git-writer, github-writer et
+        # memory-writer, seuls agents a declarer leur propre allow shell, l option
+        # convertit ces allow en ask sur place : les deny restent et gagnent. Le
+        # shell * ask racine reste quand l option repasse a false ; la conversion
+        # est reevaluee a chaque demarrage et disparait avec l option (definitions
         # reecrites depuis l image). Les agents utilisateur ne sont pas modifies.
         | (if $ask_shell then
              (if (.agents.orchestrator // null) != null then .agents.orchestrator |= with_ask_shell(.) else . end)
              | (if (.agents.coder // null) != null then .agents.coder |= with_ask_shell(.) else . end)
              | (if (.agents["git-writer"] // null) != null then .agents["git-writer"] |= with_ask_shell(.) else . end)
              | (if (.agents["github-writer"] // null) != null then .agents["github-writer"] |= with_ask_shell(.) else . end)
+             | (if (.agents["memory-writer"] // null) != null then .agents["memory-writer"] |= with_ask_shell(.) else . end)
            else . end)
         | (if (.agents // {}) == {} then del(.agents) else . end)
         # END JQ PROGRAM

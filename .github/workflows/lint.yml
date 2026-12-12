@@ -121,6 +121,7 @@ jobs:
           bash scripts/check-writer-agents.sh
           bash scripts/test-git-writer.sh
           bash scripts/test-github-api.sh
+          bash scripts/test-memory-writer.sh
 
       - name: Review gate verdict parser
         run: |
