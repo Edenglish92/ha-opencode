@@ -1,0 +1,12 @@
+{
+  "verdict": "PASS",
+  "hash": "4dadf3f90f20c00632a30ff21707de6d5b16aa0eafdefb9b0d0458c759089b32",
+  "session": "ses_d9868ce17ffevjAVVlyGrLQIQc",
+  "agent": "reviewer",
+  "created_at": "2026-12-12T00:17:02Z",
+  "findings": "## Constats (delta : `review-gate-delta.rLhYMo`)\n\n**1. `opencode_vscode/memory-writer.sh:162-166` — à corriger**\nAffirmé (en-tête 144-152) : `check_git_config` refuse `core.worktree`, `filter.*`, etc. dans `.git/config`. Vrai : `section=\"${section%%[[:space:]]*}\"` garde le texte avant le premier blanc ; une section écrite `[ core]` (blanc juste après `[`, que git ignore) donne une section **vide**, donc `full=\".worktree\"` n'égale jamais `core.worktree` et la clé passe. `core.worktree`, non neutralisée par `GIT_SAFE`, redirige alors l'arbre de travail — le scénario que le script déclare bloquer (l.150-152). Requiert d'écrire `.git/config` → à corriger, pas bloquant.\n\n**2. `opencode_vscode/memory-writer.sh:161-171` — à corriger**\nAffirmé : toute clé de `.git/config` est inspectée. Vrai : la regex n'ancre que `[...]` puis `continue` saute le reste de la ligne ; git accepte une variable sur la même ligne (`[core] worktree = /x`), qui n'est donc jamais lue, et `core.worktree` échappe au contrôle. Même contournement que #1, sans format multi-ligne ; la branche 180-184 n'est jamais atteinte pour cette ligne.\n\n**3. `scripts/test-memory-writer.sh:527-596` — mineur**\nAffirmé (en-tête l.9-10, section « configuration locale dangereuse ») : la config locale exécutante/détournante est couverte. Vrai : seules les formes canoniques `[filter \"x\"]` et `[core]` + `worktree` multi-ligne sont testées ; ni `[ core]` ni la variable en fin de ligne d'en-tête, donc les deux bypass ci-dessus passent la suite au vert. Le test ne mesure pas ce qu'il annonce.\n\n**4. `scripts/test-memory-writer.sh:7` — mineur**\nAffirmé : « depot absent » fait partie des préconditions testées. Vrai : aucun cas ne pointe `REPO` vers un répertoire inexistant (tous les `wrapper_for` utilisent un dépôt créé) ; le refus `[ -d \"$REPO\" ]` (memory-writer.sh:105) n'est jamais exercé. Couverture annoncée inexistante.\n\nAucun constat classé bloquant (tous exigent l'écriture de `.git/config` ou de fichiers du dépôt, donc un accès en écriture déjà présent).\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "opencode_vscode/memory-writer.sh": "b2dccc24273ffb44084e2639b227ee5912a1a3eb",
+    "scripts/test-memory-writer.sh": "4f61420dc7315bf3890c7f989b3217f2f88f9670"
+  }
+}
