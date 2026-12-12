@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.11.15
+
+- **`hardening_ask_config_edit` par défaut dans le profil rw** : l'option passe
+  à `true` dans `opencode_vscode/config.yaml` et reste à `false` en `_ro`, où le
+  montage `/config` est en lecture seule. La règle racine `edit /config/* ask`
+  (`opencode_vscode/run.sh`, ligne 683) couvre les agents sans règle propre ;
+  `coder` portait déjà la sienne. Avec `builtin_agents: read_only`, c'est une
+  seconde ligne de défense, pas la protection principale. ADR: 0035.
+- **Nouvelle option `builtin_agents`** (`full` par défaut, `read_only`), dans les
+  deux `config.yaml`, schéma `list(full|read_only)`. La fusion `run.sh` écrit
+  toujours `disabled` sur `build` et `general` : `true` en `read_only` (`build`
+  étend ses outils hors workspace par défaut et ne porte pas le `deny *` global
+  des agents de l'app ; `general` est un sous-agent à large accès), `false` en
+  `full`, ce qui efface un `true` résiduel d'un démarrage précédent. `plan` et
+  `explore` restent disponibles (lecture seule), ainsi que `compaction`, `title`
+  et `summary`, dont la documentation ne dit pas qu'ils acceptent `disabled`, et
+  qui ne reçoivent aucune clé. ADR: 0036.
+- `scripts/check-writer-agents.sh` vérifie les deux options, leur schéma et les
+  lignes de `run.sh` qui les appliquent ; `scripts/test-ha-write-permissions.sh`
+  couvre les deux valeurs (`.agents.build` et `.agents.general` à `disabled:
+  true` en `read_only`, à `disabled: false` en `full`, retour `read_only` →
+  `full` effaçant le `true`, `plan` et `explore` sans clé `disabled`).
+- **Correctif de la 0.11.14** : `opencode_vscode/memory-writer.sh` et
+  `scripts/test-memory-writer.sh` n'avaient pas été inclus dans le commit de
+  release. La 0.11.14 embarque donc un contrôle du `§` qui l'accepte dans le
+  seul sujet ; cette version le restreint au corps (après la première ligne) et
+  ajoute les deux cas de test correspondants. ADR: 0034.
+
 ## 0.11.14
 
 - **Nouveau wrapper `memory-writer`** : chemin d'écriture git dédié à la

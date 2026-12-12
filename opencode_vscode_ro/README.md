@@ -7,7 +7,7 @@ Same image and same version as **OpenCode VS Code Tunnel**, with one difference:
 | `/share/opencode` | read-write | read-write |
 | `/config` | read-write | **read-only** |
 | Default tunnel name | `opencode` | `opencode-ro` |
-| Options | 14 | identical |
+| Options | 25 | identical |
 
 ## What changes
 

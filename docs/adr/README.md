@@ -69,4 +69,6 @@ Four digits, assigned at creation, never reused. No file is deleted.
 | [0031](0031-review-gate-prompt.md) | The accepted-risk list is a joined file, not prompt text | accepted | 2026-12-07 |
 | [0032](0032-coder-high-variant-trial.md) | `coder` runs on the `#high` variant, as a bounded production trial | accepted | 2026-12-09 |
 | [0033](0033-runsh-fallback-pin.md) | The `run.sh` fallback follows the pin, enforced by Lint | accepted | 2026-12-09 |
-| [0034](0034-memory-commit-writer.md) | The project memory is committed by a scoped, offline writer | proposed | 2026-12-11 |
+| [0034](0034-memory-commit-writer.md) | The project memory is committed by a scoped, offline writer | accepted | 2026-12-11 |
+| [0035](0035-ask-config-in-rw.md) | The read-write profile asks before a `/config` edit by default | accepted | 2026-12-12 |
+| [0036](0036-builtin-agents.md) | A `builtin_agents` option disables `build` and `general` in read-only mode | accepted | 2026-12-12 |

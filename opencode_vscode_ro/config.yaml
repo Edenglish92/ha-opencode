@@ -1,5 +1,5 @@
 name: OpenCode VS Code Tunnel (read-only)
-version: "0.11.14"
+version: "0.11.15"
 slug: opencode_vscode_ro
 description: VS Code tunnel and OpenCode server, Home Assistant configuration read-only
 url: https://github.com/Edenglish92/ha-opencode/tree/main/opencode_vscode_ro
@@ -23,6 +23,7 @@ options:
   opencode_version: "2.5.0"
   default_agent: plan
   default_model: ""
+  builtin_agents: full
   hardening_deny_secrets: true
   hardening_ask_config_edit: false
   hardening_ask_shell: false
@@ -48,6 +49,7 @@ schema:
   opencode_version: str
   default_agent: str
   default_model: str
+  builtin_agents: list(full|read_only)
   hardening_deny_secrets: bool
   hardening_ask_config_edit: bool
   hardening_ask_shell: bool
