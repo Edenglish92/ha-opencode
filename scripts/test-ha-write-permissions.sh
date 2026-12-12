@@ -20,7 +20,8 @@ noact="$(mktemp)"; noactout="$(mktemp)"
 nores="$(mktemp)"; noresout="$(mktemp)"
 paskon="$(mktemp)"; paskoff="$(mktemp)"
 pdn_on="$(mktemp)"; pdn_off="$(mktemp)"
-trap 'rm -f "$prog" "$empty" "$user" "$out" "$idem" "$nodeny" "$uout" "$old" "$oldout" "$ask" "$askout" "$star" "$starout" "$glob" "$globout" "$nonha" "$nonhaout" "$keep" "$keepout" "$noact" "$noactout" "$nores" "$noresout" "$stard" "$stardout" "$globask" "$globaskout" "$readask" "$readaskout" "$paskon" "$paskoff" "$pdn_on" "$pdn_off"' EXIT
+bro_in="$(mktemp)"; bro_on="$(mktemp)"; bro_off="$(mktemp)"
+trap 'rm -f "$prog" "$empty" "$user" "$out" "$idem" "$nodeny" "$uout" "$old" "$oldout" "$ask" "$askout" "$star" "$starout" "$glob" "$globout" "$nonha" "$nonhaout" "$keep" "$keepout" "$noact" "$noactout" "$nores" "$noresout" "$stard" "$stardout" "$globask" "$globaskout" "$readask" "$readaskout" "$paskon" "$paskoff" "$pdn_on" "$pdn_off" "$bro_in" "$bro_on" "$bro_off"' EXIT
 
 sed -n '/# BEGIN JQ PROGRAM/,/# END JQ PROGRAM/p' opencode_vscode/run.sh | sed '1d;$d' > "$prog"
 grep -q 'def items' "$prog" || { echo "erreur: programme jq non extrait" >&2; exit 1; }
@@ -28,6 +29,7 @@ grep -q 'def items' "$prog" || { echo "erreur: programme jq non extrait" >&2; ex
 run_prog() {
   local input="$1" output="$2" deny="${3:-true}" ask_s="${4:-false}" ask_c="${5:-false}"
   local mw="${6:-true}"
+  local bro="${7:-false}"
   jq -f "$prog" \
     --arg agent "" --arg model "" \
     --argjson deny_secrets "$deny" --argjson ask_config "$ask_c" --argjson ask_shell "$ask_s" \
@@ -37,6 +39,7 @@ run_prog() {
     --argjson git_writer true --argjson github_writer true \
     --argjson memory_writer "$mw" \
     --argjson docs_checker true \
+    --argjson builtin_read_only "$bro" \
     --slurpfile assistfile opencode_vscode/config/assist-agent.json \
     --slurpfile retrievalfile opencode_vscode/config/retrieval-agent.json \
     --slurpfile reviewerfile opencode_vscode/config/reviewer-agent.json \
@@ -285,6 +288,38 @@ pdn_off_values="$(jq '{
 }' "$pdn_off")"
 echo "sortie deny_secrets off (persistance): $pdn_off_values"
 
+# builtin_agents : build et general portent toujours une cle `disabled`
+# explicite. read_only l ecrit a true, full a false (un `true` residuel d un
+# demarrage precedent est donc efface). La fixture porte plan, explore, build et
+# general, pour verifier que seuls les deux agents vises recoivent la cle.
+printf '%s\n' '{"agents":{"plan":{"mode":"primary"},"explore":{"mode":"subagent"},"build":{"mode":"primary"},"general":{"mode":"subagent"}}}' > "$bro_in"
+run_prog "$bro_in" "$bro_on" true false false true true
+bro_on_values="$(jq '{
+  build_disabled: (if ((.agents.build // {}) | has("disabled")) then .agents.build.disabled else "absent" end),
+  general_disabled: (if ((.agents.general // {}) | has("disabled")) then .agents.general.disabled else "absent" end),
+  plan_disabled: (if ((.agents.plan // {}) | has("disabled")) then 1 else 0 end),
+  explore_disabled: (if ((.agents.explore // {}) | has("disabled")) then 1 else 0 end)
+}' "$bro_on")"
+echo "sortie builtin_agents=read_only: $bro_on_values"
+
+run_prog "$bro_in" "$bro_off" true false false true false
+bro_off_values="$(jq '{
+  build_disabled: (if ((.agents.build // {}) | has("disabled")) then .agents.build.disabled else "absent" end),
+  general_disabled: (if ((.agents.general // {}) | has("disabled")) then .agents.general.disabled else "absent" end),
+  plan_disabled: (if ((.agents.plan // {}) | has("disabled")) then 1 else 0 end),
+  explore_disabled: (if ((.agents.explore // {}) | has("disabled")) then 1 else 0 end)
+}' "$bro_off")"
+echo "sortie builtin_agents=full: $bro_off_values"
+
+# Retour de read_only a full : la sortie de read_only (disabled: true) relue en
+# full doit repasser les deux cles a false.
+run_prog "$bro_on" "$bro_off" true false false true false
+bro_res_values="$(jq '{
+  build: (if ((.agents.build // {}) | has("disabled")) then .agents.build.disabled else "absent" end),
+  general: (if ((.agents.general // {}) | has("disabled")) then .agents.general.disabled else "absent" end)
+}' "$bro_off")"
+echo "sortie retour read_only->full: $bro_res_values"
+
 plan_call="$(jq -r '.plan_call' <<<"$values")"
 plan_set="$(jq -r '.plan_set' <<<"$values")"
 plan_get="$(jq -r '.plan_get' <<<"$values")"
@@ -346,6 +381,16 @@ paskoff_shell="$(jq -r '.shell_ask_kept' <<<"$paskoff_values")"
 paskoff_edit="$(jq -r '.edit_ask_kept' <<<"$paskoff_values")"
 pdn_on_secrets="$(jq -r '.secrets_deny' <<<"$pdn_on_values")"
 pdn_off_secrets="$(jq -r '.secrets_deny_kept' <<<"$pdn_off_values")"
+bro_on_build="$(jq -r '.build_disabled' <<<"$bro_on_values")"
+bro_on_general="$(jq -r '.general_disabled' <<<"$bro_on_values")"
+bro_on_plan="$(jq -r '.plan_disabled' <<<"$bro_on_values")"
+bro_on_explore="$(jq -r '.explore_disabled' <<<"$bro_on_values")"
+bro_off_build="$(jq -r '.build_disabled' <<<"$bro_off_values")"
+bro_off_general="$(jq -r '.general_disabled' <<<"$bro_off_values")"
+bro_off_plan="$(jq -r '.plan_disabled' <<<"$bro_off_values")"
+bro_off_explore="$(jq -r '.explore_disabled' <<<"$bro_off_values")"
+bro_res_build="$(jq -r '.build' <<<"$bro_res_values")"
+bro_res_general="$(jq -r '.general' <<<"$bro_res_values")"
 
 # Option memory_writer=false : chemin « desactive » du programme (.agents sans
 # memory-writer, aucune route subagent vers lui). Reutilise $out, libre depuis
@@ -425,6 +470,17 @@ fail=0
 
 [ "$pdn_on_secrets" = "1" ] || { echo "erreur: deny secrets.yaml absente avec deny_secrets=true" >&2; fail=1; }
 [ "$pdn_off_secrets" = "1" ] || { echo "erreur: deny secrets.yaml non conservee quand deny_secrets=false" >&2; fail=1; }
+
+[ "$bro_on_build" = "true" ] || { echo "erreur: builtin_agents=read_only build_disabled=$bro_on_build (attendu true)" >&2; fail=1; }
+[ "$bro_on_general" = "true" ] || { echo "erreur: builtin_agents=read_only general_disabled=$bro_on_general (attendu true)" >&2; fail=1; }
+[ "$bro_on_plan" = "0" ] || { echo "erreur: builtin_agents=read_only plan recoit disabled" >&2; fail=1; }
+[ "$bro_on_explore" = "0" ] || { echo "erreur: builtin_agents=read_only explore recoit disabled" >&2; fail=1; }
+[ "$bro_off_build" = "false" ] || { echo "erreur: builtin_agents=full build_disabled=$bro_off_build (attendu false)" >&2; fail=1; }
+[ "$bro_off_general" = "false" ] || { echo "erreur: builtin_agents=full general_disabled=$bro_off_general (attendu false)" >&2; fail=1; }
+[ "$bro_off_plan" = "0" ] || { echo "erreur: builtin_agents=full plan recoit disabled" >&2; fail=1; }
+[ "$bro_off_explore" = "0" ] || { echo "erreur: builtin_agents=full explore recoit disabled" >&2; fail=1; }
+[ "$bro_res_build" = "false" ] || { echo "erreur: retour read_only->full build_disabled=$bro_res_build (attendu false, residu non efface)" >&2; fail=1; }
+[ "$bro_res_general" = "false" ] || { echo "erreur: retour read_only->full general_disabled=$bro_res_general (attendu false, residu non efface)" >&2; fail=1; }
 
 [ "$mw_off_rc" = "0" ] || { echo "erreur: memory_writer=false rc=$mw_off_rc (attendu 0)" >&2; fail=1; }
 [ "$mw_off_subagent" = "0" ] || { echo "erreur: memory_writer=false subagent memory-writer emis ($mw_off_subagent)" >&2; fail=1; }

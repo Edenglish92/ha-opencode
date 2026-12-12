@@ -18,7 +18,8 @@
 # controle) ; `git remote` est vide ; la config LOCALE du depot ne porte aucune
 # cle executante ; aucun depot imbrique sous MEMORY/eval (un sous-depot devient
 # un gitlink, son contenu n'entre pas dans le commit et `git add` sort en 0) ; le
-# message dont la premiere ligne commence par `docs(memory):` cite un § ; l'index
+# message dont la premiere ligne commence par `docs(memory):` cite un § dans son
+# corps (a partir de la deuxieme ligne) ; l'index
 # est vide avant le staging et ne contient, apres, que l'allowlist ; le diff n'est
 # pas vide ; apres le commit, aucun chemin de l'allowlist ne reste modifie ou non
 # suivi.
@@ -191,7 +192,8 @@ check_git_config() {
 }
 
 # 5. Message : fichier lisible et non vide, premiere ligne `docs(memory):`, et
-# un § dans le corps (le corps = tout le fichier).
+# un § dans le corps — c'est-a-dire a partir de la deuxieme ligne, le sujet etant
+# la premiere. Un § dans le sujet seul ne suffit donc pas.
 check_message() {
   local file="$1" first
   [ -f "$file" ] || die "fichier de message introuvable: $file"
@@ -201,7 +203,12 @@ check_message() {
     docs\(memory\):*) ;;
     *) die "premiere ligne sans prefixe 'docs(memory):': $file" ;;
   esac
-  grep -qF -- '§' "$file" || die "message sans reference '§': $file"
+  # `tail -n +2` saute le sujet : un § present seulement dans la premiere ligne
+  # ne vaut pas reference de section. La substitution de processus evite que
+  # pipefail ne transforme en refus le SIGPIPE de `tail` quand `grep -q` sort
+  # des la premiere correspondance sur un message volumineux.
+  grep -qF -- '§' <(tail -n +2 -- "$file") \
+    || die "message sans reference '§' dans le corps (apres la premiere ligne): $file"
 }
 
 # 6. Index vide avant le staging : sinon un fichier deja stage (secrets.yaml,

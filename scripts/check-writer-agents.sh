@@ -48,6 +48,9 @@
 # wrapper et le Dockerfile, les options et les fusions run.sh, et que le profil
 # ro livre les deux agents desactives. Le bloc `coder` verifie la porte
 # destructive du shell (clean/restore/checkout --/reset) et `git -c`.
+# Les blocs `builtin_agents` et `hardening_ask_config_edit` verifient les deux
+# options (defaut, schema) et les lignes de run.sh qui les appliquent
+# (ADR-0035, ADR-0036).
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
@@ -358,6 +361,32 @@ if [ "$fail" -eq 0 ]; then
     || err "config.yaml: memory_writer_agent_enabled n'est pas true"
   grep -Eq '^[[:space:]]*memory_writer_agent_enabled:[[:space:]]*false[[:space:]]*$' opencode_vscode_ro/config.yaml \
     || err "config.yaml ro: memory_writer_agent_enabled n'est pas false"
+
+  # --- builtin_agents : option et fusion run.sh ---------------------------
+  # Meme valeur par defaut dans les deux profils : la configuration livree est
+  # inchangee ; `read_only` ecrit disabled: true, `full` disabled: false, pour
+  # qu un retour a full efface le true precedent (ADR-0036).
+  for f in opencode_vscode/config.yaml opencode_vscode_ro/config.yaml; do
+    grep -Eq '^[[:space:]]*builtin_agents:[[:space:]]*full[[:space:]]*$' "$f" \
+      || err "$f: builtin_agents n'est pas full par defaut"
+    grep -Eq '^[[:space:]]*builtin_agents:[[:space:]]*list\(full\|read_only\)[[:space:]]*$' "$f" \
+      || err "$f: schema builtin_agents list(full|read_only) absent"
+  done
+  # L'accord avant ecriture sous /config est le defaut du profil rw (ADR-0035) ;
+  # le profil ro garde false (le montage refuse l'ecriture).
+  grep -Eq '^[[:space:]]*hardening_ask_config_edit:[[:space:]]*true[[:space:]]*$' opencode_vscode/config.yaml \
+    || err "config.yaml: hardening_ask_config_edit n'est pas true"
+  grep -Eq '^[[:space:]]*hardening_ask_config_edit:[[:space:]]*false[[:space:]]*$' opencode_vscode_ro/config.yaml \
+    || err "config.yaml ro: hardening_ask_config_edit n'est pas false"
+  grep -Fq 'BUILTIN_AGENTS=' opencode_vscode/run.sh \
+    || err "run.sh: lecture de l'option builtin_agents absente"
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  grep -Fq -- '--argjson builtin_read_only "$BUILTIN_READ_ONLY"' opencode_vscode/run.sh \
+    || err "run.sh: argjson builtin_read_only absent"
+  grep -Fq '.agents.build = ((.agents.build // {}) + {disabled: $builtin_read_only})' opencode_vscode/run.sh \
+    || err "run.sh: ecriture de build absente"
+  grep -Fq '.agents.general = ((.agents.general // {}) + {disabled: $builtin_read_only})' opencode_vscode/run.sh \
+    || err "run.sh: ecriture de general absente"
 
   # --- orchestrator : deny plus specifique apres l'allow ------------------
   jq -e '.permissions[0] == {"action":"*","resource":"*","effect":"deny"}' "$orch" >/dev/null \
