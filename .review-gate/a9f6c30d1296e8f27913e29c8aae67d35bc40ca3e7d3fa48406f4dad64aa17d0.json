@@ -1,0 +1,12 @@
+{
+  "verdict": "PASS",
+  "hash": "a9f6c30d1296e8f27913e29c8aae67d35bc40ca3e7d3fa48406f4dad64aa17d0",
+  "session": "ses_d953237aaffeNaYYY29FQd8rTu",
+  "agent": "reviewer",
+  "created_at": "2026-12-12T15:10:19Z",
+  "findings": "Aucun constat : le delta ne touche que deux lignes de documentation (`README.md:108`, `opencode_vscode/DOCS.md:69`) qui explicitent la sémantique de `builtin_agents` ; aucune ligne de code, de configuration ou de permission n'est modifiée, donc aucun chemin d'exécution concret n'est ouvert par ce delta. Le texte ajouté ne contredit pas les affirmations conservées sur la même ligne (suppression de `build`/`general` via `disabled`, agents cachés inchangés) ni la liste des risques acceptés.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "README.md": "4849a3cbb1624ff2d845e19dc5049835ca67f97a",
+    "opencode_vscode/DOCS.md": "5cfb5cd5729c5afbcd0c3473e4924f271a82226b"
+  }
+}
