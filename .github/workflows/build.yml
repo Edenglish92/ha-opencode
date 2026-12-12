@@ -180,7 +180,7 @@ jobs:
 
       - name: Install cosign for attestations
         if: steps.published.outputs.exists == 'false'
-        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6  # v4.1.2
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
 
       - name: Attest SBOM
         if: steps.published.outputs.exists == 'false'
@@ -342,7 +342,7 @@ jobs:
           exit "$status"
 
       - name: Install cosign
-        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6  # v4.1.2
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
 
       - name: Verify image signatures
         env:
