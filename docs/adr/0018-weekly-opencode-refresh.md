@@ -37,7 +37,7 @@ A weekly workflow, `OpenCode refresh` (`.github/workflows/opencode-refresh.yml`)
 resolves the highest stable `v2.x` release with the same rule as `run.sh`
 (ADR-0017). When it differs from the pinned default, it:
 
-- writes `opencode_version` in **both** `config.yaml` files;
+- moves `OC_PIN` in `opencode_vscode/run.sh`;
 - bumps the app patch version in the four places;
 - adds the first `CHANGELOG` section, citing ADR-0014 and this record;
 - pushes `chore/opencode-<version>`, opens the pull request, approves its

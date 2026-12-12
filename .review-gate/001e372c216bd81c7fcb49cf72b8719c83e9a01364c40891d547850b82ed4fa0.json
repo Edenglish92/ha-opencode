@@ -1,0 +1,27 @@
+{
+  "verdict": "PASS",
+  "hash": "001e372c216bd81c7fcb49cf72b8719c83e9a01364c40891d547850b82ed4fa0",
+  "session": "ses_d94a4096cffeE9Zc5mIRVgbpg2",
+  "agent": "reviewer",
+  "created_at": "2026-12-12T17:53:31Z",
+  "findings": "Après lecture complète du diff complet et du delta (contenus identiques), je n'ai pas trouvé de défaut réel à retenir.\n\nPoints vérifiés, sans écart :\n\n- `opencode_vscode/run.sh:13` + `:214` : option absente ou vide → `\"\"` → `${OC_VERSION_OPT:-$OC_PIN}` → `OC_PIN` ; valeur explicite (dont `latest`) gagne. Le garde `:232-235` reste atteignable si `latest` ne se résout pas.\n- `.github/workflows/opencode-refresh.yml:52-62` et `:148-154` : `CURRENT_OC`/`TARGET_OC` viennent bien de `steps.target.outputs` lus sur `OC_PIN`, et `git add` inclut `run.sh` ; les sed/grep sont cohérents avec la ligne `OC_PIN=\"2.5.0\"`.\n- `.github/workflows/lint.yml:96-107` et `scripts/check-version-pin.sh` : contrôle du schéma vide des deux profils et du semver, cohérent avec `config.yaml:23` de chaque app.\n- `scripts/test-version-pin.sh` : les deux idiomes évalués correspondent littéralement à `run.sh:13` et `:214` ; les cas absente/vide/explicite/9.9.9 passent.\n- Versions : `config.yaml` (×2), `manifest.json`, CHANGELOG (×3), ADR-0037 et ADR README sont tous en 0.11.16 ; ADR-0033 est bien marqué superseded par 0037.\n- Aucun élargissement de permission ni chemin d'exécution non couvert introduit par le delta.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    ".github/workflows/lint.yml": "4e53edbf1c8a14b24d8a5872bfda536173415ac5",
+    ".github/workflows/opencode-refresh.yml": "11961bef2cb4bc8ccfbcec7251df9ef423b1963e",
+    "CHANGELOG.md": "65d072a8a5950d25f47bb697c5a34c8fe6196ad6",
+    "README.md": "02ba55d316bde1bb4efb94e368b4ac0dfa017e66",
+    "docs/adr/0018-weekly-opencode-refresh.md": "7272495e15a01bff4c4dd507aea75de59e4643cd",
+    "docs/adr/0033-runsh-fallback-pin.md": "0e0df1ccc913ca2c6b896b1067aeb1d04fa5191c",
+    "docs/adr/0037-opencode-version-follows-image.md": "67e9ef7bfac212389c4a3da949d6f7476676be73",
+    "docs/adr/README.md": "416a16a5efaeba97703709e3da2076a51a692e21",
+    "integrations/opencode_assist/manifest.json": "370442ae0590f0be32ccd7f2c3e3c36811555206",
+    "opencode_vscode/CHANGELOG.md": "65d072a8a5950d25f47bb697c5a34c8fe6196ad6",
+    "opencode_vscode/DOCS.md": "840eae2f2c0a8b043d3f1b164bda3bb4c7152544",
+    "opencode_vscode/config.yaml": "99480b15d6225b2b3c8e4e07038a8318b71b15d3",
+    "opencode_vscode/run.sh": "944db9e62184b205ce908a58b6412f9047642348",
+    "opencode_vscode_ro/CHANGELOG.md": "65d072a8a5950d25f47bb697c5a34c8fe6196ad6",
+    "opencode_vscode_ro/config.yaml": "f269fa323e98ab5f08b3a0b55f3c44f9a00623be",
+    "scripts/check-version-pin.sh": "5f504c99df7acdfbc3f86b583705bc0da4e4fdc9",
+    "scripts/test-version-pin.sh": "7e4e3003c83f18681faf964c1d6d09db165d6fc8"
+  }
+}

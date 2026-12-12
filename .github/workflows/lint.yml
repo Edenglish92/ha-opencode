@@ -90,18 +90,19 @@ jobs:
             exit 1
           fi
 
-      - name: Pin and run.sh fallback agree
+      - name: Pin and schema agree
         run: |
-          rw="$(sed -n 's/^  opencode_version:[[:space:]]*"\(.*\)"$/\1/p' opencode_vscode/config.yaml | head -n1)"
-          ro="$(sed -n 's/^  opencode_version:[[:space:]]*"\(.*\)"$/\1/p' opencode_vscode_ro/config.yaml | head -n1)"
-          fb="$(sed -n 's/^OC_VERSION_OPT=.*\.opencode_version \/\/ "\([^"]*\)".*$/\1/p' opencode_vscode/run.sh | head -n1)"
-          echo "pin rw=${rw:-?} ro=${ro:-?} run.sh fallback=${fb:-?}"
-          if [ -z "$rw" ] || [ -z "$ro" ] || [ -z "$fb" ]; then
-            echo "::error::Could not read the pin or the run.sh fallback"
-            exit 1
-          fi
-          if [ "$rw" != "$ro" ] || [ "$rw" != "$fb" ]; then
-            echo "::error::opencode_version must agree across both apps and the run.sh fallback"
+          set -euo pipefail
+          for f in opencode_vscode/config.yaml opencode_vscode_ro/config.yaml; do
+            if ! grep -qx '  opencode_version: ""' "$f"; then
+              echo "::error::$f must declare an empty opencode_version (empty = follow the image pin)"
+              exit 1
+            fi
+          done
+          pin="$(sed -n 's/^OC_PIN="\([0-9][0-9.]*\)"$/\1/p' opencode_vscode/run.sh | head -n1)"
+          echo "OC_PIN=${pin:-?}"
+          if ! printf '%s' "$pin" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::OC_PIN is missing or not a stable x.y.z version in opencode_vscode/run.sh"
             exit 1
           fi
 
@@ -122,6 +123,11 @@ jobs:
           bash scripts/test-git-writer.sh
           bash scripts/test-github-api.sh
           bash scripts/test-memory-writer.sh
+
+      - name: Version pin contract
+        run: |
+          bash scripts/check-version-pin.sh
+          bash scripts/test-version-pin.sh
 
       - name: Review gate verdict parser
         run: |
