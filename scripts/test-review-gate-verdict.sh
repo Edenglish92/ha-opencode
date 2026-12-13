@@ -25,7 +25,12 @@
 #     `REVIEW_GATE_RISKS=none`, dont la note ne mentionne plus un troisième
 #     fichier ; (r14) prompt relatif résolu depuis un sous-répertoire ; (r15)
 #     BLOCK `DOC_CHECK` sans message « bloquant » ; (r16) `REVIEW_GATE_PROMPT`
-#     vide refusé (non posée = heredocs par défaut).
+#     vide refusé (non posée = heredocs par défaut) ; (r17) `NO_STAGE=2` refusé
+#     (0 ou 1 seulement) ; (r18) agent avec espace refusé par le jeu de
+#     caractères ; (r19) `REVIEW_GATE_AGENT` vide refusé (non posée =
+#     `reviewer`) ; (r20) `REVIEW_GATE_NO_STAGE` vide refusé (non posée = `0`).
+#     Le contrat est le même pour les six : non posée = défaut, posée vide ou
+#     invalide = échec fermé.
 #
 # (o), (m) et (q) passent après (n)-(p) : un reçu committé reste une référence,
 # donc le harnais ne peut plus revenir à « aucun reçu précédent » après ce
@@ -84,15 +89,31 @@ grep -Fq 'REVIEW_GATE_TIMEOUT:-1800' "$gate" \
 # shellcheck disable=SC2016  # motif litteral, sans expansion
 grep -Fq 'REVIEW_GATE_RETRY:-1' "$gate" \
   || static_fail "REVIEW_GATE_RETRY (défaut 1) absent"
-# Les six réglages (ADR-0038) : les défauts doivent rester ceux d'avant.
-grep -Fq 'REVIEW_GATE_AGENT:-reviewer' "$gate" \
+# Les six réglages (ADR-0038) : même contrat pour tous — non posée = défaut,
+# posée vide = échec fermé. Les défauts restent ceux d'avant.
+grep -Fq 'REVIEW_GATE_AGENT+x' "$gate" \
+  || static_fail "REVIEW_GATE_AGENT: distinction non posée / vide absente"
+grep -Fq 'AGENT="reviewer"' "$gate" \
   || static_fail "défaut de REVIEW_GATE_AGENT (reviewer) absent"
-grep -Fq 'REVIEW_GATE_VERDICT:-REVIEW_GATE' "$gate" \
+grep -Fq 'REVIEW_GATE_VERDICT+x' "$gate" \
+  || static_fail "REVIEW_GATE_VERDICT: distinction non posée / vide absente"
+grep -Fq 'VERDICT_MARKER="REVIEW_GATE"' "$gate" \
   || static_fail "défaut de REVIEW_GATE_VERDICT (REVIEW_GATE) absent"
-grep -Fq 'REVIEW_GATE_RECEIPT_DIR:-.review-gate' "$gate" \
+grep -Fq 'REVIEW_GATE_RECEIPT_DIR+x' "$gate" \
+  || static_fail "REVIEW_GATE_RECEIPT_DIR: distinction non posée / vide absente"
+grep -Fq 'RECEIPT_DIR=".review-gate"' "$gate" \
   || static_fail "défaut de REVIEW_GATE_RECEIPT_DIR (.review-gate) absent"
-grep -Fq 'REVIEW_GATE_NO_STAGE:-0' "$gate" \
+grep -Fq 'REVIEW_GATE_NO_STAGE+x' "$gate" \
+  || static_fail "REVIEW_GATE_NO_STAGE: distinction non posée / vide absente"
+grep -Fq 'NO_STAGE="0"' "$gate" \
   || static_fail "défaut de REVIEW_GATE_NO_STAGE (0) absent"
+# Aucun des quatre ne doit retomber sur son défaut quand la variable est posée
+# vide (`${VAR:-defaut}`) : le contrat est `${VAR+x}`.
+for v in REVIEW_GATE_AGENT REVIEW_GATE_VERDICT REVIEW_GATE_RECEIPT_DIR REVIEW_GATE_NO_STAGE; do
+  if grep -Fq "\${$v:-" "$gate"; then
+    static_fail "$v retombe encore sur son défaut quand la variable est posée vide"
+  fi
+done
 grep -Fq 'REVIEW_GATE_RISKS+x' "$gate" \
   || static_fail "REVIEW_GATE_RISKS (défaut fichier livré, none accepté) absent"
 grep -Fq 'REVIEW_GATE_PROMPT' "$gate" \
@@ -612,6 +633,50 @@ grep -q 'REVIEW_GATE_PROMPT vide' "$tmpdir/err" \
   || fail "(r16) message « REVIEW_GATE_PROMPT vide » absent"
 [ "$(wc -l < "$FAKE_LOG")" -eq 0 ] || fail "(r16) opencode appelé malgré un prompt vide"
 echo "OK  (r16) REVIEW_GATE_PROMPT vide -> échec fermé"
+
+# (r17) REVIEW_GATE_NO_STAGE=2 : seule la valeur `0` ou `1` est acceptée. Toute
+# autre valeur est un échec fermé, pas un retour silencieux à `0`.
+reset_receipt
+: > "$FAKE_LOG"
+run_gate_env REVIEW_GATE_NO_STAGE=2
+[ "$rc" -eq 1 ] || fail "(r17) rc=$rc attendu 1 pour REVIEW_GATE_NO_STAGE=2"
+grep -q 'REVIEW_GATE_NO_STAGE invalide' "$tmpdir/err" \
+  || fail "(r17) message « REVIEW_GATE_NO_STAGE invalide » absent"
+[ "$(wc -l < "$FAKE_LOG")" -eq 0 ] || fail "(r17) opencode appelé malgré un NO_STAGE invalide"
+echo "OK  (r17) REVIEW_GATE_NO_STAGE=2 -> échec fermé"
+
+# (r18) REVIEW_GATE_AGENT='docs checker' : l'espace sort du jeu de caractères
+# accepté pour `--agent` ; échec fermé avant tout appel au modèle.
+reset_receipt
+: > "$FAKE_LOG"
+run_gate_env 'REVIEW_GATE_AGENT=docs checker'
+[ "$rc" -eq 1 ] || fail "(r18) rc=$rc attendu 1 pour un agent avec espace"
+grep -q 'agent invalide' "$tmpdir/err" \
+  || fail "(r18) message « agent invalide » absent"
+[ "$(wc -l < "$FAKE_LOG")" -eq 0 ] || fail "(r18) opencode appelé malgré un agent invalide"
+echo "OK  (r18) agent avec espace -> échec fermé"
+
+# (r19) REVIEW_GATE_AGENT="" : valeur posée mais vide, refusée avec un message
+# dédié — variable non posée seulement garde l'agent `reviewer`.
+reset_receipt
+: > "$FAKE_LOG"
+run_gate_env 'REVIEW_GATE_AGENT='
+[ "$rc" -eq 1 ] || fail "(r19) rc=$rc attendu 1 pour REVIEW_GATE_AGENT vide"
+grep -q 'REVIEW_GATE_AGENT vide' "$tmpdir/err" \
+  || fail "(r19) message « REVIEW_GATE_AGENT vide » absent"
+[ "$(wc -l < "$FAKE_LOG")" -eq 0 ] || fail "(r19) opencode appelé malgré un agent vide"
+echo "OK  (r19) REVIEW_GATE_AGENT vide -> échec fermé"
+
+# (r20) REVIEW_GATE_NO_STAGE="" : même contrat que les autres réglages — la
+# chaîne vide n'est pas `0`, elle est refusée avant tout appel au modèle.
+reset_receipt
+: > "$FAKE_LOG"
+run_gate_env 'REVIEW_GATE_NO_STAGE='
+[ "$rc" -eq 1 ] || fail "(r20) rc=$rc attendu 1 pour REVIEW_GATE_NO_STAGE vide"
+grep -q 'REVIEW_GATE_NO_STAGE vide' "$tmpdir/err" \
+  || fail "(r20) message « REVIEW_GATE_NO_STAGE vide » absent"
+[ "$(wc -l < "$FAKE_LOG")" -eq 0 ] || fail "(r20) opencode appelé malgré un NO_STAGE vide"
+echo "OK  (r20) REVIEW_GATE_NO_STAGE vide -> échec fermé"
 
 # Restaure le rapport attendu par (n).
 reset_receipt
