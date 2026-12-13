@@ -1,8 +1,8 @@
 # ADR-0038 — The review gate is parameterised, so documentation commits can be gated too
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-13
-- Release: — (proposed; no image until accepted)
+- Release: 0.11.17
 - Supersedes: — · Superseded by: —
 
 ## Context
@@ -11,7 +11,7 @@
 
 `opencode_vscode/review-gate.sh` already does the job for code commits: it builds the staged diff, runs an agent, reads a verdict, writes a receipt and refuses without PASS. Measured on 2026-12-13: its base is a parameter (`REVIEW_GATE_BASE`, default `origin/main`), and `git fetch` is attempted only when the base starts with `origin/` — so a repository with no remote works when a local base is given.
 
-Six things are hard-coded and prevent reuse: `--agent reviewer` (line 280), the verdict marker `REVIEW_GATE:` in both the prompt (239) and the `sed` that reads it (294), the prompt itself (230-240), the risks file's fixed path and its mandatory presence (30-34), the receipt directory `.review-gate/` together with the `git add` that stages it (100, 214), and the `agent: "reviewer"` field written into the receipt (366).
+Six things are hard-coded and prevent reuse: the `--agent reviewer` invocation, the verdict marker `REVIEW_GATE` in both the prompt and the `sed` that reads the verdict, the prompt heredocs themselves, the risks file's fixed path and its mandatory presence, the receipt directory `.review-gate/` together with the `git add` that stages it, and the `agent: "reviewer"` field written into the receipt.
 
 ## Decision
 
@@ -21,7 +21,7 @@ Parameterise the gate instead of duplicating it. Six settings, each defaulting t
 
 ## Consequences
 
-A commit that changes what makes authority cannot be written without a verdict. Cost: one `docs-checker` run, minutes, on those commits only. The gate remains a guard against omission, not a proof (ADR-0021): it says a reviewer looked, not that the text is true. Coupling: the memory can no longer be committed by an app older than this release, since `memory-writer` depends on the new interface. The receipt lives in `.git/`, so the memory repository gains no `.review-gate/` directory and no CI dependency.
+A commit that changes what makes authority cannot be written without a verdict. Cost: one gate invocation, up to two model passes when no verdict comes back, on those commits only. The gate remains a guard against omission, not a proof (ADR-0021): it says a reviewer looked, not that the text is true. Coupling: a downgrade is not a barrier — an older image ships the older `memory-writer`, which calls no gate and commits the memory with no check at all, so rolling back restores the silence; the coupling binds forward only. The receipt lives in `.git/`, so the memory repository gains no `.review-gate/` directory and no CI dependency.
 
 ## Rejected alternatives
 

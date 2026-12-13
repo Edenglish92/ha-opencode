@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.11.17
+
+- **Gate paramétrée** : six réglages, chacun reproduisant le comportement
+  précédent par défaut — `REVIEW_GATE_AGENT` (`reviewer`),
+  `REVIEW_GATE_VERDICT` (`REVIEW_GATE`), `REVIEW_GATE_PROMPT` (prompt en dur),
+  `REVIEW_GATE_RISKS` (fichier livré ; `none` = aucun fichier joint),
+  `REVIEW_GATE_RECEIPT_DIR` (`.review-gate`) et `REVIEW_GATE_NO_STAGE` (`0`).
+  Marqueur invalide, répertoire absolu ou avec `..`, prompt ou liste de risques
+  illisibles : échec fermé. Sans variable posée, le diff, le prompt et le chemin
+  du reçu sont inchangés. `scripts/test-review-gate-verdict.sh` couvre les six
+  réglages et leurs refus. ADR: 0038.
+- **Gate mémoire** : `memory-writer` appelle la gate avant de committer avec
+  `docs-checker` et le marqueur `DOC_CHECK`, quand le diff stagé touche
+  `MEMORY/INDEX.md`, ou `PLAN-ADDON.md` dans §2/§3 ; le reçu vit sous
+  `.git/doccheck` et n'est jamais indexé ni commité (`REVIEW_GATE_NO_STAGE=1`).
+  Un commit limité à `MEMORY/eval/**` ou `MEMORY/QUESTIONS.md` n'est pas gaté ;
+  un refus laisse l'index stagé et n'écrit aucun commit. Coût : une invocation
+  de gate, jusqu'à deux passes de modèle en cas d'absence de verdict. Couvert
+  par `scripts/test-memory-writer.sh` (gate factice par l'ancre `GATE=`) et
+  `scripts/check-writer-agents.sh`. ADR: 0038.
+- **Fichier de prompt docs livré** : `opencode_vscode/review-gate-docs-prompt.txt`
+  est copié dans l'image en `/etc/review-gate-docs-prompt.txt` ; il ne porte pas
+  la ligne de verdict, que la gate ajoute avec le marqueur paramétré. ADR: 0038.
+
 ## 0.11.16
 
 - **`opencode_version` vide suit le pin de l'image** : le défaut des deux profils passe à `""`, et le pin vit désormais à un seul endroit, `OC_PIN` dans `run.sh` ; une valeur explicite (`x.y.z`, `latest`) reste l'échappatoire. Une mise à jour de l'app déplace donc la version en service au lieu de laisser une valeur stockée figée. Migration : vider l'option une fois, puis redémarrer. ADR: 0037.

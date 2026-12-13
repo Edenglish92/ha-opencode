@@ -1,0 +1,26 @@
+{
+  "verdict": "PASS",
+  "hash": "e7a59065bb5ab192d6baf899bbe7f3fe8830c75ea03a789df733085524fcc1a1",
+  "session": "ses_d8fa21f56ffedkuRQMYWHbE8Gj",
+  "agent": "reviewer",
+  "created_at": "2026-12-13T17:18:29Z",
+  "findings": "Constats sur le delta :\n\n1. `opencode_vscode/review-gate.sh:326` — le prompt par défaut affirme que la liste des risques est « toujours le dernier fichier » joint ; or `REVIEW_GATE_RISKS=none` (`:77`) n'en joint aucun, et seule la note de delta a été rendue conditionnelle (l. 344-352). Gravité : **à corriger**. Un run `REVIEW_GATE_RISKS=none` avec le prompt par défaut reçoit une carte de fichiers fausse : il peut prendre le delta pour la liste des risques ou signaler un troisième fichier absent, et rendre un `BLOCK` injustifié qui bloque le commit.\n\n2. `opencode_vscode/review-gate.sh:87` — la validation teste `[ ! -r \"$RISKS\" ]` puis `realpath -e` (`:91`), pas le type de fichier : un répertoire lisible passe et atteint `files+=(--file \"$RISKS\")` (`:364`). Gravité : **à corriger**. Cela contredit `DOCS.md:466` (« an unreadable prompt or risks file fails closed before any model call ») : l'entrée invalide n'est pas arrêtée avant l'appel, la revue dépend du comportement d'`opencode` face à un répertoire.\n\n3. `opencode_vscode/review-gate.sh:37` — le commentaire des six réglages promet « Toute valeur invalide est un echec ferme », mais `NO_STAGE=\"${REVIEW_GATE_NO_STAGE:-0}\"` puis `[ \"$NO_STAGE\" = \"1\" ] || NO_STAGE=0` (`:65-66`) ramène silencieusement toute autre valeur à `0`. Gravité : **à corriger**. `REVIEW_GATE_NO_STAGE=true` stage le reçu au lieu de refuser ; avec `REVIEW_GATE_RECEIPT_DIR=.git/doccheck`, le `git add` échoue ensuite et le commit est bloqué par une erreur sans rapport, au lieu de la validation annoncée.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "8f057f91f00217770f88e1d71f1119e13d8ff72c",
+    "docs/adr/0038-doc-gate.md": "ad6ea07c0eeee7f96c444d9d7d98c3141384a849",
+    "docs/adr/README.md": "97b5ab77a089610360b90cf2c7c51b67b98ce19b",
+    "integrations/opencode_assist/manifest.json": "0887a24e53ed88fa4072f9617ddeb098c7458d9c",
+    "opencode_vscode/CHANGELOG.md": "8f057f91f00217770f88e1d71f1119e13d8ff72c",
+    "opencode_vscode/DOCS.md": "4c3608acb63bb731081e5281c61b3c39b6f89ffc",
+    "opencode_vscode/Dockerfile": "281e7e9818eb7563388057c749071953e8d0bff2",
+    "opencode_vscode/config.yaml": "16a19b266a3368deff8355050910258db0991a35",
+    "opencode_vscode/memory-writer.sh": "f29533d32e7dfd37eb830032d79ceed4207e6b6e",
+    "opencode_vscode/review-gate-docs-prompt.txt": "71ffae82622834689d96ad6c274a35ba62c4f02d",
+    "opencode_vscode/review-gate.sh": "612875cf74628b56648672afb0b4547c4c04a628",
+    "opencode_vscode_ro/CHANGELOG.md": "8f057f91f00217770f88e1d71f1119e13d8ff72c",
+    "opencode_vscode_ro/config.yaml": "a6c05dd0735fb0766d171844613f3de922309a4c",
+    "scripts/check-writer-agents.sh": "21a81bab133fffa845e56fcba58488e2df67bcb0",
+    "scripts/test-memory-writer.sh": "c11003d24e6cfbc53a3058c4c494a63f391f4342",
+    "scripts/test-review-gate-verdict.sh": "9f8bf10623faa77d14057c8d3fd947d7cf9ea72b"
+  }
+}

@@ -62,6 +62,7 @@ COPY git-writer.sh /etc/git-writer.sh
 COPY memory-writer.sh /etc/memory-writer.sh
 COPY review-gate.sh /etc/review-gate.sh
 COPY review-gate-risks.txt /etc/review-gate-risks.txt
+COPY review-gate-docs-prompt.txt /etc/review-gate-docs-prompt.txt
 COPY run.sh /run.sh
 RUN chmod +x /run.sh /etc/git-writer.sh /etc/memory-writer.sh /etc/github-api.sh /etc/review-gate.sh
 

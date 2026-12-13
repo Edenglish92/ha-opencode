@@ -346,6 +346,47 @@ if [ "$fail" -eq 0 ]; then
     grep -Fq -- "$opt" opencode_vscode/memory-writer.sh \
       || err "memory-writer.sh: option GIT_SAFE '$opt' absente"
   done
+  # Gate documentaire (ADR-0038) : l'ancre GATE= est stable (les tests y
+  # substituent une fausse gate). Les six reglages sont exiges dans les deux
+  # blocs d'appel, extraits separement : une assertion sur le fichier entier ne
+  # distinguerait pas le dry-run de l'appel reel, et un reglage retire de l'un
+  # resterait couvert par l'autre.
+  grep -Fqx 'GATE=/etc/review-gate.sh' opencode_vscode/memory-writer.sh \
+    || err "memory-writer.sh: ancre 'GATE=/etc/review-gate.sh' absente"
+  gate_dry_block="$(awk '/print_cmd env "REVIEW_GATE_NO_REUSE=1"/{on=1} on{print} on && /precommit master$/{exit}' opencode_vscode/memory-writer.sh)"
+  gate_real_block="$(awk '/gate_out="\$\(env "REVIEW_GATE_NO_REUSE=1"/{on=1} on{print} on && /2>&1\)"/{exit}' opencode_vscode/memory-writer.sh)"
+  if [ -z "$gate_dry_block" ] || [ -z "$gate_real_block" ]; then
+    err "memory-writer.sh: bloc d'appel de la gate introuvable (dry-run ou reel)"
+  else
+    for setting in \
+      'REVIEW_GATE_AGENT=docs-checker' \
+      'REVIEW_GATE_VERDICT=DOC_CHECK' \
+      'REVIEW_GATE_PROMPT=/etc/review-gate-docs-prompt.txt' \
+      'REVIEW_GATE_RISKS=none' \
+      'REVIEW_GATE_RECEIPT_DIR=.git/doccheck' \
+      'REVIEW_GATE_NO_STAGE=1'; do
+      grep -Fq -- "$setting" <<<"$gate_dry_block" \
+        || err "memory-writer.sh: dry-run sans $setting"
+      grep -Fq -- "$setting" <<<"$gate_real_block" \
+        || err "memory-writer.sh: appel reel sans $setting"
+    done
+  fi
+  grep -Fq 'COPY review-gate-docs-prompt.txt /etc/review-gate-docs-prompt.txt' opencode_vscode/Dockerfile \
+    || err "Dockerfile: COPY review-gate-docs-prompt.txt absent"
+  [ -f opencode_vscode/review-gate-docs-prompt.txt ] \
+    || err "opencode_vscode/review-gate-docs-prompt.txt absent"
+  # Le corps du prompt docs ne porte pas la ligne de verdict : la gate l'ajoute
+  # avec le marqueur parametre (ADR-0038). Le marqueur peut toutefois y etre
+  # nomme en prose (definition d'un constat bloquant) ; c'est la consigne
+  # « Termine par ... » qui doit rester absente.
+  # shellcheck disable=SC2016  # motif litteral avec accents graves
+  if grep -Fq 'Termine par `DOC_CHECK' opencode_vscode/review-gate-docs-prompt.txt; then
+    err "review-gate-docs-prompt.txt: consigne de verdict presente (la gate l'ajoute)"
+  fi
+  # Un diff joint illisible doit etre un constat bloquant : sans cette phrase, la
+  # queue mecanique de la gate (BLOCK ssi un constat est bloquant) rendrait PASS.
+  grep -Fq "c'est un constat bloquant" opencode_vscode/review-gate-docs-prompt.txt \
+    || err "review-gate-docs-prompt.txt: diff illisible non classe bloquant"
   # Integration : image, option, fusion run.sh et profils.
   grep -Fq 'COPY memory-writer.sh /etc/memory-writer.sh' opencode_vscode/Dockerfile \
     || err "Dockerfile: COPY memory-writer.sh absent"
@@ -824,10 +865,12 @@ if [ "$fail" -eq 0 ]; then
   [ -f opencode_vscode/review-gate-risks.txt ] || err "opencode_vscode/review-gate-risks.txt absent"
   grep -Fq 'review-gate-risks.txt' opencode_vscode/review-gate.sh \
     || err "review-gate.sh: fichier de risques non reference"
-  # Retry de la gate et statut local.
+  # Retry de la gate, statut local et parametrage (ADR-0038).
   grep -Fq 'REVIEW_GATE_RETRY' opencode_vscode/review-gate.sh \
     || err "review-gate.sh: REVIEW_GATE_RETRY absent"
-  grep -Fq '.review-gate/last.json' opencode_vscode/review-gate.sh \
+  grep -Fq 'REVIEW_GATE_RECEIPT_DIR:-.review-gate' opencode_vscode/review-gate.sh \
+    || err "review-gate.sh: defaut du repertoire de recu (.review-gate) absent"
+  grep -Fq 'last.json' opencode_vscode/review-gate.sh \
     || err "review-gate.sh: last.json absent"
   grep -Fq '.review-gate/last.json' .gitignore \
     || err ".gitignore: .review-gate/last.json non ignore"

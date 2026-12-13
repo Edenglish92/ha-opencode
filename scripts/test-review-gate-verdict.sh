@@ -16,7 +16,16 @@
 #   (p) reçu de l'arbre de travail aux blobs invalides -> deux --file, pas d'échec ;
 #   (o) reçu committé, aucun blob changé              -> deux --file ;
 #   (m) reçu committé dans HEAD + fichier changé      -> trois --file (diff + delta + risks), last.json delta > 0 ;
-#   (q) mode range, reçu committé avec blobs          -> deux --file, delta 0.
+#   (q) mode range, reçu committé avec blobs          -> deux --file, delta 0 ;
+#   (r1)-(r15) les six réglages d'ADR-0038 : marqueur DOC_CHECK accepté, agent
+#     transmis et écrit dans le reçu, fichier de prompt pris en compte,
+#     risques `none`, reçu hors `.review-gate`, NO_STAGE sans indexation, et les
+#     refus fermés (marqueur invalide, répertoire absolu ou avec `..`, prompt
+#     absent, risques absents, `REVIEW_GATE_RISKS` vide) ; (r12) delta avec
+#     `REVIEW_GATE_RISKS=none`, dont la note ne mentionne plus un troisième
+#     fichier ; (r14) prompt relatif résolu depuis un sous-répertoire ; (r15)
+#     BLOCK `DOC_CHECK` sans message « bloquant » ; (r16) `REVIEW_GATE_PROMPT`
+#     vide refusé (non posée = heredocs par défaut).
 #
 # (o), (m) et (q) passent après (n)-(p) : un reçu committé reste une référence,
 # donc le harnais ne peut plus revenir à « aucun reçu précédent » après ce
@@ -75,8 +84,21 @@ grep -Fq 'REVIEW_GATE_TIMEOUT:-1800' "$gate" \
 # shellcheck disable=SC2016  # motif litteral, sans expansion
 grep -Fq 'REVIEW_GATE_RETRY:-1' "$gate" \
   || static_fail "REVIEW_GATE_RETRY (défaut 1) absent"
-grep -Fq '.review-gate/last.json' "$gate" \
-  || static_fail "écriture de .review-gate/last.json absente"
+# Les six réglages (ADR-0038) : les défauts doivent rester ceux d'avant.
+grep -Fq 'REVIEW_GATE_AGENT:-reviewer' "$gate" \
+  || static_fail "défaut de REVIEW_GATE_AGENT (reviewer) absent"
+grep -Fq 'REVIEW_GATE_VERDICT:-REVIEW_GATE' "$gate" \
+  || static_fail "défaut de REVIEW_GATE_VERDICT (REVIEW_GATE) absent"
+grep -Fq 'REVIEW_GATE_RECEIPT_DIR:-.review-gate' "$gate" \
+  || static_fail "défaut de REVIEW_GATE_RECEIPT_DIR (.review-gate) absent"
+grep -Fq 'REVIEW_GATE_NO_STAGE:-0' "$gate" \
+  || static_fail "défaut de REVIEW_GATE_NO_STAGE (0) absent"
+grep -Fq 'REVIEW_GATE_RISKS+x' "$gate" \
+  || static_fail "REVIEW_GATE_RISKS (défaut fichier livré, none accepté) absent"
+grep -Fq 'REVIEW_GATE_PROMPT' "$gate" \
+  || static_fail "REVIEW_GATE_PROMPT absent"
+grep -Fq 'last.json' "$gate" \
+  || static_fail "écriture de last.json absente"
 [ -f opencode_vscode/review-gate-risks.txt ] \
   || static_fail "opencode_vscode/review-gate-risks.txt absent"
 grep -Fq 'review-gate-risks.txt' "$gate" \
@@ -139,8 +161,8 @@ case "${FAKE_MODE:-report}" in
     [ "$n" -ge 2 ] || exit 0
     ;;
 esac
-if ! grep -q 'REVIEW_GATE' <<<"$last"; then
-  echo "faux opencode: prompt sans consigne REVIEW_GATE" >&2
+if ! grep -q 'Termine par' <<<"$last"; then
+  echo "faux opencode: prompt sans regle de verdict" >&2
   exit 3
 fi
 jq -cn --arg t "${FAKE_REPORT:-}" \
@@ -149,6 +171,10 @@ exit "$exit_code"
 FAKE
 chmod +x "$bindir/opencode"
 export PATH="$bindir:$PATH"
+# Journal des appels disponible dès le premier cas : les assertions de défaut
+# lisent le prompt réellement transmis au faux opencode.
+export FAKE_LOG="$tmpdir/calls"
+: > "$FAKE_LOG"
 
 run_gate() {
   local t="${1:-1200}" r="${2-}"
@@ -165,8 +191,8 @@ run_gate() {
 }
 
 reset_receipt() {
-  rm -rf "$repo/.review-gate"
-  git rm -r -q --cached --ignore-unmatch .review-gate >/dev/null 2>&1 || true
+  rm -rf "$repo/.review-gate" "$repo/.docreceipts" "$repo/.git/doccheck"
+  git rm -r -q --cached --ignore-unmatch .review-gate .docreceipts >/dev/null 2>&1 || true
 }
 
 # Mode `range` : le diff relu est origin/main...HEAD, pas l'index.
@@ -175,6 +201,17 @@ run_gate_range() {
   set +e
   REVIEW_GATE_TIMEOUT="$t" \
     bash "$gate" range origin/main >"$tmpdir/out" 2>"$tmpdir/err"
+  rc=$?
+  set -e
+}
+
+# Appel avec des réglages supplémentaires passés par `env` (ADR-0038) :
+# `run_gate_env REVIEW_GATE_VERDICT=DOC_CHECK ...`. Le timeout est fixé bas : le
+# faux opencode répond immédiatement.
+run_gate_env() {
+  set +e
+  env "$@" REVIEW_GATE_TIMEOUT=10 \
+    bash "$gate" precommit origin/main >"$tmpdir/out" 2>"$tmpdir/err"
   rc=$?
   set -e
 }
@@ -193,6 +230,17 @@ receipts="$(find "$repo/.review-gate" -name '*.json' ! -name 'last.json' | wc -l
 receipt_file="$(find "$repo/.review-gate" -name '*.json' ! -name 'last.json' -print -quit)"
 jq -e '.verdict == "PASS" and (.session | startswith("ses_"))' "$receipt_file" >/dev/null \
   || fail "(a) reçu sans verdict PASS ou sans session"
+# Défauts d'ADR-0038 : agent `reviewer` dans le reçu, reçu dans `.review-gate`,
+# marqueur `REVIEW_GATE` dans le prompt.
+jq -e '.agent == "reviewer"' "$receipt_file" >/dev/null \
+  || fail "(a) reçu sans agent reviewer (défaut)"
+case "$receipt_file" in
+  */.review-gate/*) ;;
+  *) fail "(a) reçu hors de .review-gate (défaut)" ;;
+esac
+# shellcheck disable=SC2016  # motif litteral avec accents graves
+grep -Fq 'Termine par `REVIEW_GATE: PASS`' "$FAKE_LOG" \
+  || fail "(a) marqueur REVIEW_GATE absent du prompt par défaut"
 jq -e '.verdict == "PASS" and .attempts == 1' "$repo/.review-gate/last.json" >/dev/null \
   || fail "(a) last.json sans PASS ou sans attempts 1"
 echo "OK  (a) PASS -> rc 0, reçu écrit"
@@ -378,6 +426,198 @@ last_file() { awk '{for (i = 1; i < NF; i++) if ($i == "--file") p = $(i + 1)} E
 # prompt, on asserte que son contenu n'y est plus recopié.
 RISKS_LINE='filtres, pas un sandbox'
 
+# --- réglages d'ADR-0038 ---------------------------------------------------
+# Les six variables. Les défauts sont déjà couverts par (a) (agent `reviewer`,
+# reçu `.review-gate`, marqueur `REVIEW_GATE`) ; les cas ci-dessous exercent
+# chaque réglage et les refus fermés.
+
+# (r1) REVIEW_GATE_VERDICT=DOC_CHECK : le marqueur est accepté, lu et écrit dans
+# le prompt ; le verdict est reconnu.
+reset_receipt
+export FAKE_MODE=report
+export FAKE_REPORT=$'Aucun défaut.\n\nDOC_CHECK: PASS'
+: > "$FAKE_LOG"
+run_gate_env REVIEW_GATE_VERDICT=DOC_CHECK
+[ "$rc" -eq 0 ] || fail "(r1) rc=$rc attendu 0 avec le marqueur DOC_CHECK"
+# shellcheck disable=SC2016  # motif litteral avec accents graves
+grep -Fq 'Termine par `DOC_CHECK: PASS`' "$FAKE_LOG" \
+  || fail "(r1) marqueur DOC_CHECK absent du prompt"
+jq -e '.verdict == "PASS"' "$(find "$repo/.review-gate" -name '*.json' ! -name 'last.json' -print -quit)" >/dev/null \
+  || fail "(r1) reçu sans verdict PASS"
+echo "OK  (r1) marqueur DOC_CHECK accepté"
+
+# (r2) REVIEW_GATE_AGENT : passé à opencode et écrit dans le reçu.
+reset_receipt
+export FAKE_REPORT=$'Aucun défaut.\n\nREVIEW_GATE: PASS'
+: > "$FAKE_LOG"
+run_gate_env REVIEW_GATE_AGENT=docs-checker
+[ "$rc" -eq 0 ] || fail "(r2) rc=$rc attendu 0 avec un agent paramétré"
+grep -Fq -- '--agent docs-checker' "$FAKE_LOG" \
+  || fail "(r2) --agent docs-checker absent de l'appel opencode"
+jq -e '.agent == "docs-checker"' "$(find "$repo/.review-gate" -name '*.json' ! -name 'last.json' -print -quit)" >/dev/null \
+  || fail "(r2) reçu sans agent docs-checker"
+echo "OK  (r2) agent paramétré transmis et écrit dans le reçu"
+
+# (r3) REVIEW_GATE_PROMPT : le fichier remplace le corps, la queue de verdict
+# reste générée par la gate.
+reset_receipt
+prompt_file="$tmpdir/prompt-sentinel.txt"
+printf 'CORPS-SENTINELLE-ADR-0038\n' > "$prompt_file"
+: > "$FAKE_LOG"
+run_gate_env REVIEW_GATE_PROMPT="$prompt_file"
+[ "$rc" -eq 0 ] || fail "(r3) rc=$rc attendu 0 avec un fichier de prompt"
+grep -Fq 'CORPS-SENTINELLE-ADR-0038' "$FAKE_LOG" \
+  || fail "(r3) le corps du fichier de prompt n'est pas transmis"
+# shellcheck disable=SC2016  # motif litteral avec accents graves
+grep -Fq 'Termine par `REVIEW_GATE: PASS`' "$FAKE_LOG" \
+  || fail "(r3) la queue de verdict n'est pas ajoutée au fichier de prompt"
+if grep -Fq 'Relis le diff joint' "$FAKE_LOG"; then
+  fail "(r3) le prompt par défaut est encore présent en plus du fichier"
+fi
+echo "OK  (r3) REVIEW_GATE_PROMPT remplace le corps, verdict ajouté"
+
+# (r4) REVIEW_GATE_RISKS=none : aucun fichier de risques joint, même si le
+# fichier livré existe.
+reset_receipt
+: > "$FAKE_LOG"
+run_gate_env REVIEW_GATE_RISKS=none
+[ "$rc" -eq 0 ] || fail "(r4) rc=$rc attendu 0 avec REVIEW_GATE_RISKS=none"
+[ "$(file_args)" -eq 1 ] || fail "(r4) $(file_args) argument(s) --file, un seul attendu (diff)"
+echo "OK  (r4) REVIEW_GATE_RISKS=none -> un seul --file"
+
+# (r5) Reçu hors .review-gate : le chemin dérivé suit le réglage et le reçu y
+# est écrit (et indexé, faute de NO_STAGE).
+reset_receipt
+: > "$FAKE_LOG"
+run_gate_env REVIEW_GATE_RECEIPT_DIR=.docreceipts
+[ "$rc" -eq 0 ] || fail "(r5) rc=$rc attendu 0 avec un répertoire de reçu paramétré"
+[ -n "$(find "$repo/.docreceipts" -name '*.json' ! -name 'last.json' -print -quit 2>/dev/null)" ] \
+  || fail "(r5) reçu absent de .docreceipts"
+case "$(git diff --cached --name-only)" in
+  *".docreceipts/"*) ;;
+  *) fail "(r5) reçu de .docreceipts non indexé" ;;
+esac
+echo "OK  (r5) reçu écrit et indexé dans le répertoire paramétré"
+
+# (r6) REVIEW_GATE_NO_STAGE=1 : reçu sous .git/doccheck, jamais indexé.
+reset_receipt
+: > "$FAKE_LOG"
+run_gate_env REVIEW_GATE_RECEIPT_DIR=.git/doccheck REVIEW_GATE_NO_STAGE=1
+[ "$rc" -eq 0 ] || fail "(r6) rc=$rc attendu 0 avec NO_STAGE=1"
+[ -n "$(find "$repo/.git/doccheck" -name '*.json' ! -name 'last.json' -print -quit 2>/dev/null)" ] \
+  || fail "(r6) reçu absent de .git/doccheck"
+case "$(git diff --cached --name-only)" in
+  *.git/doccheck*|*.doccheck*) fail "(r6) NO_STAGE=1 a indexé le reçu" ;;
+esac
+echo "OK  (r6) REVIEW_GATE_NO_STAGE=1 -> reçu écrit, rien indexé"
+
+# (r7) Marqueur invalide : échec fermé avant tout appel au modèle.
+reset_receipt
+: > "$FAKE_LOG"
+run_gate_env "REVIEW_GATE_VERDICT=bad marker"
+[ "$rc" -eq 1 ] || fail "(r7) rc=$rc attendu 1 pour un marqueur invalide"
+grep -q 'marqueur de verdict invalide' "$tmpdir/err" \
+  || fail "(r7) message de marqueur invalide absent"
+[ "$(wc -l < "$FAKE_LOG")" -eq 0 ] || fail "(r7) opencode appelé malgré un marqueur invalide"
+echo "OK  (r7) marqueur invalide -> échec fermé, aucun appel"
+
+# (r8) Répertoire de reçu absolu : refusé.
+reset_receipt
+: > "$FAKE_LOG"
+run_gate_env REVIEW_GATE_RECEIPT_DIR=/tmp/receipts
+[ "$rc" -eq 1 ] || fail "(r8) rc=$rc attendu 1 pour un répertoire absolu"
+grep -q 'chemin relatif attendu' "$tmpdir/err" || fail "(r8) message de chemin relatif absent"
+[ "$(wc -l < "$FAKE_LOG")" -eq 0 ] || fail "(r8) opencode appelé malgré un répertoire absolu"
+echo "OK  (r8) répertoire absolu -> échec fermé"
+
+# (r9) Répertoire de reçu avec `..` : refusé.
+reset_receipt
+: > "$FAKE_LOG"
+run_gate_env REVIEW_GATE_RECEIPT_DIR='x/../y'
+[ "$rc" -eq 1 ] || fail "(r9) rc=$rc attendu 1 pour un chemin avec .."
+grep -q "'..' interdit" "$tmpdir/err" || fail "(r9) message « .. interdit » absent"
+[ "$(wc -l < "$FAKE_LOG")" -eq 0 ] || fail "(r9) opencode appelé malgré un chemin avec .."
+echo "OK  (r9) chemin avec .. -> échec fermé"
+
+# (r10) Fichier de prompt absent : échec fermé.
+reset_receipt
+: > "$FAKE_LOG"
+run_gate_env REVIEW_GATE_PROMPT="$tmpdir/prompt-absent.txt"
+[ "$rc" -eq 1 ] || fail "(r10) rc=$rc attendu 1 pour un prompt absent"
+grep -q 'fichier de prompt absent' "$tmpdir/err" || fail "(r10) message de prompt absent manquant"
+[ "$(wc -l < "$FAKE_LOG")" -eq 0 ] || fail "(r10) opencode appelé malgré un prompt absent"
+echo "OK  (r10) fichier de prompt absent -> échec fermé"
+
+# (r11) Liste de risques non `none` mais absente : échec fermé.
+reset_receipt
+: > "$FAKE_LOG"
+run_gate_env REVIEW_GATE_RISKS="$tmpdir/risks-absent.txt"
+[ "$rc" -eq 1 ] || fail "(r11) rc=$rc attendu 1 pour des risques absents"
+grep -q 'fichier de risques absent ou illisible' "$tmpdir/err" \
+  || fail "(r11) message de risques absent manquant"
+[ "$(wc -l < "$FAKE_LOG")" -eq 0 ] || fail "(r11) opencode appelé malgré des risques absents"
+echo "OK  (r11) risques absents -> échec fermé"
+
+# (r13) REVIEW_GATE_RISKS="" : valeur posée mais vide, refusée explicitement —
+# seul `none` désactive la liste de risques.
+reset_receipt
+: > "$FAKE_LOG"
+run_gate_env 'REVIEW_GATE_RISKS='
+[ "$rc" -eq 1 ] || fail "(r13) rc=$rc attendu 1 pour REVIEW_GATE_RISKS vide"
+grep -q 'REVIEW_GATE_RISKS vide' "$tmpdir/err" \
+  || fail "(r13) message « REVIEW_GATE_RISKS vide » absent"
+[ "$(wc -l < "$FAKE_LOG")" -eq 0 ] || fail "(r13) opencode appelé malgré des risques vides"
+echo "OK  (r13) REVIEW_GATE_RISKS vide -> échec fermé"
+
+# (r14) Chemin RELATIF du prompt, gate lancée depuis un sous-répertoire : le
+# chemin doit être résolu avant le `cd` dans le dépôt, sinon il désigne un autre
+# fichier (ou rien).
+reset_receipt
+mkdir -p "$repo/sub"
+printf 'CORPS-RELATIF-ADR-0038\n' > "$tmpdir/relative-prompt.txt"
+export FAKE_MODE=report
+export FAKE_REPORT=$'Aucun défaut.\n\nREVIEW_GATE: PASS'
+: > "$FAKE_LOG"
+set +e
+( cd "$repo/sub" && REVIEW_GATE_TIMEOUT=10 REVIEW_GATE_PROMPT=../../relative-prompt.txt \
+    bash "$gate" precommit origin/main >"$tmpdir/out" 2>"$tmpdir/err" )
+rc=$?
+set -e
+[ "$rc" -eq 0 ] || fail "(r14) rc=$rc attendu 0 avec un prompt relatif depuis un sous-répertoire"
+grep -Fq 'CORPS-RELATIF-ADR-0038' "$FAKE_LOG" \
+  || fail "(r14) le prompt relatif n'a pas été résolu depuis le répertoire d'invocation"
+echo "OK  (r14) prompt relatif résolu avant le cd"
+
+# (r15) BLOCK avec un autre marqueur : le message « bloquant » du `reviewer`
+# n'a pas de sens pour `docs-checker`, qui emploie AUCUNE PREUVE.
+reset_receipt
+export FAKE_MODE=block_rc1
+export FAKE_REPORT=$'README.md:3 : affirmation sans preuve, AUCUNE PREUVE.\n\nDOC_CHECK: BLOCK'
+: > "$FAKE_LOG"
+run_gate_env REVIEW_GATE_VERDICT=DOC_CHECK
+[ "$rc" -eq 1 ] || fail "(r15) rc=$rc attendu 1 sur un BLOCK DOC_CHECK"
+grep -q 'review-gate: BLOCK (' "$tmpdir/err" || fail "(r15) message BLOCK absent"
+if grep -q 'sans constat bloquant' "$tmpdir/err"; then
+  fail "(r15) message « bloquant » émis pour un marqueur qui ne l'emploie pas"
+fi
+echo "OK  (r15) BLOCK DOC_CHECK sans « bloquant » -> pas de message de règle"
+
+# (r16) REVIEW_GATE_PROMPT="" : valeur posée mais vide, refusée — variable non
+# posée seulement garde les heredocs par défaut.
+reset_receipt
+: > "$FAKE_LOG"
+run_gate_env 'REVIEW_GATE_PROMPT='
+[ "$rc" -eq 1 ] || fail "(r16) rc=$rc attendu 1 pour REVIEW_GATE_PROMPT vide"
+grep -q 'REVIEW_GATE_PROMPT vide' "$tmpdir/err" \
+  || fail "(r16) message « REVIEW_GATE_PROMPT vide » absent"
+[ "$(wc -l < "$FAKE_LOG")" -eq 0 ] || fail "(r16) opencode appelé malgré un prompt vide"
+echo "OK  (r16) REVIEW_GATE_PROMPT vide -> échec fermé"
+
+# Restaure le rapport attendu par (n).
+reset_receipt
+export FAKE_MODE=report
+export FAKE_REPORT=$'Aucun défaut.\n\nREVIEW_GATE: PASS'
+
 # (n) Aucun reçu précédent : deux --file (diff + risks), risks en dernier, et le
 # prompt ne contient plus le texte des risques. delta 0.
 reset_receipt
@@ -452,6 +692,23 @@ esac
 delta="$(jq -r '.delta // 0' "$repo/.review-gate/last.json")"
 [ "$delta" -gt 0 ] || fail "(m) last.json delta=$delta, > 0 attendu"
 echo "OK  (m) reçu committé + fichier changé -> trois --file (risks en dernier), delta $delta"
+
+# (r12) Delta avec REVIEW_GATE_RISKS=none : aucun fichier de risques n'est joint,
+# donc la note de delta ne doit plus parler d'un « troisième » fichier. Le reçu
+# committé en (m) sert de référence ; file.txt reste modifié et stagé.
+reset_receipt
+export FAKE_MODE=report
+export FAKE_REPORT=$'Aucun défaut.\n\nREVIEW_GATE: PASS'
+: > "$FAKE_LOG"
+run_gate_env REVIEW_GATE_RISKS=none
+[ "$rc" -eq 0 ] || fail "(r12) rc=$rc attendu 0"
+[ "$(file_args)" -eq 2 ] || fail "(r12) $(file_args) argument(s) --file, deux attendus (diff + delta)"
+grep -Fq "aucun fichier de risques n'est joint" "$FAKE_LOG" \
+  || fail "(r12) note de delta sans la mention d'absence de risques"
+if grep -Fq 'le troisième' "$FAKE_LOG"; then
+  fail "(r12) note de delta annonce encore un troisième fichier"
+fi
+echo "OK  (r12) delta sans risques -> note conditionnelle, deux --file"
 
 # (q) Mode `range` : le delta ne s'active pas, même avec un reçu committé dans
 # HEAD portant une carte de blobs et un chemin modifié. Le diff relu est
