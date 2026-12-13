@@ -58,17 +58,21 @@ cat > "$tmpdir/home/.gitconfig" <<'EOF'
 EOF
 
 # Copie de travail : le wrapper livre cd /share/opencode et HOME=/data/home ; en
-# CI le depot de test est ailleurs. La copie ne change que les lignes REPO et
-# HOME, le reste du script teste est identique. Le PATH epingle du wrapper est
-# conserve (c'est lui qui rend un faux binaire inutile).
+# CI le depot de test est ailleurs. La copie ne change que les lignes REPO, GATE
+# et HOME, le reste du script teste est identique. GATE est remplace par une
+# fausse gate : aucune execution de la vraie gate (elle coute une passe de modele
+# et ecrit un recu). Le PATH epingle du wrapper est conserve (c'est lui qui rend
+# un faux binaire inutile).
 make_wrapper() {
-  local out="$1" repo="$2"
-  awk -v repo="$repo" -v home="$tmpdir/home" '
+  local out="$1" repo="$2" gate="${3:-$default_gate}"
+  awk -v repo="$repo" -v gate="$gate" -v home="$tmpdir/home" '
     $0 == "REPO=/share/opencode" { print "REPO=" repo; next }
+    $0 == "GATE=/etc/review-gate.sh" { print "GATE=" gate; next }
     $0 == "HOME=/data/home" { print "HOME=" home; next }
     { print }' "$wrapper" > "$out"
   chmod +x "$out"
   grep -Fq "REPO=$repo" "$out" || { echo "erreur: copie du wrapper sans REPO" >&2; exit 1; }
+  grep -Fq "GATE=$gate" "$out" || { echo "erreur: copie du wrapper sans GATE" >&2; exit 1; }
   grep -Fq "HOME=$tmpdir/home" "$out" || { echo "erreur: copie du wrapper sans HOME temporaire" >&2; exit 1; }
   if grep -Eq '^[[:space:]]*HOME=/data/home' "$out"; then
     echo "erreur: copie du wrapper dependant de /data/home" >&2
@@ -76,11 +80,37 @@ make_wrapper() {
   fi
 }
 
+# Fausse gate : journalise ses arguments et les REVIEW_GATE_* recus, puis rend un
+# code et un texte fixes. Les valeurs sont cuites dans le fichier (le wrapper
+# assainit l'environnement : une variable exportee par le test ne la joindrait
+# pas). `receipt` optionnel : un fichier ecrit a cet emplacement, pour prouver
+# qu'il n'entre ni dans l'index ni dans le commit.
+write_fake_gate() {
+  local out="$1" log="$2" rc="$3" msg="$4" receipt="${5:-}"
+  {
+    printf '#!/bin/bash\n'
+    printf 'printf "args: %%s\\n" "$*" >> %q\n' "$log"
+    printf 'env | grep -E "^REVIEW_GATE_" | sort >> %q\n' "$log"
+    if [ -n "$receipt" ]; then
+      printf 'mkdir -p %q\n' "$(dirname -- "$receipt")"
+      printf 'printf "{}\\n" > %q\n' "$receipt"
+    fi
+    printf 'printf "%%s\\n" %q\n' "$msg"
+    printf 'exit %s\n' "$rc"
+  } > "$out"
+  chmod +x "$out"
+}
+
 # Derniere copie preparee (evite de lancer make_wrapper en sous-shell).
+GATE_LOG="$tmpdir/gate.log"
+default_gate="$tmpdir/gate-default.sh"
+write_fake_gate "$default_gate" "$GATE_LOG" 0 'DOC_CHECK: PASS'
+: > "$GATE_LOG"
+
 W=""
 wrapper_for() {
   W="$tmpdir/w-$1.sh"
-  make_wrapper "$W" "$2"
+  make_wrapper "$W" "$2" "${3:-$default_gate}"
 }
 
 fail=0
@@ -141,6 +171,37 @@ new_repo() {
   printf 'eval initiale\n' > "$dir/MEMORY/eval/case.md"
   git -C "$dir" add -A
   git -C "$dir" commit -qm init
+}
+
+# Plan structure pour les cas de perimetre (ADR-0038) : §2 et §3 portent
+# l'autorite, §4 et §5 non.
+write_structured_plan() {
+  cat > "$1/PLAN-ADDON.md" <<'PLAN'
+# Plan de test
+
+## 1. Intro
+introduction
+
+## 2. Autorite
+decision deux
+
+## 3. Sections
+decision trois
+
+## 4. Annexes
+annexe quatre
+
+## 5. Suivi
+suivi cinq
+PLAN
+}
+
+new_plan_repo() {
+  local dir="$1"
+  new_repo "$dir"
+  write_structured_plan "$dir"
+  git -C "$dir" add PLAN-ADDON.md
+  git -C "$dir" commit -qm "plan structure"
 }
 
 # Fichiers de message, ecrits une fois : le corps porte un § (condition 4).
@@ -775,6 +836,330 @@ if [ "$(commit_count "$hookrepo")" = "$((hook_base + 1))" ]; then
   ok "hooks: un seul commit ajoute"
 else
   ko "hooks: nombre de commits inattendu"
+fi
+
+# --- gate documentaire (ADR-0038) ------------------------------------------
+# Une fausse gate remplace /etc/review-gate.sh via l'ancre GATE= : elle journalise
+# ses arguments et son environnement REVIEW_GATE_*, puis rend un code et un texte
+# fixes. Aucune execution de la vraie gate.
+gate_calls() { grep -c '^args: ' "$GATE_LOG" 2>/dev/null || true; }
+reset_gate_log() { : > "$GATE_LOG"; }
+
+# L'environnement exact attendu par l'appel de memory-writer.
+gate_env_ok() {
+  local kv
+  for kv in \
+    "REVIEW_GATE_NO_REUSE=1" \
+    "REVIEW_GATE_TIMEOUT=1800" \
+    "REVIEW_GATE_RETRY=1" \
+    "REVIEW_GATE_AGENT=docs-checker" \
+    "REVIEW_GATE_VERDICT=DOC_CHECK" \
+    "REVIEW_GATE_PROMPT=/etc/review-gate-docs-prompt.txt" \
+    "REVIEW_GATE_RISKS=none" \
+    "REVIEW_GATE_RECEIPT_DIR=.git/doccheck" \
+    "REVIEW_GATE_NO_STAGE=1"; do
+    grep -qxF -- "$kv" "$GATE_LOG" || { ko "gate: environnement $kv absent"; return 1; }
+  done
+  return 0
+}
+
+# INDEX modifie : la gate est appelee, avec l'environnement et les arguments
+# exacts, puis le commit passe quand elle rend PASS.
+gateidx="$tmpdir/repo-gate-index"
+new_repo "$gateidx"
+wrapper_for gate-index "$gateidx"
+printf 'index modifie\n' >> "$gateidx/MEMORY/INDEX.md"
+reset_gate_log
+gateidx_base="$(commit_count "$gateidx")"
+if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+  ok "gate: INDEX modifie -> commit apres PASS"
+else
+  ko "gate: INDEX modifie -> echec inattendu"
+  sed 's/^/  /' "$tmpdir/err" >&2
+fi
+[ "$(gate_calls)" -eq 1 ] || ko "gate: INDEX modifie -> $(gate_calls) appel(s), un attendu"
+grep -qxF 'args: precommit master' "$GATE_LOG" || ko "gate: arguments autres que 'precommit master'"
+gate_env_ok || true
+if [ "$(commit_count "$gateidx")" = "$((gateidx_base + 1))" ]; then
+  ok "gate: PASS -> un commit cree"
+else
+  ko "gate: PASS -> aucun commit alors qu'il devait passer"
+fi
+
+# BLOCK : aucun commit, message clair, index laisse stagé.
+gateblock="$tmpdir/gate-block.sh"
+write_fake_gate "$gateblock" "$GATE_LOG" 1 'DOC_CHECK: BLOCK'
+blockrepo="$tmpdir/repo-gate-block"
+new_repo "$blockrepo"
+wrapper_for gate-block "$blockrepo" "$gateblock"
+printf 'index bloque\n' >> "$blockrepo/MEMORY/INDEX.md"
+reset_gate_log
+block_base="$(commit_count "$blockrepo")"
+if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+  ko "gate BLOCK: aurait du echouer"
+elif grep -qF 'gate documentaire non PASS' "$tmpdir/err"; then
+  ok "gate BLOCK: refus avec message clair"
+else
+  ko "gate BLOCK: message de refus attendu absent"
+  sed 's/^/  /' "$tmpdir/err" >&2
+fi
+if [ "$(commit_count "$blockrepo")" = "$block_base" ]; then
+  ok "gate BLOCK: aucun commit"
+else
+  ko "gate BLOCK: un commit a ete cree"
+fi
+if [ -n "$(git -C "$blockrepo" diff --cached --name-only)" ]; then
+  ok "gate BLOCK: index laisse stagé"
+else
+  ko "gate BLOCK: l'index a ete vide"
+fi
+
+# Sortie sans `DOC_CHECK: PASS` (code 0) : refus ferme, aucun commit.
+gatemsg="$tmpdir/gate-nomsg.sh"
+write_fake_gate "$gatemsg" "$GATE_LOG" 0 'rien a signaler'
+nomsgrepo="$tmpdir/repo-gate-nomsg"
+new_repo "$nomsgrepo"
+wrapper_for gate-nomsg "$nomsgrepo" "$gatemsg"
+printf 'index sans marqueur\n' >> "$nomsgrepo/MEMORY/INDEX.md"
+reset_gate_log
+nomsg_base="$(commit_count "$nomsgrepo")"
+if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+  ko "gate sans DOC_CHECK: PASS: aurait du echouer"
+elif grep -qF "sans 'DOC_CHECK: PASS'" "$tmpdir/err"; then
+  ok "gate sans DOC_CHECK: PASS: refus ferme"
+else
+  ko "gate sans DOC_CHECK: PASS: message attendu absent"
+  sed 's/^/  /' "$tmpdir/err" >&2
+fi
+if [ "$(commit_count "$nomsgrepo")" = "$nomsg_base" ]; then
+  ok "gate sans DOC_CHECK: PASS: aucun commit"
+else
+  ko "gate sans DOC_CHECK: PASS: un commit a ete cree"
+fi
+
+# Modification dans §2 : la gate est appelee.
+p2repo="$tmpdir/repo-gate-s2"
+new_plan_repo "$p2repo"
+wrapper_for gate-s2 "$p2repo"
+sed -i 's/^decision deux$/decision deux modifiee/' "$p2repo/PLAN-ADDON.md"
+reset_gate_log
+if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+  ok "gate: modification en §2 -> commit"
+else
+  ko "gate: modification en §2 -> echec inattendu"
+  sed 's/^/  /' "$tmpdir/err" >&2
+fi
+[ "$(gate_calls)" -ge 1 ] || ko "gate: modification en §2 -> gate non appelee"
+
+# Modification dans §4 et §5 seulement : pas de gate.
+p45repo="$tmpdir/repo-gate-s45"
+new_plan_repo "$p45repo"
+wrapper_for gate-s45 "$p45repo"
+sed -i -e 's/^annexe quatre$/annexe quatre modifiee/' \
+       -e 's/^suivi cinq$/suivi cinq modifie/' "$p45repo/PLAN-ADDON.md"
+reset_gate_log
+if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+  ok "gate: §4/§5 seulement -> commit"
+else
+  ko "gate: §4/§5 seulement -> echec inattendu"
+  sed 's/^/  /' "$tmpdir/err" >&2
+fi
+if [ "$(gate_calls)" -eq 0 ]; then
+  ok "gate: §4/§5 seulement -> pas de gate"
+else
+  ko "gate: §4/§5 seulement -> gate appelee a tort"
+fi
+
+# Commit limite a MEMORY/eval/** : pas de gate.
+evalgate="$tmpdir/repo-gate-eval"
+new_repo "$evalgate"
+wrapper_for gate-eval "$evalgate"
+printf 'eval modifiee pour la gate\n' >> "$evalgate/MEMORY/eval/case.md"
+reset_gate_log
+if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+  ok "gate: MEMORY/eval seul -> commit"
+else
+  ko "gate: MEMORY/eval seul -> echec inattendu"
+  sed 's/^/  /' "$tmpdir/err" >&2
+fi
+if [ "$(gate_calls)" -eq 0 ]; then
+  ok "gate: MEMORY/eval seul -> pas de gate"
+else
+  ko "gate: MEMORY/eval seul -> gate appelee a tort"
+fi
+
+# Deux hunks, un dans §2 et un dans §5 : la gate tourne (une seule suffit).
+p25repo="$tmpdir/repo-gate-s25"
+new_plan_repo "$p25repo"
+wrapper_for gate-s25 "$p25repo"
+sed -i -e 's/^decision deux$/decision deux modifiee/' \
+       -e 's/^suivi cinq$/suivi cinq modifie/' "$p25repo/PLAN-ADDON.md"
+reset_gate_log
+if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+  ok "gate: deux hunks (§2 et §5) -> commit"
+else
+  ko "gate: deux hunks (§2 et §5) -> echec inattendu"
+  sed 's/^/  /' "$tmpdir/err" >&2
+fi
+[ "$(gate_calls)" -ge 1 ] || ko "gate: deux hunks (§2 et §5) -> gate non appelee"
+
+# --- formes d'en-tete de hunk (ADR-0038) -----------------------------------
+# Un cote sans compte (`@@ -L +L @@`) est la forme que l'ancien parseur
+# decalait (champs lus a=5 b=5 c=2 d="" pour `@@ -5 +5,2 @@`). Chaque forme est
+# jouee dans §2 (gate attendue) et hors §2/§3 (aucune gate), et l'en-tete
+# reellement produit par git est asserte avant l'execution : le cas doit exercer
+# la forme visee, pas une autre.
+write_fixed_plan() {
+  cat > "$1/PLAN-ADDON.md" <<'PLAN'
+# Plan de test
+
+## 1. Intro
+intro
+
+## 2. Autorite
+deux-a
+deux-b
+deux-c
+
+## 3. Sections
+trois-a
+trois-b
+trois-c
+
+## 4. Annexes
+quatre-a
+quatre-b
+quatre-c
+
+## 5. Suivi
+cinq-a
+cinq-b
+cinq-c
+PLAN
+}
+
+fixed_plan_repo() {
+  local dir="$1"
+  new_repo "$dir"
+  write_fixed_plan "$dir"
+  git -C "$dir" add PLAN-ADDON.md
+  git -C "$dir" commit -qm "plan fixe"
+}
+
+# $1 nom, $2 gate attendue (1/0), $3 programme awk, $4 en-tete de hunk attendu.
+hunk_shape_case() {
+  local name="$1" want_gate="$2" prog="$3" want_hunk="$4"
+  local dir="$tmpdir/repo-shape-$name" hunk base rc
+  fixed_plan_repo "$dir"
+  wrapper_for "shape-$name" "$dir"
+  awk "$prog" "$dir/PLAN-ADDON.md" > "$tmpdir/plan-mute" || {
+    ko "hunk $name: mutation impossible"
+    return
+  }
+  cat "$tmpdir/plan-mute" > "$dir/PLAN-ADDON.md"
+  hunk="$(git -C "$dir" diff -U0 --no-renames -- PLAN-ADDON.md \
+    | sed -nE 's/^(@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@).*/\1/p' | head -1)"
+  if [ "$hunk" = "$want_hunk" ]; then
+    ok "hunk $name: en-tete $want_hunk"
+  else
+    ko "hunk $name: en-tete '$hunk' (attendu '$want_hunk')"
+  fi
+  reset_gate_log
+  base="$(commit_count "$dir")"
+  if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then rc=0; else rc=1; fi
+  if grep -q 'integer expression expected' "$tmpdir/err"; then
+    ko "hunk $name: erreur arithmetique dans le wrapper"
+  fi
+  if [ "$rc" -ne 0 ]; then
+    ko "hunk $name: echec inattendu"
+    sed 's/^/  /' "$tmpdir/err" >&2
+  elif [ "$(commit_count "$dir")" = "$((base + 1))" ]; then
+    ok "hunk $name: commit cree"
+  else
+    ko "hunk $name: aucun commit"
+  fi
+  if [ "$want_gate" = 1 ]; then
+    if [ "$(gate_calls)" -ge 1 ]; then ok "hunk $name: gate appelee"; else ko "hunk $name: gate non appelee"; fi
+  else
+    if [ "$(gate_calls)" -eq 0 ]; then ok "hunk $name: pas de gate"; else ko "hunk $name: gate appelee a tort"; fi
+  fi
+}
+
+# Remplacement 1 -> 1 : `@@ -L +L @@` (compte omis des deux cotes).
+hunk_shape_case remplace-s2 1 'NR==8{print "DEUX-B"; next} {print}' '@@ -8 +8 @@'
+hunk_shape_case remplace-s4 0 'NR==18{print "QUATRE-B"; next} {print}' '@@ -18 +18 @@'
+# 1 -> 2 : `@@ -L +L,2 @@`.
+hunk_shape_case ajoute-s2 1 'NR==8{print "DEUX-B1"; print "DEUX-B2"; next} {print}' '@@ -8 +8,2 @@'
+hunk_shape_case ajoute-s4 0 'NR==18{print "QUATRE-B1"; print "QUATRE-B2"; next} {print}' '@@ -18 +18,2 @@'
+# 2 -> 1 : `@@ -L,2 +L @@`.
+hunk_shape_case reduit-s2 1 'NR==8{print "DEUX-BC"; next} NR==9{next} {print}' '@@ -8,2 +8 @@'
+hunk_shape_case reduit-s4 0 'NR==18{print "QUATRE-BC"; next} NR==19{next} {print}' '@@ -18,2 +18 @@'
+# Insertion : `@@ -L,0 +M,3 @@`.
+hunk_shape_case insere-s2 1 'NR==7{print; print "INS-1"; print "INS-2"; print "INS-3"; next} {print}' '@@ -7,0 +8,3 @@'
+hunk_shape_case insere-s4 0 'NR==17{print; print "INS-1"; print "INS-2"; print "INS-3"; next} {print}' '@@ -17,0 +18,3 @@'
+# Suppression : `@@ -L,3 +M,0 @@`.
+hunk_shape_case supprime-s2 1 'NR>=7 && NR<=9{next} {print}' '@@ -7,3 +6,0 @@'
+hunk_shape_case supprime-s4 0 'NR>=17 && NR<=19{next} {print}' '@@ -17,3 +16,0 @@'
+# Insertion a la fin de §2 (derniere ligne de contenu) : la position NOUVELLE
+# tombe dans §2 de l'index, c'est le cas que le decalage laissait passer.
+hunk_shape_case insere-fin-s2 1 'NR==9{print; print "FIN-1"; print "FIN-2"; print "FIN-3"; next} {print}' '@@ -9,0 +10,3 @@'
+# Derniere ligne de §3 : gate. Premiere ligne de §4 : pas de gate.
+hunk_shape_case derniere-s3 1 'NR==14{print "TROIS-C"; next} {print}' '@@ -14 +14 @@'
+hunk_shape_case premiere-s4 0 'NR==17{print "QUATRE-A"; next} {print}' '@@ -17 +17 @@'
+
+# Reçu ecrit par la gate sous .git/doccheck : ni indexe ni commite.
+recgate="$tmpdir/gate-receipt.sh"
+recrepo="$tmpdir/repo-gate-receipt"
+new_repo "$recrepo"
+write_fake_gate "$recgate" "$GATE_LOG" 0 'DOC_CHECK: PASS' "$recrepo/.git/doccheck/fake.json"
+wrapper_for gate-receipt "$recrepo" "$recgate"
+printf 'index avec recu\n' >> "$recrepo/MEMORY/INDEX.md"
+reset_gate_log
+if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+  ok "gate reçu: commit apres PASS"
+else
+  ko "gate reçu: echec inattendu"
+  sed 's/^/  /' "$tmpdir/err" >&2
+fi
+if grep -q 'doccheck' <<<"$(git -C "$recrepo" show --name-only --format= HEAD)"; then
+  ko "gate reçu: le reçu figure dans le commit"
+else
+  ok "gate reçu: absent du commit"
+fi
+if grep -q 'doccheck' <<<"$(git -C "$recrepo" ls-files)"; then
+  ko "gate reçu: le reçu est indexe/suivi"
+else
+  ok "gate reçu: jamais indexe ni suivi"
+fi
+if [ -z "$(git -C "$recrepo" diff --cached --name-only)" ]; then
+  ok "gate reçu: index vide apres le commit"
+else
+  ko "gate reçu: index encore sale apres le commit"
+fi
+
+# --dry-run : la commande de gate est imprimee, jamais executee.
+drygate="$tmpdir/repo-gate-dry"
+new_repo "$drygate"
+wrapper_for gate-dry "$drygate"
+printf 'index dry gate\n' >> "$drygate/MEMORY/INDEX.md"
+reset_gate_log
+drygate_head="$(git -C "$drygate" rev-parse HEAD)"
+run_ok "gate dry-run: sortie 0" "$W" --message-file "$msg_ok" --dry-run
+grep -qF 'REVIEW_GATE_VERDICT=DOC_CHECK' "$tmpdir/out" \
+  || ko "gate dry-run: ligne de gate absente de la sortie"
+grep -qF 'REVIEW_GATE_AGENT=docs-checker' "$tmpdir/out" \
+  || ko "gate dry-run: agent docs-checker absent de la sortie"
+grep -qF 'precommit master' "$tmpdir/out" \
+  || ko "gate dry-run: arguments 'precommit master' absents"
+if [ "$(gate_calls)" -eq 0 ]; then
+  ok "gate dry-run: gate non executee"
+else
+  ko "gate dry-run: la gate a ete executee"
+fi
+if [ "$(git -C "$drygate" rev-parse HEAD)" = "$drygate_head" ]; then
+  ok "gate dry-run: aucun commit"
+else
+  ko "gate dry-run: un commit a ete cree"
 fi
 
 # --- absence de reseau : preuve statique -----------------------------------

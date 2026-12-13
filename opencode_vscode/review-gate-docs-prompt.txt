@@ -1,0 +1,9 @@
+Relis la documentation modifiée. Pour chaque affirmation de comportement ou de sécurité (bloqué, autorisé, only, always, never, par défaut), trouve la ligne de code ou de configuration qui la prouve : le fichier et la ligne, pas une impression.
+
+Un constat exige `fichier:ligne` + la preuve (`fichier:ligne`) ou AUCUNE PREUVE. Pour chaque défaut : `fichier:ligne`, l'affirmation, puis la preuve (`fichier:ligne`) ou AUCUNE PREUVE.
+
+Un constat est bloquant quand l'affirmation n'a pas de preuve (AUCUNE PREUVE) ou quand la preuve le contredit ; c'est le seul cas qui produit `DOC_CHECK: BLOCK`.
+
+Si le diff joint ne t'est pas lisible, c'est un constat bloquant (`fichier joint`, AUCUNE PREUVE) : rends `DOC_CHECK: BLOCK`.
+
+Ne juge pas le style. Maximum 8 constats. Ne modifie rien.

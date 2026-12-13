@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Review gate: relit un diff avec l'agent `reviewer` et bloque si le verdict est
-# BLOCK (ou si la revue est indisponible). Un reçu lié au hash du diff est écrit
-# dans .review-gate/ et committé ; le job CI `Review gate` vérifie le diff de la
-# PR (merge-base -> head), pas chaque commit.
+# Review gate: relit un diff avec l'agent `reviewer` (parametrable) et bloque si
+# le verdict est BLOCK (ou si la revue est indisponible). Un reçu lié au hash du
+# diff est écrit dans .review-gate/ et committé ; le job CI `Review gate` vérifie
+# le diff de la PR (merge-base -> head), pas chaque commit. Les six reglages
+# d'ADR-0038 (agent, marqueur de verdict, prompt, risques, repertoire du recu,
+# non-indexation) sont inertes quand ils ne sont pas poses.
 #
 # Usage :
 #   bash scripts/review-gate.sh precommit          # diff branche vs merge-base (hook)
@@ -27,10 +29,88 @@ GATE_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)" || {
   echo "review-gate: repertoire de la gate introuvable — commit bloque" >&2
   exit 1
 }
-RISKS="$GATE_DIR/review-gate-risks.txt"
-if [ ! -r "$RISKS" ]; then
-  echo "review-gate: fichier de risques absent ou illisible ($RISKS) — commit bloque" >&2
+
+# Six reglages (ADR-0038). Chacun est inerte quand la variable n'est pas posee :
+# le defaut reproduit exactement le comportement d'avant (agent `reviewer`,
+# marqueur `REVIEW_GATE`, prompt en dur, liste de risques jointe, recu dans
+# `.review-gate`, recu indexe). Toute valeur invalide est un echec ferme.
+AGENT="${REVIEW_GATE_AGENT:-reviewer}"
+# Le marqueur sert a la fois dans la consigne de fin de prompt et dans le `sed`
+# qui lit le verdict. Restreint a `[A-Z][A-Z0-9_]*`, il ne peut porter aucun
+# metacaractere d'expression reguliere : l'echappement dans le `sed` est donc
+# inutile, mais la valeur reste validee pour que rien d'autre ne passe.
+VERDICT_MARKER="${REVIEW_GATE_VERDICT:-REVIEW_GATE}"
+if ! [[ "$VERDICT_MARKER" =~ ^[A-Z][A-Z0-9_]*$ ]]; then
+  echo "review-gate: marqueur de verdict invalide ('$VERDICT_MARKER') — commit bloque" >&2
   exit 1
+fi
+# Repertoire du recu : relatif au depot, sans `..`. Tous les usages derives
+# (chemin du recu, exclusions de diff, balayage du recu precedent, last.json,
+# test de reutilisation, mkdir, git add) passent par cette valeur.
+RECEIPT_DIR="${REVIEW_GATE_RECEIPT_DIR:-.review-gate}"
+case "$RECEIPT_DIR" in
+  ''|/*)
+    echo "review-gate: repertoire de recu invalide ('$RECEIPT_DIR') : chemin relatif attendu — commit bloque" >&2
+    exit 1
+    ;;
+esac
+case "/$RECEIPT_DIR/" in
+  */../*)
+    echo "review-gate: repertoire de recu invalide ('$RECEIPT_DIR') : '..' interdit — commit bloque" >&2
+    exit 1
+    ;;
+esac
+# `1` : la gate n'indexe jamais son recu (utile quand il vit sous `.git/`).
+NO_STAGE="${REVIEW_GATE_NO_STAGE:-0}"
+[ "$NO_STAGE" = "1" ] || NO_STAGE=0
+
+# Liste des risques : defaut = fichier livre a cote de la gate ; `none` = aucun
+# fichier joint et aucune exigence de presence ; toute autre valeur, y compris la
+# chaine vide, doit etre un fichier lisible. Le chemin est resolu une seule fois
+# en absolu, AVANT le `cd` : un chemin relatif ne doit pas designer deux fichiers
+# differents selon le repertoire courant.
+if [ -z "${REVIEW_GATE_RISKS+x}" ]; then
+  RISKS="$GATE_DIR/review-gate-risks.txt"
+  RISKS_LABEL="$RISKS"
+elif [ "$REVIEW_GATE_RISKS" = "none" ]; then
+  RISKS=""
+  RISKS_LABEL="none"
+elif [ -z "$REVIEW_GATE_RISKS" ]; then
+  echo "review-gate: REVIEW_GATE_RISKS vide : utiliser 'none' ou un fichier lisible — commit bloque" >&2
+  exit 1
+else
+  RISKS="$REVIEW_GATE_RISKS"
+  RISKS_LABEL="$RISKS"
+fi
+if [ -n "$RISKS" ]; then
+  if [ ! -r "$RISKS" ]; then
+    echo "review-gate: fichier de risques absent ou illisible ($RISKS_LABEL) — commit bloque" >&2
+    exit 1
+  fi
+  RISKS="$(realpath -e -- "$RISKS" 2>/dev/null)" || {
+    echo "review-gate: fichier de risques non resolu ($RISKS_LABEL) — commit bloque" >&2
+    exit 1
+  }
+fi
+
+# Fichier de prompt : variable NON POSEE = heredocs par defaut ; POSEE VIDE =
+# echec ferme (comme REVIEW_GATE_RISKS) ; sinon fichier lisible, resolu une
+# seule fois en absolu avant le `cd`. La note de delta et la queue de verdict
+# restent generees par la gate, pour que la regle mecanique de verdict n'ait
+# qu'une source.
+if [ -z "${REVIEW_GATE_PROMPT+x}" ]; then
+  PROMPT_FILE=""
+elif [ -z "$REVIEW_GATE_PROMPT" ]; then
+  echo "review-gate: REVIEW_GATE_PROMPT vide : ne pas poser la variable, ou donner un fichier lisible — commit bloque" >&2
+  exit 1
+elif [ ! -r "$REVIEW_GATE_PROMPT" ]; then
+  echo "review-gate: fichier de prompt absent ou illisible ($REVIEW_GATE_PROMPT) — commit bloque" >&2
+  exit 1
+else
+  PROMPT_FILE="$(realpath -e -- "$REVIEW_GATE_PROMPT" 2>/dev/null)" || {
+    echo "review-gate: fichier de prompt non resolu ($REVIEW_GATE_PROMPT) — commit bloque" >&2
+    exit 1
+  }
 fi
 
 REPO="$(git rev-parse --show-toplevel 2>/dev/null)" || {
@@ -82,7 +162,7 @@ fi
 tmp="$(mktemp /tmp/review-gate.XXXXXX)" || exit 1
 err="$(mktemp /tmp/review-gate-err.XXXXXX)" || exit 1
 GIT_DIFF=(--no-color --no-ext-diff --no-textconv --no-renames --full-index --unified=3 --src-prefix=a/ --dst-prefix=b/ --diff-algorithm=myers)
-git diff "${GIT_DIFF[@]}" "${DIFF[@]}" -- . ':(exclude).review-gate' >"$tmp" 2>"$err"
+git diff "${GIT_DIFF[@]}" "${DIFF[@]}" -- . ":(exclude)${RECEIPT_DIR}" >"$tmp" 2>"$err"
 rc=$?
 if [ "$rc" -ne 0 ]; then
   echo "review-gate: git diff a echoue (code $rc) — commit bloque" >&2
@@ -97,7 +177,7 @@ if [ ! -s "$tmp" ]; then
 fi
 
 hash="$(hash_of "$tmp")"
-receipt=".review-gate/$hash.json"
+receipt="$RECEIPT_DIR/$hash.json"
 
 # Carte chemin -> blob de l'index, pour le mode delta : le recu la porte et le
 # recu precedent sert de reference. Un chemin supprime vaut "" ; si la carte ne
@@ -117,7 +197,7 @@ prev_blobs='{}'
 # en dernier, delta 0 dans last.json, carte blobs vide au recu.
 if [ "$MODE" = "precommit" ]; then
   names_list="$(mktemp /tmp/review-gate-names.XXXXXX)" || names_list=""
-  if [ -n "$names_list" ] && git diff "${DIFF[@]}" --name-only -z -- . ':(exclude).review-gate' >"$names_list" 2>/dev/null; then
+  if [ -n "$names_list" ] && git diff "${DIFF[@]}" --name-only -z -- . ":(exclude)${RECEIPT_DIR}" >"$names_list" 2>/dev/null; then
     # Un objet JSON par chemin, construit par `jq --arg` : le nom du fichier ne
     # passe jamais par une concatenation de chaines. Le flux NUL tolere les noms
     # qui contiennent un espace ou un retour a la ligne.
@@ -146,8 +226,8 @@ if [ "$MODE" = "precommit" ]; then
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     [ "$f" = "$receipt" ] && continue
-    [ "$f" = ".review-gate/last.json" ] && continue
-    case "$f" in .review-gate/*.json) ;; *) continue ;; esac
+    [ "$f" = "$RECEIPT_DIR/last.json" ] && continue
+    case "$f" in "$RECEIPT_DIR"/*.json) ;; *) continue ;; esac
     content="$(git show "HEAD:$f" 2>/dev/null)" || continue
     jq -e '.blobs | type == "object"' >/dev/null 2>&1 <<<"$content" || continue
     created="$(jq -r '.created_at // ""' <<<"$content" 2>/dev/null)" || created=""
@@ -156,7 +236,7 @@ if [ "$MODE" = "precommit" ]; then
       prev_created="$created"
       prev_blobs="$(jq -c '.blobs' <<<"$content" 2>/dev/null)" || prev_blobs='{}'
     fi
-  done < <(git ls-tree -r --name-only HEAD -- .review-gate/ 2>/dev/null)
+  done < <(git ls-tree -r --name-only HEAD -- "$RECEIPT_DIR/" 2>/dev/null)
 
   if [ -n "$prev_receipt" ]; then
     tmp_delta="$(mktemp /tmp/review-gate-delta.XXXXXX)" || tmp_delta=""
@@ -189,7 +269,7 @@ fi
 write_last() {
   local v="$1" s="$2" n="$3" r="${4:-}" d="${5:-0}"
   case "$d" in ''|*[!0-9]*) d=0 ;; esac
-  mkdir -p .review-gate 2>/dev/null || return 0
+  mkdir -p "$RECEIPT_DIR" 2>/dev/null || return 0
   jq -n --arg verdict "$v" --arg hash "$hash" --arg session "$s" \
     --arg reported "$r" \
     --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson attempts "$n" \
@@ -200,7 +280,7 @@ write_last() {
       at: $date,
       attempts: $attempts,
       delta: $delta,
-      reported: (if $reported == "" then null else $reported end)}' > .review-gate/last.json 2>/dev/null || true
+      reported: (if $reported == "" then null else $reported end)}' > "$RECEIPT_DIR/last.json" 2>/dev/null || true
 }
 
 # REVIEW_GATE_NO_REUSE=1 : le wrapper git-writer refuse de reutiliser un recu
@@ -210,7 +290,7 @@ if [ "${REVIEW_GATE_NO_REUSE:-0}" != "1" ] && [ -f "$receipt" ] && jq -e --arg h
   echo "review-gate: PASS (recu existant) — $receipt"
   reuse_session="$(jq -r '.session // empty' "$receipt" 2>/dev/null)"
   rm -f "$tmp" "$err" "$tmp_delta"
-  if [ "$MODE" = "precommit" ]; then
+  if [ "$MODE" = "precommit" ] && [ "$NO_STAGE" != "1" ]; then
     if ! git add "$receipt"; then
       write_last "" "$reuse_session" 0 PASS 0
       echo "review-gate: indexation du recu impossible — commit bloque" >&2
@@ -218,6 +298,7 @@ if [ "${REVIEW_GATE_NO_REUSE:-0}" != "1" ] && [ -f "$receipt" ] && jq -e --arg h
     fi
   fi
   write_last PASS "$reuse_session" 0 "" 0
+  printf '%s: PASS\n' "$VERDICT_MARKER"
   exit 0
 fi
 
@@ -227,23 +308,43 @@ fi
 # La liste des risques acceptes n'est plus recopiee dans le prompt : elle est
 # jointe en `--file`, toujours en dernier — le prompt reste donc court et la
 # liste garde sa source unique (review-gate-risks.txt).
-read -r -d '' prompt_head <<'PROMPT'
+#
+# Le corps vient soit des heredocs ci-dessous (defaut), soit d'un fichier pose
+# par REVIEW_GATE_PROMPT : la note de delta et la queue de verdict, elles,
+# restent generees ici dans les deux cas.
+if [ -n "$PROMPT_FILE" ]; then
+  prompt_head="$(cat -- "$PROMPT_FILE")" || {
+    echo "review-gate: lecture du prompt impossible ($PROMPT_FILE) — commit bloque" >&2
+    exit 1
+  }
+else
+  read -r -d '' prompt_head <<'PROMPT'
 Relis le diff joint. Défauts : logique, cas limite, permission trop large ou incohérente, contradiction avec le code ou la doc, version incohérente. Par constat : `fichier:ligne`, gravité, pourquoi. Pas de style. Maximum 8 constats. Ne modifie rien.
 
 Périmètre : un constat exige une ligne du diff et un chemin d'exécution concret ; sinon, après lecture complète, termine par PASS.
 
 Fichiers joints, dans l'ordre : le diff complet, le delta s'il existe, puis la liste des risques acceptés — celle-ci est toujours le dernier fichier. Signale une régression par rapport à ces décisions, pas la décision elle-même.
 PROMPT
-read -r -d '' prompt_tail <<'PROMPT'
+fi
+# Le marqueur du verdict est parametre : le heredoc n'est pas quote pour que
+# `$VERDICT_MARKER` s'y developpe ; les accents graves sont echappes pour rester
+# du texte. Le texte par defaut est identique a l'octet pres a l'ancien.
+read -r -d '' prompt_tail <<PROMPT
 
-Verdict : BLOCK si et seulement si un constat est classé bloquant, sinon PASS. N'écris aucun raisonnement sur le verdict. Termine par `REVIEW_GATE: PASS` ou `REVIEW_GATE: BLOCK`.
+Verdict : BLOCK si et seulement si un constat est classé bloquant, sinon PASS. N'écris aucun raisonnement sur le verdict. Termine par \`$VERDICT_MARKER: PASS\` ou \`$VERDICT_MARKER: BLOCK\`.
 PROMPT
 # Mode delta : un second fichier porte les seuls chemins changes depuis le recu
 # precedent, la liste des risques venant apres lui. Le paragraphe passe avant la
 # regle de verdict, qui doit rester la derniere instruction lue.
 delta_note=""
 if [ "$delta_count" -gt 0 ]; then
-  delta_note="Le second fichier joint est le delta de l'index depuis le dernier reçu ; le troisième, toujours en dernier, la liste des risques. Ne rends un constat que sur ce delta, sauf régression manifeste du diff complet ; nomme le fichier sur lequel tu t'appuies."
+  # La phrase sur le troisieme fichier n'est vraie que si une liste de risques
+  # est jointe : avec `REVIEW_GATE_RISKS=none`, il n'y a que deux fichiers.
+  if [ -n "$RISKS" ]; then
+    delta_note="Le second fichier joint est le delta de l'index depuis le dernier reçu ; le troisième, toujours en dernier, la liste des risques. Ne rends un constat que sur ce delta, sauf régression manifeste du diff complet ; nomme le fichier sur lequel tu t'appuies."
+  else
+    delta_note="Le second fichier joint est le delta de l'index depuis le dernier reçu ; aucun fichier de risques n'est joint. Ne rends un constat que sur ce delta, sauf régression manifeste du diff complet ; nomme le fichier sur lequel tu t'appuies."
+  fi
 fi
 prompt="$prompt_head
 ${delta_note:+$delta_note
@@ -256,8 +357,11 @@ files=(--file "$tmp")
 if [ "$delta_count" -gt 0 ]; then
   files+=(--file "$tmp_delta")
 fi
-# La liste des risques acceptes vient toujours en dernier des fichiers joints.
-files+=(--file "$RISKS")
+# La liste des risques acceptes vient toujours en dernier des fichiers joints ;
+# `REVIEW_GATE_RISKS=none` n'en joint aucun.
+if [ -n "$RISKS" ]; then
+  files+=(--file "$RISKS")
+fi
 
 # Un verdict present arrete la boucle, quel que soit le code de sortie : un
 # BLOCK ne doit jamais etre rejoue, et un PASS n'est accepte qu'avec un code de
@@ -277,7 +381,7 @@ while [ "$attempts" -lt "$max" ]; do
   attempts=$((attempts + 1))
   : > "$out"
   : > "$out_err"
-  timeout "${REVIEW_GATE_TIMEOUT:-1800}" opencode run --agent reviewer --archived --format json \
+  timeout "${REVIEW_GATE_TIMEOUT:-1800}" opencode run --agent "$AGENT" --archived --format json \
     --title "[review-gate] $hash" "${files[@]}" "$prompt" \
     >"$out" 2>"$out_err"
   rc=$?
@@ -291,7 +395,7 @@ while [ "$attempts" -lt "$max" ]; do
     session=""
   fi
   last_line="$(printf '%s\n' "$text" | awk 'NF { line=$0 } END { print line }')"
-  verdict="$(printf '%s\n' "$last_line" | sed -nE 's/^[[:space:]]*REVIEW_GATE:?[[:space:]]+(PASS|BLOCK)[[:space:]]*$/\1/p')"
+  verdict="$(printf '%s\n' "$last_line" | sed -nE 's/^[[:space:]]*'"$VERDICT_MARKER"':?[[:space:]]+(PASS|BLOCK)[[:space:]]*$/\1/p')"
   if [ -n "$verdict" ]; then
     break
   fi
@@ -309,7 +413,9 @@ done
 # et sans rejeu, meme si le processus a rendu un code non nul apres coup.
 if [ "$verdict" = "BLOCK" ]; then
   write_last BLOCK "$session" "$attempts" "" "$delta_count"
-  if ! grep -qi 'bloquant' <<<"$text"; then
+  # Le constat « bloquant » est le vocabulaire du prompt d'origine (`reviewer`).
+  # Un autre agent a son propre vocabulaire : ne pas lui imposer cette regle.
+  if [ "$VERDICT_MARKER" = "REVIEW_GATE" ] && ! grep -qi 'bloquant' <<<"$text"; then
     echo "review-gate: BLOCK sans constat bloquant (regle de verdict non respectee) — commit bloque" >&2
   fi
   echo "review-gate: BLOCK ($LABEL, code $rc, tentatives $attempts)" >&2
@@ -351,8 +457,8 @@ if [ -z "$session" ]; then
   exit 1
 fi
 
-if ! mkdir -p .review-gate; then
-  echo "review-gate: repertoire .review-gate impossible — commit bloque" >&2
+if ! mkdir -p "$RECEIPT_DIR"; then
+  echo "review-gate: repertoire $RECEIPT_DIR impossible — commit bloque" >&2
   rm -f "$tmp" "$err" "$out" "$out_err" "$tmp_delta"
   exit 1
 fi
@@ -360,10 +466,11 @@ fi
 if ! jq -n \
   --arg hash "$hash" \
   --arg session "$session" \
+  --arg agent "$AGENT" \
   --arg text "$text" \
   --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
   --argjson blobs "$blobs" \
-  '{verdict:"PASS", hash:$hash, session:$session, agent:"reviewer", created_at:$date, findings:$text, blobs:$blobs}' \
+  '{verdict:"PASS", hash:$hash, session:$session, agent:$agent, created_at:$date, findings:$text, blobs:$blobs}' \
   > "$receipt"; then
   write_last "" "$session" "$attempts" PASS "$delta_count"
   echo "review-gate: ecriture du recu impossible — commit bloque" >&2
@@ -378,7 +485,7 @@ if ! jq -e --arg h "$hash" '.verdict == "PASS" and .hash == $h and ((.session | 
   exit 1
 fi
 
-if [ "$MODE" = "precommit" ]; then
+if [ "$MODE" = "precommit" ] && [ "$NO_STAGE" != "1" ]; then
   if ! git add "$receipt"; then
     write_last "" "$session" "$attempts" PASS "$delta_count"
     echo "review-gate: indexation du recu impossible — commit bloque" >&2
@@ -389,5 +496,6 @@ fi
 
 write_last PASS "$session" "$attempts" "" "$delta_count"
 echo "review-gate: PASS ($LABEL) — $receipt"
+printf '%s: PASS\n' "$VERDICT_MARKER"
 rm -f "$tmp" "$err" "$out" "$out_err" "$tmp_delta"
 exit 0

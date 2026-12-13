@@ -21,7 +21,11 @@
 # message dont la premiere ligne commence par `docs(memory):` cite un § dans son
 # corps (a partir de la deuxieme ligne) ; l'index
 # est vide avant le staging et ne contient, apres, que l'allowlist ; le diff n'est
-# pas vide ; apres le commit, aucun chemin de l'allowlist ne reste modifie ou non
+# pas vide ; sur le diff stagé, quand il touche MEMORY/INDEX.md ou une section
+# d'autorite de PLAN-ADDON.md (§2 ou §3), la gate documentaire (agent
+# `docs-checker`, marqueur DOC_CHECK, recu sous .git/doccheck) rend PASS ; un
+# refus de la gate laisse l'index stagé et n'ecrit aucun commit ; apres le
+# commit, aucun chemin de l'allowlist ne reste modifie ou non
 # suivi.
 #
 # Neutralisation de la configuration : GIT_CONFIG_GLOBAL=/dev/null et
@@ -40,7 +44,8 @@
 # preuve d'impossibilite : un git substitue, ou des droits elargis sur le
 # depot, restent hors de portee du script.
 #
-# Decision : ADR-0034 (docs/adr/0034-memory-commit-writer.md).
+# Decision : ADR-0034 (docs/adr/0034-memory-commit-writer.md), etendue par
+# ADR-0038 (docs/adr/0038-doc-gate.md) pour la gate documentaire.
 set -euo pipefail
 umask 077
 # `#!/usr/bin/env bash` + un PATH herite sont le vecteur : on fige
@@ -83,6 +88,7 @@ export GIT_CONFIG_GLOBAL=/dev/null
 GIT_SAFE=(git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.pager=cat -c core.attributesFile=/dev/null --no-optional-locks)
 
 REPO=/share/opencode
+GATE=/etc/review-gate.sh
 EXPECTED_BRANCH=master
 # Allowlist fixee : trois fichiers et un repertoire. Tout autre chemin est
 # refuse, y compris MEMORY/journal/**, secrets.yaml et .storage.
@@ -353,6 +359,112 @@ check_index_allowed() {
   [ "$INDEX_COUNT" -gt 0 ] || die "diff vide: aucun fichier de l'allowlist n'est modifie, pas de commit"
 }
 
+# --- Gate documentaire (ADR-0038) -------------------------------------------
+# Un commit qui change ce qui fait autorite ne s'ecrit pas sans verdict. Le
+# perimetre est calcule sur le diff STAGE (index) : `MEMORY/INDEX.md` modifie gate
+# toujours ; `PLAN-ADDON.md` gate seulement si un hunk touche §2 ou §3 ; un
+# commit limite a `MEMORY/eval/**` ou `MEMORY/QUESTIONS.md` n'est pas gate.
+# Tout cas non analysable (lecture impossible, section introuvable, hunk non
+# lisible) gate aussi : echec ferme, jamais un silence.
+#
+# Bornes d'une section dans un plan : debut = ligne de l'en-tete `start_re`,
+# fin = ligne precedant l'en-tete `next_re`, ou derniere ligne. Echec si le debut
+# manque (section absente) : l'appelant gate alors.
+plan_section_bounds() {
+  local content="$1" start_re="$2" next_re="$3"
+  printf '%s\n' "$content" | awk -v s="$start_re" -v n="$next_re" '
+    $0 ~ s && start == 0 { start = NR }
+    start > 0 && NR > start && $0 ~ n { print start, NR - 1; done = 1; exit }
+    { last = NR }
+    END { if (!done) { if (start == 0) exit 1; print start, last } }'
+}
+
+# Deux intervalles fermes se rencontrent-ils ?
+ranges_overlap() {
+  [ "$1" -le "$4" ] && [ "$2" -ge "$3" ]
+}
+
+# 0 = la modification de PLAN-ADDON.md touche §2 ou §3 dans l'index ou dans
+# HEAD ; 1 = elle ne touche que le reste. Un hunk de suppression pure (b ou d
+# nul) est ramene a son point d'insertion, pour ne jamais rater une suppression
+# dans la section : au pire la gate tourne pour rien.
+plan_touches_authority() {
+  local idx head bounds diff_out hunks headers parsed
+  local i2s i2e i3s i3e h2s h2e h3s h3e
+  idx="$("${GIT_SAFE[@]}" show :PLAN-ADDON.md 2>/dev/null)" || return 0
+  head="$("${GIT_SAFE[@]}" show HEAD:PLAN-ADDON.md 2>/dev/null)" || return 0
+  bounds="$(plan_section_bounds "$idx" '^## 2[.]' '^## 3[.]')" || return 0
+  read -r i2s i2e <<<"$bounds"
+  bounds="$(plan_section_bounds "$idx" '^## 3[.]' '^## 4[.]')" || return 0
+  read -r i3s i3e <<<"$bounds"
+  bounds="$(plan_section_bounds "$head" '^## 2[.]' '^## 3[.]')" || return 0
+  read -r h2s h2e <<<"$bounds"
+  bounds="$(plan_section_bounds "$head" '^## 3[.]' '^## 4[.]')" || return 0
+  read -r h3s h3e <<<"$bounds"
+  diff_out="$("${GIT_SAFE[@]}" diff --cached -U0 --no-renames -- PLAN-ADDON.md 2>/dev/null)" || return 0
+  # Un cote sans compte (`@@ -5 +5 @@`) omet le champ, et `read` decalerait les
+  # quatre valeurs. Une premiere passe pose le compte 1 par defaut ; un `0`
+  # explicite (`@@ -5,3 +4,0 @@`) ne correspond a aucun des deux motifs et
+  # survit. Puis l'extraction. Un en-tete qui ne se normalise pas ou une
+  # extraction qui perd un hunk rend 0 (gate) : jamais un silence.
+  headers="$(printf '%s\n' "$diff_out" | grep -c '^@@ ' || true)"
+  hunks="$(printf '%s\n' "$diff_out" \
+    | sed -E -e 's/^@@ -([0-9]+) /@@ -\1,1 /' -e 's/ \+([0-9]+) / +\1,1 /' \
+    | sed -nE 's/^@@ -([0-9]+),([0-9]+) \+([0-9]+),([0-9]+) @@.*/\1 \2 \3 \4/p')"
+  parsed="$(printf '%s\n' "$hunks" | grep -c '[0-9]' || true)"
+  [ "$headers" -eq "$parsed" ] || return 0
+  [ "$parsed" -gt 0 ] || return 0
+  local a b c d olo ohi nlo nhi
+  while read -r a b c d; do
+    [ -n "$a" ] || continue
+    # En-tete non conforme (champ vide, valeur non numerique, debut nul) :
+    # echec ferme, donc gate.
+    [ -n "$b" ] && [ -n "$c" ] && [ -n "$d" ] || return 0
+    case "$a$b$c$d" in *[!0-9]*) return 0 ;; esac
+    [ "$a" -gt 0 ] && [ "$c" -gt 0 ] || return 0
+    olo="$a"
+    ohi=$((a + b - 1))
+    [ "$b" -eq 0 ] && ohi="$a"
+    nlo="$c"
+    nhi=$((c + d - 1))
+    [ "$d" -eq 0 ] && nhi="$c"
+    if ranges_overlap "$olo" "$ohi" "$i2s" "$i2e" \
+      || ranges_overlap "$olo" "$ohi" "$i3s" "$i3e" \
+      || ranges_overlap "$olo" "$ohi" "$h2s" "$h2e" \
+      || ranges_overlap "$olo" "$ohi" "$h3s" "$h3e" \
+      || ranges_overlap "$nlo" "$nhi" "$i2s" "$i2e" \
+      || ranges_overlap "$nlo" "$nhi" "$i3s" "$i3e" \
+      || ranges_overlap "$nlo" "$nhi" "$h2s" "$h2e" \
+      || ranges_overlap "$nlo" "$nhi" "$h3s" "$h3e"; then
+      return 0
+    fi
+  done <<<"$hunks"
+  return 1
+}
+
+# 0 = appeler la gate, 1 = ne pas l'appeler. Toute erreur d'analyse rend 0.
+doc_gate_required() {
+  local list p need_index=0 need_plan=0 other=0
+  list="$(mktemp /tmp/memory-writer-gate.XXXXXX)" || return 0
+  if ! "${GIT_SAFE[@]}" diff --cached --no-renames --name-only -z > "$list"; then
+    rm -f "$list"
+    return 0
+  fi
+  while IFS= read -r -d '' p; do
+    case "$p" in
+      MEMORY/INDEX.md) need_index=1 ;;
+      PLAN-ADDON.md) need_plan=1 ;;
+      MEMORY/QUESTIONS.md | MEMORY/eval/*) ;;
+      *) other=1 ;;
+    esac
+  done < "$list"
+  rm -f "$list"
+  [ "$other" -eq 0 ] || return 0
+  [ "$need_index" -eq 0 ] || return 0
+  [ "$need_plan" -eq 1 ] || return 1
+  plan_touches_authority
+}
+
 MESSAGE_FILE=""
 DRY_RUN=0
 while [ "$#" -gt 0 ]; do
@@ -395,11 +507,35 @@ if [ "$DRY_RUN" = 1 ]; then
   # passe outre un .gitignore qui masquerait un fichier de l'allowlist. La
   # commande imprimee est exactement celle qui serait executee.
   print_cmd "${GIT_SAFE[@]}" --literal-pathspecs add -A -f -- "${PATHS[@]}"
+  # La gate est imprimee meme si le perimetre reel ne la declencherait pas : le
+  # dry-run montre la commande complete que l'execution serait amenee a lancer.
+  print_cmd env "REVIEW_GATE_NO_REUSE=1" "REVIEW_GATE_TIMEOUT=1800" "REVIEW_GATE_RETRY=1" \
+    "REVIEW_GATE_AGENT=docs-checker" "REVIEW_GATE_VERDICT=DOC_CHECK" \
+    "REVIEW_GATE_PROMPT=/etc/review-gate-docs-prompt.txt" "REVIEW_GATE_RISKS=none" \
+    "REVIEW_GATE_RECEIPT_DIR=.git/doccheck" "REVIEW_GATE_NO_STAGE=1" \
+    /bin/bash "$GATE" precommit master
   print_cmd "${GIT_SAFE[@]}" -c user.name="memory writer" -c user.email="memory-writer@localhost" commit --no-verify -m "$MESSAGE"
   exit 0
 fi
 
 "${GIT_SAFE[@]}" --literal-pathspecs add -A -f -- "${PATHS[@]}" || die "git add a echoue"
+
+# Gate documentaire AVANT check_index_allowed et le commit : un refus laisse
+# l'index stagé (rien n'est defait) et aucun commit n'est ecrit. Le recu vit
+# sous .git/doccheck, jamais indexe ni commite (REVIEW_GATE_NO_STAGE=1).
+if doc_gate_required; then
+  gate_out="$(env "REVIEW_GATE_NO_REUSE=1" "REVIEW_GATE_TIMEOUT=1800" "REVIEW_GATE_RETRY=1" \
+    "REVIEW_GATE_AGENT=docs-checker" "REVIEW_GATE_VERDICT=DOC_CHECK" \
+    "REVIEW_GATE_PROMPT=/etc/review-gate-docs-prompt.txt" "REVIEW_GATE_RISKS=none" \
+    "REVIEW_GATE_RECEIPT_DIR=.git/doccheck" "REVIEW_GATE_NO_STAGE=1" \
+    /bin/bash "$GATE" precommit master 2>&1)" || {
+    printf '%s\n' "$gate_out"
+    die "gate documentaire non PASS : arret sans commit"
+  }
+  printf '%s\n' "$gate_out"
+  grep -q 'DOC_CHECK: PASS' <<<"$gate_out" \
+    || die "gate documentaire sans 'DOC_CHECK: PASS' : arret sans commit"
+fi
 
 check_index_allowed
 
