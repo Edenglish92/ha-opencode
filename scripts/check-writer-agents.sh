@@ -883,7 +883,9 @@ if [ "$fail" -eq 0 ]; then
   # Retry de la gate, statut local et parametrage (ADR-0038).
   grep -Fq 'REVIEW_GATE_RETRY' opencode_vscode/review-gate.sh \
     || err "review-gate.sh: REVIEW_GATE_RETRY absent"
-  grep -Fq 'REVIEW_GATE_RECEIPT_DIR:-.review-gate' opencode_vscode/review-gate.sh \
+  grep -Fq 'REVIEW_GATE_RECEIPT_DIR+x' opencode_vscode/review-gate.sh \
+    || err "review-gate.sh: distinction non posee / vide pour le repertoire de recu absente"
+  grep -Fq 'RECEIPT_DIR=".review-gate"' opencode_vscode/review-gate.sh \
     || err "review-gate.sh: defaut du repertoire de recu (.review-gate) absent"
   grep -Fq 'last.json' opencode_vscode/review-gate.sh \
     || err "review-gate.sh: last.json absent"

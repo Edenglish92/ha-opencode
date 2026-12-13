@@ -1,0 +1,20 @@
+{
+  "verdict": "PASS",
+  "hash": "88df39fd12cf9aad2422cd09c4005cd4bf02340b14050e323c9e3d902fe35d7e",
+  "session": "ses_d8e7262d4ffejq6W6JgImia25R",
+  "agent": "reviewer",
+  "created_at": "2026-12-13T22:40:15Z",
+  "findings": "Lecture du delta (identique au diff complet) et de la liste des risques. Aucun constat ne remplit les critères : je ne trouve pas de ligne du diff associée à un chemin d'exécution concret qui contredise le code, la doc ou les décisions de risque.\n\nPoints vérifiés sans défaut réel :\n- `opencode_vscode/review-gate.sh` : les cinq blocs `${VAR+x}` / vide / invalidité produisent bien un `exit 1` avant tout appel au modèle, dans l'ordre attendu, et les valeurs par défaut (`reviewer`, `REVIEW_GATE`, `.review-gate`, `0`) restent inchangées quand la variable est non posée.\n- `scripts/test-review-gate-verdict.sh` : (r17)–(r20) correspondent exactement aux messages émis par la gate (`REVIEW_GATE_NO_STAGE invalide`, `agent invalide`, `REVIEW_GATE_AGENT vide`, `REVIEW_GATE_NO_STAGE vide`) et les greps statiques (`VAR+x`, `AGENT=\"reviewer\"`, etc.) existent littéralement dans le script.\n- Versions : `0.11.19` alignée entre les deux `config.yaml`, `integrations/opencode_assist/manifest.json` et les trois CHANGELOG ; le bump de `opencode_vscode_ro/config.yaml` n'est pas une copie manquante au sens du risque accepté.\n- `opencode_vscode/DOCS.md` : la formulation « unset = défaut, empty = échec fermé » est cohérente avec le contrat implémenté et n'entre pas en contradiction avec la liste de risques.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "a8f81b5dca5ca5623c2af60b9d6638f2340b508a",
+    "integrations/opencode_assist/manifest.json": "7f3e46ee02df562a37b5873d04d7377b976b6e99",
+    "opencode_vscode/CHANGELOG.md": "a8f81b5dca5ca5623c2af60b9d6638f2340b508a",
+    "opencode_vscode/DOCS.md": "78aaf9511e2ea706712d1e89ba6597e3be6dc12a",
+    "opencode_vscode/config.yaml": "04e3892bf8999c24fae0f8aed14637dca419d667",
+    "opencode_vscode/review-gate.sh": "dd4257c78f349a6a8fea73751743d315107b857a",
+    "opencode_vscode_ro/CHANGELOG.md": "a8f81b5dca5ca5623c2af60b9d6638f2340b508a",
+    "opencode_vscode_ro/config.yaml": "59d8f407bed54a573921c2b38d20b9b1194fc9f7",
+    "scripts/check-writer-agents.sh": "bcb6cefa35498eb70ebed6efaeb8052b919c3d52",
+    "scripts/test-review-gate-verdict.sh": "220846cf43547bd4a1129185f81526637a6a5bc2"
+  }
+}

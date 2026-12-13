@@ -30,16 +30,38 @@ GATE_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)" || {
   exit 1
 }
 
-# Six reglages (ADR-0038). Chacun est inerte quand la variable n'est pas posee :
-# le defaut reproduit exactement le comportement d'avant (agent `reviewer`,
-# marqueur `REVIEW_GATE`, prompt en dur, liste de risques jointe, recu dans
-# `.review-gate`, recu indexe). Toute valeur invalide est un echec ferme.
-AGENT="${REVIEW_GATE_AGENT:-reviewer}"
+# Six reglages (ADR-0038), un seul contrat : variable NON POSEE = defaut, qui
+# reproduit exactement le comportement d'avant (agent `reviewer`, marqueur
+# `REVIEW_GATE`, prompt en dur, liste de risques jointe, recu dans
+# `.review-gate`, recu indexe) ; variable POSEE VIDE, ou valeur invalide, =
+# echec ferme avant tout appel au modele. Valeurs acceptees : marqueur
+# `[A-Z][A-Z0-9_]*`, agent `[A-Za-z0-9][A-Za-z0-9._-]*`, `NO_STAGE` limite a
+# `0` ou `1`, repertoire relatif sans `..`, prompt et risques lisibles
+# (risques accepte aussi `none`).
+if [ -z "${REVIEW_GATE_AGENT+x}" ]; then
+  AGENT="reviewer"
+elif [ -z "$REVIEW_GATE_AGENT" ]; then
+  echo "review-gate: REVIEW_GATE_AGENT vide : ne pas poser la variable, ou nommer un agent — commit bloque" >&2
+  exit 1
+else
+  AGENT="$REVIEW_GATE_AGENT"
+fi
+if ! [[ "$AGENT" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+  echo "review-gate: agent invalide ('$AGENT') : attendu [A-Za-z0-9][A-Za-z0-9._-]* — commit bloque" >&2
+  exit 1
+fi
 # Le marqueur sert a la fois dans la consigne de fin de prompt et dans le `sed`
 # qui lit le verdict. Restreint a `[A-Z][A-Z0-9_]*`, il ne peut porter aucun
 # metacaractere d'expression reguliere : l'echappement dans le `sed` est donc
 # inutile, mais la valeur reste validee pour que rien d'autre ne passe.
-VERDICT_MARKER="${REVIEW_GATE_VERDICT:-REVIEW_GATE}"
+if [ -z "${REVIEW_GATE_VERDICT+x}" ]; then
+  VERDICT_MARKER="REVIEW_GATE"
+elif [ -z "$REVIEW_GATE_VERDICT" ]; then
+  echo "review-gate: REVIEW_GATE_VERDICT vide : ne pas poser la variable, ou donner un marqueur — commit bloque" >&2
+  exit 1
+else
+  VERDICT_MARKER="$REVIEW_GATE_VERDICT"
+fi
 if ! [[ "$VERDICT_MARKER" =~ ^[A-Z][A-Z0-9_]*$ ]]; then
   echo "review-gate: marqueur de verdict invalide ('$VERDICT_MARKER') — commit bloque" >&2
   exit 1
@@ -47,7 +69,14 @@ fi
 # Repertoire du recu : relatif au depot, sans `..`. Tous les usages derives
 # (chemin du recu, exclusions de diff, balayage du recu precedent, last.json,
 # test de reutilisation, mkdir, git add) passent par cette valeur.
-RECEIPT_DIR="${REVIEW_GATE_RECEIPT_DIR:-.review-gate}"
+if [ -z "${REVIEW_GATE_RECEIPT_DIR+x}" ]; then
+  RECEIPT_DIR=".review-gate"
+elif [ -z "$REVIEW_GATE_RECEIPT_DIR" ]; then
+  echo "review-gate: REVIEW_GATE_RECEIPT_DIR vide : ne pas poser la variable, ou donner un chemin relatif — commit bloque" >&2
+  exit 1
+else
+  RECEIPT_DIR="$REVIEW_GATE_RECEIPT_DIR"
+fi
 case "$RECEIPT_DIR" in
   ''|/*)
     echo "review-gate: repertoire de recu invalide ('$RECEIPT_DIR') : chemin relatif attendu — commit bloque" >&2
@@ -60,15 +89,30 @@ case "/$RECEIPT_DIR/" in
     exit 1
     ;;
 esac
-# `1` : la gate n'indexe jamais son recu (utile quand il vit sous `.git/`).
-NO_STAGE="${REVIEW_GATE_NO_STAGE:-0}"
-[ "$NO_STAGE" = "1" ] || NO_STAGE=0
+# `0` (defaut) : recu indexe ; `1` : la gate n'indexe jamais son recu (utile
+# quand il vit sous `.git/`). Toute autre valeur, y compris la chaine vide, est
+# refusee.
+if [ -z "${REVIEW_GATE_NO_STAGE+x}" ]; then
+  NO_STAGE="0"
+elif [ -z "$REVIEW_GATE_NO_STAGE" ]; then
+  echo "review-gate: REVIEW_GATE_NO_STAGE vide : ne pas poser la variable, ou donner 0 ou 1 — commit bloque" >&2
+  exit 1
+else
+  NO_STAGE="$REVIEW_GATE_NO_STAGE"
+fi
+case "$NO_STAGE" in
+  0|1) ;;
+  *)
+    echo "review-gate: REVIEW_GATE_NO_STAGE invalide ('$NO_STAGE') : 0 ou 1 attendu — commit bloque" >&2
+    exit 1
+    ;;
+esac
 
 # Liste des risques : defaut = fichier livre a cote de la gate ; `none` = aucun
-# fichier joint et aucune exigence de presence ; toute autre valeur, y compris la
-# chaine vide, doit etre un fichier lisible. Le chemin est resolu une seule fois
-# en absolu, AVANT le `cd` : un chemin relatif ne doit pas designer deux fichiers
-# differents selon le repertoire courant.
+# fichier joint et aucune exigence de presence ; la chaine vide est refusee avec
+# un message dedie ; toute autre valeur doit etre un fichier lisible. Le chemin
+# est resolu une seule fois en absolu, AVANT le `cd` : un chemin relatif ne doit
+# pas designer deux fichiers differents selon le repertoire courant.
 if [ -z "${REVIEW_GATE_RISKS+x}" ]; then
   RISKS="$GATE_DIR/review-gate-risks.txt"
   RISKS_LABEL="$RISKS"

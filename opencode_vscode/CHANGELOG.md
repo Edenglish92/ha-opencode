@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.11.19
+
+- **Six réglages validés** : `REVIEW_GATE_AGENT` doit respecter
+  `[A-Za-z0-9][A-Za-z0-9._-]*` — la valeur part telle quelle à
+  `opencode run --agent` — et `REVIEW_GATE_NO_STAGE` n'accepte que `0` ou `1`.
+  Toute autre valeur est refusée avant tout appel au modèle, au lieu d'être
+  transmise ou ramenée à `0` en silence. L'échec fermé annoncé par ADR-0038
+  vaut donc pour les six réglages, comme l'énonce désormais l'en-tête de la
+  gate. `scripts/test-review-gate-verdict.sh` couvre les deux refus ((r17),
+  (r18)). Motif : le 13/12, la gate documentaire a refusé une entrée du plan qui
+  promettait plus que le code — l'en-tête disait « toute valeur invalide » alors
+  que deux réglages n'étaient pas validés. ADR: 0038.
+- **Contrat commun aux six réglages** : `REVIEW_GATE_AGENT`,
+  `REVIEW_GATE_VERDICT`, `REVIEW_GATE_PROMPT`, `REVIEW_GATE_RISKS`,
+  `REVIEW_GATE_RECEIPT_DIR` et `REVIEW_GATE_NO_STAGE` suivent tous la même
+  règle — **non posé** : le défaut s'applique ; **posé vide ou invalide** :
+  échec fermé, avant tout appel au modèle. Motif : la règle n'était uniforme que
+  sur deux réglages sur six, et c'est ce que la gate documentaire a relevé en
+  refusant une entrée du plan. ADR: 0038.
+
 ## 0.11.18
 
 - **Budgets d'étapes relevés** : `docs-checker` 12 → 24, `reviewer` 12 → 16,
