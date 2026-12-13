@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.11.18
+
+- **Budgets d'étapes relevés** : `docs-checker` 12 → 24, `reviewer` 12 → 16,
+  `git-writer` 6 → 12. Motif mesuré (Q-14) : sur une seule journée, « maximum
+  steps reached » a arrêté `git-writer` deux fois, `github-writer` une fois,
+  `docs-checker` trois fois et `reviewer` une fois, toujours avant le dernier
+  appel utile. `scripts/check-writer-agents.sh` asserte les trois valeurs lues
+  dans les JSON d'agents ; `DOCS.md` et `README.md` sont alignés. ADR: 0039.
+- **Périmètre de la gate documentaire précisé** :
+  `opencode_vscode/review-gate-docs-prompt.txt` gagne deux règles — une
+  affirmation d'état ou d'historique (date, version installée, hash de commit,
+  compteur, « vérifié le … ») ne se prouve pas par un fichier et n'est pas
+  jugée ; un chemin refusé par permission est signalé et n'est pas un constat
+  bloquant. Seules les affirmations de comportement restent bloquantes sans
+  preuve ; la règle d'ADR-0038 et la ligne de verdict ajoutée par la gate sont
+  inchangées. `scripts/check-writer-agents.sh` couvre les deux phrases.
+  ADR: 0039.
+
 ## 0.11.17
 
 - **Gate paramétrée** : six réglages, chacun reproduisant le comportement
