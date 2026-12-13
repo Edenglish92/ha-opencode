@@ -73,3 +73,4 @@ Four digits, assigned at creation, never reused. No file is deleted.
 | [0035](0035-ask-config-in-rw.md) | The read-write profile asks before a `/config` edit by default | accepted | 2026-12-12 |
 | [0036](0036-builtin-agents.md) | A `builtin_agents` option disables `build` and `general` in read-only mode | accepted | 2026-12-12 |
 | [0037](0037-opencode-version-follows-image.md) | An empty `opencode_version` follows the image pin | accepted | 2026-12-12 |
+| [0038](0038-doc-gate.md) | The review gate is parameterised, so documentation commits can be gated | proposed | 2026-12-13 |
