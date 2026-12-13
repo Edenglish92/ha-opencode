@@ -1,8 +1,12 @@
 Relis la documentation modifiée. Pour chaque affirmation de comportement ou de sécurité (bloqué, autorisé, only, always, never, par défaut), trouve la ligne de code ou de configuration qui la prouve : le fichier et la ligne, pas une impression.
 
+Une affirmation d'état ou d'historique — date, version installée, hash de commit, compteur, « vérifié le … » — ne se prouve pas par un fichier : ne la juge pas, ni dans un sens ni dans l'autre.
+
 Un constat exige `fichier:ligne` + la preuve (`fichier:ligne`) ou AUCUNE PREUVE. Pour chaque défaut : `fichier:ligne`, l'affirmation, puis la preuve (`fichier:ligne`) ou AUCUNE PREUVE.
 
 Un constat est bloquant quand l'affirmation n'a pas de preuve (AUCUNE PREUVE) ou quand la preuve le contredit ; c'est le seul cas qui produit `DOC_CHECK: BLOCK`.
+
+Seules les affirmations de comportement restent bloquantes sans preuve. Un chemin refusé par permission se signale comme tel et n'est pas un constat bloquant.
 
 Si le diff joint ne t'est pas lisible, c'est un constat bloquant (`fichier joint`, AUCUNE PREUVE) : rends `DOC_CHECK: BLOCK`.
 

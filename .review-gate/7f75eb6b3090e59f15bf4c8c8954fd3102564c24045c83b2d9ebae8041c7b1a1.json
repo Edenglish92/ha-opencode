@@ -1,0 +1,25 @@
+{
+  "verdict": "PASS",
+  "hash": "7f75eb6b3090e59f15bf4c8c8954fd3102564c24045c83b2d9ebae8041c7b1a1",
+  "session": "ses_d8e8c8106ffe7WLKKgL0fVytRi",
+  "agent": "reviewer",
+  "created_at": "2026-12-13T22:10:11Z",
+  "findings": "Skill consultée (`ha_get_skill_guide`) : aucun domaine du tableau (automatisations, dashboards, helpers, YAML-only…) ne couvre ce diff d'empaquetage d'addon et de prompt de gate ; aucune référence chargée.\n\nConstats (aucun bloquant) :\n\n1. **À corriger** — `opencode_vscode/review-gate-docs-prompt.txt:7` (cf. `:9`) : « quand la preuve le contredit » demeure un cas bloquant pour *toute* affirmation, alors que `:3` ordonne de ne pas juger l'état/historique et que `:9` ne restreint que le cas « sans preuve ». Une doc affirmant « version 0.11.17 installée » contredite par `config.yaml` est précisément la classe que l'ADR-0039 veut débloquer, mais reste bloquée.\n\n2. **À corriger** — `docs/adr/0039-step-budgets-and-doc-gate-scope.md:22` : « three of the five findings … could not have happened » contredit la décision en deux volets (`:18`, élargissement de périmètre) et l'alternative rejetée (`:28`, budgets seuls = trois constats). Les conséquences décrivent l'effet « budgets seuls », pas la décision complète (5/5 évités).\n\n3. **Mineur** — `scripts/check-writer-agents.sh:157` : le commentaire affirme « valeur lue dans le JSON, pas sur une constante recopiee », mais `:159` est `jq -e '.steps == 12'`, un littéral recopié ; l'ADR `:16` répète « asserts each value as read from the agent JSON ». Description du contrat de test fausse, sans effet d'exécution.\n\n4. **Mineur** — `docs/adr/0039-step-budgets-and-doc-gate-scope.md:29` : « an unreadable diff would then render `PASS` » est faux vu `review-gate-docs-prompt.txt:11`, qui fait du diff illisible un constat bloquant indépendant. Le motif de rejet ne correspond pas au comportement réel de la gate.\n\n5. **Mineur** — `docs/adr/0039-step-budgets-and-doc-gate-scope.md:10` / `:16` : le contexte liste `github-writer` comme arrêté par « maximum steps reached », mais la décision ne relève que trois budgets sans motiver l'exclusion de `github-writer`, sous le titre « Step budgets follow the measurement ». Écart non expliqué entre mesure et décision.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "c00ebaf6f1e382beb43e30951fe015b4a1828339",
+    "README.md": "2cdf174a156a643ddb3a8a18d39c39ef75784994",
+    "docs/adr/0039-step-budgets-and-doc-gate-scope.md": "63cf1e6e4dd7145932028a72e8410a43c9f32e78",
+    "docs/adr/README.md": "bc60a216bc761832560024a78505d73f7256bd37",
+    "integrations/opencode_assist/manifest.json": "debff90202efae79469f53fff2f7f94d40e7d1a1",
+    "opencode_vscode/CHANGELOG.md": "c00ebaf6f1e382beb43e30951fe015b4a1828339",
+    "opencode_vscode/DOCS.md": "1f3fb4f74e4d23b7f61c388b332b8775e9c8dff8",
+    "opencode_vscode/config.yaml": "cb38dd66b851de803e40b03b9ffc3252c0583153",
+    "opencode_vscode/config/docs-checker-agent.json": "c20276d208d01faa7764e82ac1f19653ebc1a514",
+    "opencode_vscode/config/git-writer-agent.json": "bbe3fa9a3e6da892dc8d8a16db4c4d451cb3dd8f",
+    "opencode_vscode/config/reviewer-agent.json": "dbc29770d667f81f26e49d1b007150d2cff46522",
+    "opencode_vscode/review-gate-docs-prompt.txt": "d4638f2a152f5166603935ec9fa4fe061039e7a4",
+    "opencode_vscode_ro/CHANGELOG.md": "c00ebaf6f1e382beb43e30951fe015b4a1828339",
+    "opencode_vscode_ro/config.yaml": "7cbc2cf8a3dd78ccd858d47473cf4504785a97fa",
+    "scripts/check-writer-agents.sh": "a69a33979b375c5ea31c13077b1f63ea14f22187"
+  }
+}

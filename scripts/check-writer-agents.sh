@@ -153,7 +153,10 @@ done
 if [ "$fail" -eq 0 ]; then
   # --- git-writer : wrapper unique, aucune lecture -------------------------
   jq -e '.mode == "subagent"' "$gw" >/dev/null || err "git-writer: mode subagent attendu"
-  jq -e '.steps == 6' "$gw" >/dev/null || err "git-writer: steps 6 attendu"
+  # Budgets d'etapes releves en 0.11.18 (ADR-0039), sur la mesure de Q-14 :
+  # chaque assertion porte sur la valeur lue dans le JSON, pas sur une
+  # constante recopiee, donc remettre l'ancien budget fait echouer ce script.
+  jq -e '.steps == 12' "$gw" >/dev/null || err "git-writer: steps 12 attendu"
   jq -e '.permissions[0] == {"action":"*","resource":"*","effect":"deny"}' "$gw" >/dev/null \
     || err "git-writer: deny global absent en tete"
   jq -e '[.permissions[] | select(.effect == "allow")] | length == 1' "$gw" >/dev/null \
@@ -387,6 +390,18 @@ if [ "$fail" -eq 0 ]; then
   # queue mecanique de la gate (BLOCK ssi un constat est bloquant) rendrait PASS.
   grep -Fq "c'est un constat bloquant" opencode_vscode/review-gate-docs-prompt.txt \
     || err "review-gate-docs-prompt.txt: diff illisible non classe bloquant"
+  # Perimetre de la gate (ADR-0039) : une affirmation d'etat ou d'historique ne
+  # se prouve pas par un fichier et n'est donc pas jugee ; un chemin refuse par
+  # permission est signale, jamais bloquant. Seules les affirmations de
+  # comportement restent bloquantes sans preuve.
+  grep -Fq "affirmation d'état ou d'historique" opencode_vscode/review-gate-docs-prompt.txt \
+    || err "review-gate-docs-prompt.txt: perimetre etat/historique absent"
+  grep -Fq "ne la juge pas, ni dans un sens ni dans l'autre" opencode_vscode/review-gate-docs-prompt.txt \
+    || err "review-gate-docs-prompt.txt: consigne de non-jugement de l'etat absente"
+  grep -Fq "Un chemin refusé par permission se signale comme tel et n'est pas un constat bloquant" opencode_vscode/review-gate-docs-prompt.txt \
+    || err "review-gate-docs-prompt.txt: chemin refuse par permission non declare non bloquant"
+  grep -Fq "Seules les affirmations de comportement restent bloquantes sans preuve" opencode_vscode/review-gate-docs-prompt.txt \
+    || err "review-gate-docs-prompt.txt: restriction du blocage aux affirmations de comportement absente"
   # Integration : image, option, fusion run.sh et profils.
   grep -Fq 'COPY memory-writer.sh /etc/memory-writer.sh' opencode_vscode/Dockerfile \
     || err "Dockerfile: COPY memory-writer.sh absent"
@@ -458,7 +473,7 @@ if [ "$fail" -eq 0 ]; then
   # deny mal ordonne est attrape ; un deny qui ne mordrait pas a l'execution ne
   # l'est pas ici.
   jq -e '.mode == "subagent"' "$dc" >/dev/null || err "docs-checker: mode subagent attendu"
-  jq -e '.steps == 12' "$dc" >/dev/null || err "docs-checker: steps 12 attendu"
+  jq -e '.steps == 24' "$dc" >/dev/null || err "docs-checker: steps 24 attendu"
   jq -e '.permissions[0] == {"action":"*","resource":"*","effect":"deny"}' "$dc" >/dev/null \
     || err "docs-checker: deny global absent en tete"
   # Aucun shell, edit, sous-agent, MCP ni web : read/glob/skill/
@@ -536,7 +551,7 @@ if [ "$fail" -eq 0 ]; then
 
   # --- reviewer : un seul outil MCP, en lecture (ADR-0027) ----------------
   jq -e '.mode == "subagent"' "$rv" >/dev/null || err "reviewer: mode subagent attendu"
-  jq -e '.steps == 12' "$rv" >/dev/null || err "reviewer: steps 12 attendu"
+  jq -e '.steps == 16' "$rv" >/dev/null || err "reviewer: steps 16 attendu"
   # Modele fige (0.11.6) : la variante est portee par le suffixe `#low` de
   # l'identifiant, et aucun autre champ de modele (`variant`, `request`) ne doit
   # la doubler.
