@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.11.21
+
+- **`memory-writer` peut committer `EXPLOITATION.md`** : la feuille d'exploitation
+  rejoint l'allowlist d'ADR-0034, et la gate documentaire la juge comme le plan —
+  ses affirmations sont des commandes. Motif : le 14/12, la correction de la route
+  `DELETE` des automations est restée non commitée, le wrapper la refusant et aucun
+  agent ne pouvant lancer `git` dans le workspace. ADR: 0042.
+- **L'orchestrateur lit les tableaux de bord** : `ha_config_get_dashboard` rejoint
+  sa surface, qui compte désormais **quinze** outils MCP de lecture nommés un par
+  un. Les quatre outils d'écriture voisins (`set_dashboard`,
+  `delete_dashboard`, `set_dashboard_resource`, `delete_dashboard_resource`)
+  restent sous le `deny` global. Motif : vérifier une carte, une vue ou un
+  `tap_action` demandait jusqu'ici une capture ou une réponse de l'utilisateur.
+  ADR: 0043.
+- **Budgets d'étapes lus sur la mesure** (déjà mergée par la PR #48) :
+  `docs-checker` 40, `reviewer` 24, `retrieval` 28, `github-writer` 30,
+  `git-writer` 16, `memory-writer` 6. `scripts/agent-step-stats.sh` rejoue la
+  mesure depuis l'API locale, `scripts/check-writer-agents.sh` asserte les six
+  valeurs, et `Lint` exécute le test. Premier passage de la règle d'ADR-0039.
+  ADR: 0040.
+
 ## 0.11.20
 
 - **`opencode_version` is no longer mandatory**: `str` → `str?` in the schema of

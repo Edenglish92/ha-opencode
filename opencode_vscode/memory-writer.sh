@@ -21,10 +21,12 @@
 # cle executante ; aucun depot imbrique sous MEMORY/eval (un sous-depot devient
 # un gitlink, son contenu n'entre pas dans le commit et `git add` sort en 0) ; le
 # message dont la premiere ligne commence par `docs(memory):` cite un § dans son
-# corps (a partir de la deuxieme ligne) ; l'index
-# est vide avant le staging et ne contient, apres, que l'allowlist ; le diff n'est
-# pas vide ; sur le diff stagé, quand il touche MEMORY/INDEX.md ou une section
-# d'autorite de PLAN-ADDON.md (§2 ou §3), la gate documentaire (agent
+# corps (a partir de la deuxieme ligne) ; l'index est vide avant le staging et ne
+# contient, apres, que l'allowlist (quatre fichiers — PLAN-ADDON.md,
+# MEMORY/INDEX.md, MEMORY/QUESTIONS.md, EXPLOITATION.md — et le repertoire
+# MEMORY/eval) ; le diff n'est pas vide ; sur le diff stagé, quand il touche
+# MEMORY/INDEX.md, EXPLOITATION.md ou une section d'autorite de PLAN-ADDON.md
+# (§2 ou §3), la gate documentaire (agent
 # `docs-checker`, marqueur DOC_CHECK, recu sous .git/doccheck) rend PASS ; un
 # refus de la gate n'ecrit aucun commit et ne laisse rien de stagé : les chemins
 # de l'allowlist sont desindexes (ADR-0041) ; apres le
@@ -95,9 +97,10 @@ GIT_SAFE=(git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.pager=
 REPO=/share/opencode
 GATE=/etc/review-gate.sh
 EXPECTED_BRANCH=master
-# Allowlist fixee : trois fichiers et un repertoire. Tout autre chemin est
-# refuse, y compris MEMORY/journal/**, secrets.yaml et .storage.
-ALLOWLIST=(PLAN-ADDON.md MEMORY/INDEX.md MEMORY/QUESTIONS.md MEMORY/eval)
+# Allowlist fixee : quatre fichiers et un repertoire — le plan, l'index, les
+# questions et la feuille d'exploitation, plus `MEMORY/eval`. Tout autre chemin
+# est refuse, y compris MEMORY/journal/**, secrets.yaml et .storage.
+ALLOWLIST=(PLAN-ADDON.md MEMORY/INDEX.md MEMORY/QUESTIONS.md MEMORY/eval EXPLOITATION.md)
 
 usage() {
   cat >&2 <<'EOF'
@@ -241,10 +244,11 @@ check_index_clean() {
 }
 
 # Chemins de l'allowlist presents dans le depot. Un chemin absent est ignore
-# (MEMORY/QUESTIONS.md peut ne pas exister) ; aucun chemin existant apres
-# filtrage = rien a commiter. Chaque entree existante est verifiee : ni lien
-# symbolique (l'entree elle-meme, et pas un parent qui la detournerait), un
-# fichier pour les trois fichiers et un repertoire pour MEMORY/eval, un chemin
+# (MEMORY/QUESTIONS.md et EXPLOITATION.md peuvent ne pas exister) ; aucun chemin
+# existant apres filtrage = rien a commiter. Chaque entree existante est
+# verifiee : ni lien symbolique (l'entree elle-meme, et pas un parent qui la
+# detournerait), un fichier pour les quatre fichiers et un repertoire pour
+# MEMORY/eval, un chemin
 # canonique qui reste sous REPO_REAL, et aucun depot imbrique sous MEMORY/eval
 # (gitlink).
 PATHS=()
@@ -367,7 +371,8 @@ check_index_allowed() {
 # --- Gate documentaire (ADR-0038) -------------------------------------------
 # Un commit qui change ce qui fait autorite ne s'ecrit pas sans verdict. Le
 # perimetre est calcule sur le diff STAGE (index) : `MEMORY/INDEX.md` modifie gate
-# toujours ; `PLAN-ADDON.md` gate seulement si un hunk touche §2 ou §3 ; un
+# toujours ; `EXPLOITATION.md` gate toujours (ses affirmations sont des
+# commandes) ; `PLAN-ADDON.md` gate seulement si un hunk touche §2 ou §3 ; un
 # commit limite a `MEMORY/eval/**` ou `MEMORY/QUESTIONS.md` n'est pas gate.
 # Tout cas non analysable (lecture impossible, section introuvable, hunk non
 # lisible) gate aussi : echec ferme, jamais un silence.
@@ -460,6 +465,9 @@ doc_gate_required() {
       MEMORY/INDEX.md) need_index=1 ;;
       PLAN-ADDON.md) need_plan=1 ;;
       MEMORY/QUESTIONS.md | MEMORY/eval/*) ;;
+      # La feuille d'exploitation porte des commandes, donc des affirmations de
+      # comportement : elle est jugee, comme le plan et l'index.
+      EXPLOITATION.md) other=1 ;;
       *) other=1 ;;
     esac
   done < "$list"

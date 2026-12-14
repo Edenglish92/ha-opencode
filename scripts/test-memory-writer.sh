@@ -11,12 +11,16 @@
 #     message absent/vide/sans `docs(memory):`/sans § dans le corps (un § present
 #     seulement dans le sujet est refuse), index deja sale, diff
 #     vide — chaque refus laisse le depot sans commit ;
-#   - allowlist : seuls PLAN-ADDON.md, MEMORY/INDEX.md, MEMORY/QUESTIONS.md et
-#     MEMORY/eval entrent dans le commit ; MEMORY/journal/**, secrets.yaml et un
-#     fichier quelconque ne sont jamais indexes, meme presents dans le depot ;
+#   - allowlist : seuls PLAN-ADDON.md, MEMORY/INDEX.md, MEMORY/QUESTIONS.md,
+#     EXPLOITATION.md et MEMORY/eval entrent dans le commit ; MEMORY/journal/**,
+#     secrets.yaml et un fichier quelconque ne sont jamais indexes, meme presents
+#     dans le depot ;
 #     MEMORY/QUESTIONS.md absent est ignore ; un lien symbolique a la place d'une
 #     entree est refuse, et un depot imbrique sous MEMORY/eval aussi (gitlink :
 #     `git add` sort en 0 et son contenu n'entre pas dans le commit) ;
+#   - EXPLOITATION.md (ADR-0042) : modifiee seule, elle est commitee et la gate
+#     documentaire est appelee ; un fichier voisin du workspace
+#     (MATTER-THREAD-INSTALLATION.md) reste refuse ;
 #   - MEMORY/eval est exerce reellement : modification, creation et suppression
 #     (non stagee) entrent dans le commit ; un .gitignore qui masquerait un
 #     fichier ne peut pas produire un succes partiel silencieux ;
@@ -172,6 +176,7 @@ new_repo() {
   if [ "$with_questions" = yes ]; then
     printf 'questions initiales\n' > "$dir/MEMORY/QUESTIONS.md"
   fi
+  printf 'feuille initiale\n' > "$dir/EXPLOITATION.md"
   printf 'eval initiale\n' > "$dir/MEMORY/eval/case.md"
   git -C "$dir" add -A
   git -C "$dir" commit -qm init
@@ -478,6 +483,32 @@ else
   ko "hors allowlist: un chemin interdit est encore stage"
 fi
 
+# --- fichier voisin du workspace : hors allowlist --------------------------
+# MATTER-THREAD-INSTALLATION.md est un fichier de la racine du workspace, comme
+# dans /share/opencode, mais il ne fait pas partie de l'allowlist : ADR-0042 ne
+# l'etend qu'a EXPLOITATION.md et aux trois chemins d'ADR-0034. Seul ce fichier
+# modifie => aucun chemin de l'allowlist ne change, le wrapper refuse.
+neighrepo="$tmpdir/repo-voisin-workspace"
+new_repo "$neighrepo"
+wrapper_for voisin-workspace "$neighrepo"
+printf 'doc voisine initiale\n' > "$neighrepo/MATTER-THREAD-INSTALLATION.md"
+git -C "$neighrepo" add MATTER-THREAD-INSTALLATION.md
+git -C "$neighrepo" commit -qm "doc voisine initiale"
+printf 'doc voisine modifiee\n' >> "$neighrepo/MATTER-THREAD-INSTALLATION.md"
+neigh_base="$(commit_count "$neighrepo")"
+run_fail_msg "voisin du workspace: refus (aucun chemin de l'allowlist modifie)" "diff vide" \
+  "$W" --message-file "$msg_ok"
+if [ "$(commit_count "$neighrepo")" = "$neigh_base" ]; then
+  ok "voisin du workspace: aucun commit"
+else
+  ko "voisin du workspace: un commit a ete cree"
+fi
+if git -C "$neighrepo" diff --quiet -- MATTER-THREAD-INSTALLATION.md; then
+  ko "voisin du workspace: la modification a disparu de l'arbre de travail"
+else
+  ok "voisin du workspace: la modification reste non commitee"
+fi
+
 # MEMORY/QUESTIONS.md absent : ignore, pas d'erreur.
 noqrepo="$tmpdir/repo-sans-questions"
 new_repo "$noqrepo" master no
@@ -774,7 +805,7 @@ run_ok "dry-run: sortie 0" "$W" --message-file "$msg_ok" --dry-run
 # complete, pas un chemin fourni par l'appelant, avec la neutralisation GIT_SAFE
 # et le staging des suppressions (-A) et des fichiers ignores (-f).
 add_line="$(grep -m1 '^\[dry-run\] git ' "$tmpdir/out" || true)"
-add_expected='[dry-run] git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.pager=cat -c core.attributesFile=/dev/null --no-optional-locks --literal-pathspecs add -A -f -- PLAN-ADDON.md MEMORY/INDEX.md MEMORY/QUESTIONS.md MEMORY/eval'
+add_expected='[dry-run] git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.pager=cat -c core.attributesFile=/dev/null --no-optional-locks --literal-pathspecs add -A -f -- PLAN-ADDON.md MEMORY/INDEX.md MEMORY/QUESTIONS.md MEMORY/eval EXPLOITATION.md'
 if [ "$add_line" = "$add_expected" ]; then
   ok "dry-run: git add (GIT_SAFE, literal-pathspecs, -A -f) sur l'allowlist fixee"
 else
@@ -1077,6 +1108,37 @@ if [ "$(gate_calls)" -eq 0 ]; then
   ok "gate: MEMORY/eval seul -> pas de gate"
 else
   ko "gate: MEMORY/eval seul -> gate appelee a tort"
+fi
+
+# --- EXPLOITATION.md seule : allowlist et gate (ADR-0042) -------------------
+# La feuille d'exploitation est committable meme quand elle est le seul fichier
+# modifie, et la gate documentaire la juge : ses affirmations sont des
+# commandes. Meme forme que le cas INDEX : commit apres PASS, un seul appel.
+sheetrepo="$tmpdir/repo-gate-exploitation"
+new_repo "$sheetrepo"
+wrapper_for gate-exploitation "$sheetrepo"
+printf 'feuille modifiee pour la gate\n' >> "$sheetrepo/EXPLOITATION.md"
+reset_gate_log
+sheet_base="$(commit_count "$sheetrepo")"
+if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+  ok "EXPLOITATION.md seule: le commit passe apres PASS"
+else
+  ko "EXPLOITATION.md seule: echec inattendu"
+  sed 's/^/  /' "$tmpdir/err" >&2
+fi
+[ "$(gate_calls)" -eq 1 ] || ko "EXPLOITATION.md seule: $(gate_calls) appel(s) de gate, un attendu"
+grep -qxF 'args: precommit master' "$GATE_LOG" || ko "EXPLOITATION.md seule: arguments autres que 'precommit master'"
+gate_env_ok || true
+if [ "$(commit_count "$sheetrepo")" = "$((sheet_base + 1))" ]; then
+  ok "EXPLOITATION.md seule: un commit cree"
+else
+  ko "EXPLOITATION.md seule: aucun commit alors qu'il devait passer"
+fi
+sheet_files="$(git -C "$sheetrepo" show --name-only --format= HEAD)"
+if [ "$sheet_files" = "EXPLOITATION.md" ]; then
+  ok "EXPLOITATION.md seule: le commit ne contient que la feuille"
+else
+  ko "EXPLOITATION.md seule: contenu du commit inattendu: $(printf '%s' "$sheet_files" | tr '\n' ' ')"
 fi
 
 # Deux hunks, un dans §2 et un dans §5 : la gate tourne (une seule suffit).
