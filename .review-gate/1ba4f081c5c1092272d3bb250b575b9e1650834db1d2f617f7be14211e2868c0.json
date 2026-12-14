@@ -1,0 +1,25 @@
+{
+  "verdict": "PASS",
+  "hash": "1ba4f081c5c1092272d3bb250b575b9e1650834db1d2f617f7be14211e2868c0",
+  "session": "ses_d8c678374fferf5DMPwnB2Ppdm",
+  "agent": "reviewer",
+  "created_at": "2026-12-14T08:13:56Z",
+  "findings": "Aucun défaut réel identifié dans le delta `review-gate-delta.5qBVtS` (identique au diff complet sur les points examinés) :\n\n- l'allowlist `EXPLOITATION.md` est cohérente entre `opencode_vscode/memory-writer.sh:100` (ALLOWLIST), le prompt `memory-writer-agent.json`, `README.md`/`DOCS.md`, ADR-0042 et le test ;\n- la gate documentaire couvre bien la nouvelle voie : `doc_gate_required` renvoie `other=1` pour `EXPLOITATION.md` (`memory-writer.sh:468`), et `DOCS.md:467` comme `README.md:122` décrivent le même périmètre ;\n- la surface orchestrateur reste énumérée (une seule ligne ajoutée, `orchestrator-agent.json:28`), les 14→15 outils sont cohérents avec ADR-0043 et le CHANGELOG ;\n- versions 0.11.21 alignées partout (deux `config.yaml`, `manifest.json`, trois CHANGELOG) ; le bump `opencode_vscode_ro/config.yaml` est explicitement couvert par la liste des risques ;\n- les tests ajoutés (`scripts/test-memory-writer.sh`) suivent la forme des cas existants et n'introduisent pas de chemin d'exécution incohérent.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "7a74f907308b686e3e707c12547402a9d9b8a095",
+    "README.md": "ed38de073746f3b8376eea75d590c96449fc290b",
+    "docs/adr/0042-exploitation-in-allowlist.md": "4d30d22625e4ca70e62a63b20f4176e3eb0a1708",
+    "docs/adr/0043-orchestrator-reads-dashboard.md": "0266b880fd9d2188dde29e00fc50dbd2c97bc1ce",
+    "docs/adr/README.md": "50608f73ec86e3dfdba9244c0c24c1e168e7419f",
+    "integrations/opencode_assist/manifest.json": "2bc8ceeb0f45022ee8a4cbaec2544db3dbd5fbe4",
+    "opencode_vscode/CHANGELOG.md": "7a74f907308b686e3e707c12547402a9d9b8a095",
+    "opencode_vscode/DOCS.md": "9ba1cfdc77393de6c64afe29e2ec5f78644d3524",
+    "opencode_vscode/config.yaml": "848fdea25aeaedfa5ade7269095fc62306de9868",
+    "opencode_vscode/config/memory-writer-agent.json": "8856ab62b6c84cade7ca9233d355af86d8a04f7b",
+    "opencode_vscode/config/orchestrator-agent.json": "d4a843e22952693c56c43251207de847f20b025e",
+    "opencode_vscode/memory-writer.sh": "48efdffb5d34927aaf42eed7328f8a04e365da49",
+    "opencode_vscode_ro/CHANGELOG.md": "7a74f907308b686e3e707c12547402a9d9b8a095",
+    "opencode_vscode_ro/config.yaml": "fd6266a0cce453ba2a8c7167d055dae53dae0e3c",
+    "scripts/test-memory-writer.sh": "b88ff128d25323712a7fb3b1fe2df871f2b62de2"
+  }
+}
