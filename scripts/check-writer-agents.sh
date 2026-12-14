@@ -153,10 +153,16 @@ done
 if [ "$fail" -eq 0 ]; then
   # --- git-writer : wrapper unique, aucune lecture -------------------------
   jq -e '.mode == "subagent"' "$gw" >/dev/null || err "git-writer: mode subagent attendu"
-  # Budgets d'etapes releves en 0.11.18 (ADR-0039), sur la mesure de Q-14 :
-  # chaque assertion porte sur la valeur lue dans le JSON, pas sur une
-  # constante recopiee, donc remettre l'ancien budget fait echouer ce script.
-  jq -e '.steps == 12' "$gw" >/dev/null || err "git-writer: steps 12 attendu"
+  # Budgets d'etapes releves par ADR-0039, valeurs refaites par ADR-0040 sur la
+  # mesure du 2026-12-13 (674 sessions, 7 jours, scripts/agent-step-stats.sh) :
+  # chaque assertion porte sur la valeur lue dans le JSON, pas sur une constante
+  # recopiee, donc remettre un ancien budget fait echouer ce script. Un plafond
+  # est un garde-fou de vivacite, pas un levier de cout : atteint, il coute un
+  # verdict faux (docs-checker a rendu un DOC_CHECK sur un diff de trois fichiers
+  # sans avoir fini, le 2026-12-13, a 24). Un maximum observe egal au plafond de
+  # l'epoque est censure : le besoin reel lui est superieur, d'ou des valeurs
+  # posees au-dessus du maximum mesure.
+  jq -e '.steps == 16' "$gw" >/dev/null || err "git-writer: steps 16 attendu"
   jq -e '.permissions[0] == {"action":"*","resource":"*","effect":"deny"}' "$gw" >/dev/null \
     || err "git-writer: deny global absent en tete"
   jq -e '[.permissions[] | select(.effect == "allow")] | length == 1' "$gw" >/dev/null \
@@ -198,6 +204,7 @@ if [ "$fail" -eq 0 ]; then
 
   # --- github-writer : wrapper API + denies credential/read ----------------
   jq -e '.mode == "subagent"' "$gh" >/dev/null || err "github-writer: mode subagent attendu"
+  jq -e '.steps == 30' "$gh" >/dev/null || err "github-writer: steps 30 attendu"
   jq -e '.permissions[0] == {"action":"*","resource":"*","effect":"deny"}' "$gh" >/dev/null \
     || err "github-writer: deny global absent en tete"
   count="$(jq '[.permissions[] | select(.action == "shell" and .effect == "allow")] | length' "$gh")"
@@ -473,7 +480,7 @@ if [ "$fail" -eq 0 ]; then
   # deny mal ordonne est attrape ; un deny qui ne mordrait pas a l'execution ne
   # l'est pas ici.
   jq -e '.mode == "subagent"' "$dc" >/dev/null || err "docs-checker: mode subagent attendu"
-  jq -e '.steps == 24' "$dc" >/dev/null || err "docs-checker: steps 24 attendu"
+  jq -e '.steps == 40' "$dc" >/dev/null || err "docs-checker: steps 40 attendu"
   jq -e '.permissions[0] == {"action":"*","resource":"*","effect":"deny"}' "$dc" >/dev/null \
     || err "docs-checker: deny global absent en tete"
   # Aucun shell, edit, sous-agent, MCP ni web : read/glob/skill/
@@ -551,7 +558,7 @@ if [ "$fail" -eq 0 ]; then
 
   # --- reviewer : un seul outil MCP, en lecture (ADR-0027) ----------------
   jq -e '.mode == "subagent"' "$rv" >/dev/null || err "reviewer: mode subagent attendu"
-  jq -e '.steps == 16' "$rv" >/dev/null || err "reviewer: steps 16 attendu"
+  jq -e '.steps == 24' "$rv" >/dev/null || err "reviewer: steps 24 attendu"
   # Modele fige (0.11.6) : la variante est portee par le suffixe `#low` de
   # l'identifiant, et aucun autre champ de modele (`variant`, `request`) ne doit
   # la doubler.
@@ -584,6 +591,7 @@ if [ "$fail" -eq 0 ]; then
   rl=opencode_vscode/config/retrieval-agent.json
   jq -e . "$rl" >/dev/null 2>&1 \
     || err "retrieval-agent.json: JSON invalide ou absent"
+  jq -e '.steps == 28' "$rl" >/dev/null || err "retrieval: steps 28 attendu"
   jq -e '.permissions[0] == {"action":"*","resource":"*","effect":"deny"}' "$rl" >/dev/null \
     || err "retrieval: deny global absent en tete"
   jq -e 'any(.permissions[]; .action == "webfetch" and .effect == "allow" and .resource == "https://*")' "$rl" >/dev/null \

@@ -1,7 +1,7 @@
 {
   "description": "Vérifie que chaque affirmation de comportement d'une doc est prouvée par une ligne de code/config ; lecture seule.",
   "mode": "subagent",
-  "steps": 24,
+  "steps": 40,
   "permissions": [
     { "action": "*", "resource": "*", "effect": "deny" },
     { "action": "read", "resource": "*", "effect": "allow" },

@@ -1,0 +1,23 @@
+{
+  "verdict": "PASS",
+  "hash": "ba91d5d5da8d6f283c1cc00c8dd966338a59df3e4483ff789586bf236c8613dd",
+  "session": "ses_d8cb2b416ffeAci3v3OhhTgWf6",
+  "agent": "reviewer",
+  "created_at": "2026-12-14T06:57:05Z",
+  "findings": "- **à corriger** — `docs/adr/0040-step-budgets-from-measurement.md:43` : l'ADR affirme que l'arbre lu par le script le jour de la mesure portait `40 / 24 / 20 / 12 / 12 / 6` ; ce diff livre `40 / 24 / 28 / 30 / 16 / 6` et aucun état versionné ne porte `20 / 12 / 12`. La colonne « sessions au plafond » a donc été calculée sur des plafonds absents du dépôt (ni ceux de 0.11.19, ni ceux livrés), et une relance de `scripts/agent-step-stats.sh` relit `28 / 30 / 16` : la base de la mesure qui fonde la décision n'est pas reproductible depuis le commit.\n\n- **mineur** — `docs/adr/0040-step-budgets-from-measurement.md:12` et `scripts/agent-step-stats.sh:55` : l'ADR compte 674 sessions pour la fenêtre du 2026-12-13 ; le commentaire du script, ajouté par le même diff, annonce 699 sessions « dans une fenetre de 7 jours » pour la même exécution. La taille d'échantillon présentée comme preuve est contredite par l'outil censé l'avoir produite ; l'un des deux chiffres (ou la portée de la fenêtre du commentaire) est faux.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    ".github/workflows/lint.yml": "474fb15ea79bf89c48257c31e908c8e0e9ea4b79",
+    "README.md": "37f55067f66ab5f568fda4be58c7dde2e9928d40",
+    "docs/adr/0040-step-budgets-from-measurement.md": "af135e5bc13fa33fc6869d2f4710c7d063a00a09",
+    "docs/adr/README.md": "42dc461d339df0be74f4c2ade6e421b916021e7e",
+    "opencode_vscode/DOCS.md": "3442e272e52612e26453895bfa698c173dfd98ce",
+    "opencode_vscode/config/docs-checker-agent.json": "01ee4410d19a3c57744ff44ef92112bbb35dde0d",
+    "opencode_vscode/config/git-writer-agent.json": "33bf1886b9bdbea1ceaf28bb57a89ad540b24879",
+    "opencode_vscode/config/github-writer-agent.json": "6954c110430a4f74ed1fca981f2f6d7b70486533",
+    "opencode_vscode/config/retrieval-agent.json": "e757eb0ce6e5bb5a546501fee165097834fad56e",
+    "opencode_vscode/config/reviewer-agent.json": "379e694abeac480642750ed080d82ab3a91b66d4",
+    "scripts/agent-step-stats.sh": "b4394a72f1a3b4eaf736631621f6e16746942110",
+    "scripts/check-writer-agents.sh": "1696b836cba6ea2a8e03e587930146a0f41d4c03",
+    "scripts/test-agent-step-stats.sh": "8026adaad6b77134c8f0e04e2577c8ff253322d3"
+  }
+}

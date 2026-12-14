@@ -1,7 +1,7 @@
 {
   "description": "Lit, commente et ouvre des PR sur le dépôt de l'app via /etc/github-api.sh ; dry-run par défaut, jeton jamais exposé.",
   "mode": "subagent",
-  "steps": 8,
+  "steps": 30,
   "permissions": [
     { "action": "*", "resource": "*", "effect": "deny" },
     { "action": "read", "resource": "/share/opencode/*", "effect": "allow" },

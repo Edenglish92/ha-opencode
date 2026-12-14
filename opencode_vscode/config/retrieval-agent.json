@@ -1,7 +1,7 @@
 {
   "description": "Recherche documentaire et de configuration en lecture seule (workspace, /config, documentation et le web public). À utiliser pour retrouver un fait vérifiable et le citer ; ne modifie rien, n'exécute rien, n'appelle aucun outil Home Assistant.",
   "mode": "subagent",
-  "steps": 15,
+  "steps": 28,
   "permissions": [
     { "action": "*", "resource": "*", "effect": "deny" },
     { "action": "read", "resource": "*", "effect": "allow" },
