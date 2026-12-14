@@ -1,0 +1,17 @@
+{
+  "verdict": "PASS",
+  "hash": "ce94d5f40c5bc12002ca85355eec9399af7faca351e2afe0123f0ffda564bec9",
+  "session": "ses_d8c2b3ff7ffeMnu16qO7if1MmP",
+  "agent": "reviewer",
+  "created_at": "2026-12-14T09:16:11Z",
+  "findings": "Deux constats réels, tous deux mineurs ; aucun n'atteint le seuil bloquant.\n\n1. `CHANGELOG.md:7` — Affirmé : « onze heures et demie de retard ». Vrai : 05:00 → 16:34 = 11 h 34 (le commentaire du workflow, `.github/workflows/opencode-refresh.yml:11`, dit bien 11h34). La même phrase se contredit de 4 min ; ce texte est publié comme notes de release (workflow:164), donc la mesure annoncée aux utilisateurs est inexacte. Mineur.\n\n2. `CHANGELOG.md:3` (avec `opencode_vscode/config.yaml:2` et `integrations/opencode_assist/manifest.json:17`) — Le numéro d'application/manifeste est incrémenté 0.11.21 → 0.11.22 pour un changement qui ne touche que `.github/workflows/` (non embarqué). Vrai : le Supervisor et HACS offrent donc une mise à jour dont les notes (première section CHANGELOG, workflow:164) décrivent une modification de CI sans effet sur l'app. Chemin concret : publication 0.11.22 → notification de mise à jour sans changement applicatif. Mineur (pas de rupture de comportement).\n\nAucune régression par rapport aux risques acceptés du fichier `review-gate-risks.txt` (le bump de `opencode_vscode_ro/config.yaml` n'est pas signalé, conformément à la décision).\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    ".github/workflows/opencode-refresh.yml": "ba7b757ff7c83051856157f0dbcc39127dc6853e",
+    "CHANGELOG.md": "6b7015b54dff12df9f48b8e1b1b7efc4102f4c9b",
+    "integrations/opencode_assist/manifest.json": "e552610c230548d7978f5314a1a3b255ffe4fce3",
+    "opencode_vscode/CHANGELOG.md": "6b7015b54dff12df9f48b8e1b1b7efc4102f4c9b",
+    "opencode_vscode/config.yaml": "5f20cb3505fa4665e8ef79174123cc83d5bbca7f",
+    "opencode_vscode_ro/CHANGELOG.md": "6b7015b54dff12df9f48b8e1b1b7efc4102f4c9b",
+    "opencode_vscode_ro/config.yaml": "9bf556a3027d80667a339ecc3525a09baa64a8bc"
+  }
+}

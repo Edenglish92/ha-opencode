@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.11.22
+
+- **Le rafraîchissement hebdomadaire sort de l'heure ronde** : le `cron` passe de
+  `0 5 * * 1` à `12 5 * * 1`. Motif mesuré le 14/12 : le run planifié du 07/12 a
+  démarré à 16:34 UTC pour un déclencheur de 05:00, soit onze heures et demie de
+  retard, et GitHub documente des retards — voire des abandons — aux heures rondes.
+  Aucune autre modification du workflow. Réf. Q-16.
+
 ## 0.11.21
 
 - **`memory-writer` peut committer `EXPLOITATION.md`** : la feuille d'exploitation

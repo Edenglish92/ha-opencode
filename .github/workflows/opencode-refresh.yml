@@ -7,8 +7,10 @@ name: OpenCode refresh
 
 on:
   schedule:
-    # Every Monday, 05:00 UTC
-    - cron: "0 5 * * 1"
+    # Every Monday, 05:12 UTC: off the top of the hour, where GitHub documents
+    # the heaviest load. On 2026-12-07 a run triggered at 05:00 started 11h34
+    # late (16:34 UTC); Q-16 of the workspace memory holds the observation.
+    - cron: "12 5 * * 1"
   workflow_dispatch:
     inputs:
       version:
