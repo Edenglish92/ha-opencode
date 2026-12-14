@@ -76,3 +76,4 @@ Four digits, assigned at creation, never reused. No file is deleted.
 | [0038](0038-doc-gate.md) | The review gate is parameterised, so documentation commits can be gated | accepted | 2026-12-13 |
 | [0039](0039-step-budgets-and-doc-gate-scope.md) | Step budgets follow the measurement, and the documentation gate judges behaviour only | accepted | 2026-12-13 |
 | [0040](0040-step-budgets-from-measurement.md) | Step budgets from measurement: 40 / 24 / 28 / 30 / 16 / 6 | accepted | 2026-12-14 |
+| [0041](0041-unstage-on-gate-refusal.md) | A refused documentation gate leaves nothing staged | accepted | 2026-12-14 |

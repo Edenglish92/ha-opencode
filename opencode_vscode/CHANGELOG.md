@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.11.20
+
+- **`opencode_version` is no longer mandatory**: `str` → `str?` in the schema of
+  both apps. The key stays in `options:` with `""`, and its meaning does not
+  change — an empty value follows the image pin (ADR-0037); only the asterisk
+  leaves the interface. `run.sh` and the `Pin and schema agree` check are
+  unchanged, on purpose. ADR: 0037.
+- **The OpenCode pin moves 2.5.0 → 2.5.1** in `OC_PIN` (`opencode_vscode/run.sh`).
+  Upstream `v2.5.1` is published and carries a SHA256 digest for both assets.
+  This is the first pin move since a configuration may leave the option empty,
+  so it is the first real test of that contract: the running version must move
+  without the option being touched. ADR: 0014.
+- **`memory-writer` no longer leaves the index staged when it fails**: once
+  `git add` has run and no commit was written, an `EXIT` trap removes the
+  allowlist paths from the index with `git restore --staged` (index only, never
+  `HEAD`). A failed cleanup is reported on stderr and does not change the exit
+  code. Motif: a documentation-gate refusal left the index staged, and the next
+  run was refused by `check_index_clean` — two manual `git reset` on 2026-12-13.
+  ADR: 0041.
+
 ## 0.11.19
 
 - **Six réglages validés** : `REVIEW_GATE_AGENT` doit respecter

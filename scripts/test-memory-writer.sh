@@ -36,6 +36,10 @@
 #     ligne de commit. C'est une defense en profondeur dont la branche d'echec
 #     n'est pas atteignable par un test deterministe (voir le commentaire du
 #     cas dans le fichier).
+#   - refus de la gate : la desindexation de l'allowlist (ADR-0041) laisse
+#     l'index vide, le code de sortie inchange, la modification dans l'arbre de
+#     travail, et un second appel atteint de nouveau la gate au lieu d'etre
+#     bloque par check_index_clean ;
 # Aucun commit hors des depots temporaires crees par le test.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
@@ -886,7 +890,7 @@ else
   ko "gate: PASS -> aucun commit alors qu'il devait passer"
 fi
 
-# BLOCK : aucun commit, message clair, index laisse stagé.
+# BLOCK : aucun commit, message clair, allowlist desindexee (ADR-0041).
 gateblock="$tmpdir/gate-block.sh"
 write_fake_gate "$gateblock" "$GATE_LOG" 1 'DOC_CHECK: BLOCK'
 blockrepo="$tmpdir/repo-gate-block"
@@ -908,10 +912,97 @@ if [ "$(commit_count "$blockrepo")" = "$block_base" ]; then
 else
   ko "gate BLOCK: un commit a ete cree"
 fi
-if [ -n "$(git -C "$blockrepo" diff --cached --name-only)" ]; then
-  ok "gate BLOCK: index laisse stagé"
+if [ -z "$(git -C "$blockrepo" diff --cached --name-only)" ]; then
+  ok "gate BLOCK: index desindexe apres le refus (ADR-0041)"
 else
-  ko "gate BLOCK: l'index a ete vide"
+  ko "gate BLOCK: l'index est encore stagé apres le refus"
+fi
+
+# Refus de la gate : le depot est rejouable (ADR-0041). Avant, le premier refus
+# laissait l'allowlist dans l'index et le second appel etait refuse par
+# check_index_clean (« index non vide avant staging ») : corriger le texte ne
+# suffisait pas, il fallait desindexer a la main, ce qu'un agent ne peut pas
+# faire (ADR-0034). Le code de sortie doit rester celui d'avant (1), la
+# modification doit survivre dans l'arbre de travail, et le second appel doit
+# atteindre de nouveau la gate.
+unstagerepo="$tmpdir/repo-gate-unstage"
+new_repo "$unstagerepo"
+wrapper_for gate-unstage "$unstagerepo" "$gateblock"
+printf 'index desindexe\n' >> "$unstagerepo/MEMORY/INDEX.md"
+reset_gate_log
+unstage_base="$(commit_count "$unstagerepo")"
+unstage_rc=0
+"$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err" || unstage_rc=$?
+if [ "$unstage_rc" -eq 1 ]; then
+  ok "gate refusee: code de sortie inchange (1)"
+else
+  ko "gate refusee: code $unstage_rc (1 attendu)"
+  sed 's/^/  /' "$tmpdir/err" >&2
+fi
+if [ "$(commit_count "$unstagerepo")" = "$unstage_base" ]; then
+  ok "gate refusee: aucun commit"
+else
+  ko "gate refusee: un commit a ete cree"
+fi
+if [ -z "$(git -C "$unstagerepo" diff --cached --name-only)" ]; then
+  ok "gate refusee: index vide apres le refus"
+else
+  ko "gate refusee: index encore stagé: $(git -C "$unstagerepo" diff --cached --name-only)"
+fi
+if grep -qF 'index desindexe' "$unstagerepo/MEMORY/INDEX.md"; then
+  ok "gate refusee: la modification reste dans l'arbre de travail"
+else
+  ko "gate refusee: la modification de l'allowlist a ete perdue"
+fi
+reset_gate_log
+unstage_rc2=0
+"$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err" || unstage_rc2=$?
+if grep -qF 'index non vide avant staging' "$tmpdir/err"; then
+  ko "gate refusee: le second appel est bloque par check_index_clean"
+  sed 's/^/  /' "$tmpdir/err" >&2
+elif [ "$(gate_calls)" -ge 1 ]; then
+  ok "gate refusee: le second appel atteint de nouveau la gate"
+else
+  ko "gate refusee: le second appel n'atteint pas la gate (rc=$unstage_rc2)"
+  sed 's/^/  /' "$tmpdir/err" >&2
+fi
+if [ "$(commit_count "$unstagerepo")" = "$unstage_base" ]; then
+  ok "gate refusee: le second appel n'ecrit aucun commit"
+else
+  ko "gate refusee: le second appel a cree un commit"
+fi
+
+# MEMORY/eval present mais vide (aucun fichier suivi) : `git add` sort en 0, le
+# pathspec sans correspondance etant ignore, mais `git restore --staged -- <tous
+# les chemins>` echouerait en bloc et laisserait INDEX.md stagé. C'est ce cas qui
+# impose une desindexation chemin par chemin dans le trap.
+emptyrepo="$tmpdir/repo-gate-unstage-vide"
+new_repo "$emptyrepo"
+rm -f "$emptyrepo/MEMORY/eval/case.md"
+git -C "$emptyrepo" add -A
+git -C "$emptyrepo" commit -qm "eval vide"
+mkdir -p "$emptyrepo/MEMORY/eval"
+wrapper_for gate-unstage-vide "$emptyrepo" "$gateblock"
+printf 'index desindexe eval vide\n' >> "$emptyrepo/MEMORY/INDEX.md"
+reset_gate_log
+empty_base="$(commit_count "$emptyrepo")"
+empty_rc=0
+"$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err" || empty_rc=$?
+if [ "$empty_rc" -eq 1 ]; then
+  ok "MEMORY/eval vide: refus avec le code 1"
+else
+  ko "MEMORY/eval vide: code $empty_rc (1 attendu)"
+  sed 's/^/  /' "$tmpdir/err" >&2
+fi
+if [ -z "$(git -C "$emptyrepo" diff --cached --name-only)" ]; then
+  ok "MEMORY/eval vide: index vide apres le refus"
+else
+  ko "MEMORY/eval vide: index encore stagé: $(git -C "$emptyrepo" diff --cached --name-only)"
+fi
+if [ "$(commit_count "$emptyrepo")" = "$empty_base" ]; then
+  ok "MEMORY/eval vide: aucun commit"
+else
+  ko "MEMORY/eval vide: un commit a ete cree"
 fi
 
 # Sortie sans `DOC_CHECK: PASS` (code 0) : refus ferme, aucun commit.
