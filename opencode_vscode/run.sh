@@ -9,7 +9,7 @@ PUBLIC_URL="$(jq -r '.public_url // ""' "$OPTIONS")"
 MCP_URL="$(jq -r '.ha_mcp_url // ""' "$OPTIONS")"
 # Pin livre par l'image : source unique de la version par defaut (ADR-0037).
 # Une option vide suit ce pin ; une valeur explicite (x.y.z, latest) gagne.
-OC_PIN="2.5.0"
+OC_PIN="2.5.1"
 OC_VERSION_OPT="$(jq -r '.opencode_version // ""' "$OPTIONS")"
 DEFAULT_AGENT_OPT="$(jq -r '.default_agent // ""' "$OPTIONS")"
 DEFAULT_MODEL_OPT="$(jq -r '.default_model // ""' "$OPTIONS")"

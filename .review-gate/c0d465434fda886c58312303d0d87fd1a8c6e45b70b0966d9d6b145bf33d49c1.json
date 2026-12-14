@@ -1,0 +1,23 @@
+{
+  "verdict": "PASS",
+  "hash": "c0d465434fda886c58312303d0d87fd1a8c6e45b70b0966d9d6b145bf33d49c1",
+  "session": "ses_d8c9ada8effe8IgiWoe1l4lsjq",
+  "agent": "reviewer",
+  "created_at": "2026-12-14T07:18:35Z",
+  "findings": "Constats — delta `review-gate-delta.BJmtp0` (identique au diff complet sur ces zones) :\n\n- `docs/adr/0041-unstage-on-gate-refusal.md:6,14` — **à corriger** — L’ADR ajoute `git restore --staged` (et le `git diff` de vérification, `opencode_vscode/memory-writer.sh:544-553`) sur le chemin d’échec, mais garde `Supersedes: —`, alors que son propre Context (`:10`) cite ADR-0034 « only two git commands (`add`, `commit`) » et `PLAN-ADDON.md` §5 point 12. Deux ADR « accepted » se contredisent et aucun fichier de plan n’est mis à jour dans ce diff ; un contrôle de conformité au point 12 lit encore la règle « deux commandes » comme active.\n\n- `scripts/test-memory-writer.sh:979-1006` — **mineur** — Le commentaire (`:975-978`) affirme que `git add` sort en 0 sur `MEMORY/eval` vide et que c’est ce cas qui impose la désindexation chemin par chemin. Or le test n’assert jamais `gate_calls` : il ne vérifie que `rc=1`, index vide et aucun commit, résultats identiques si le wrapper meurt sur `die \"git add a echoue\"` avant la gate. Le scénario revendiqué n’est donc pas mesuré ; une régression de `restore` par chemin passerait sans être vue.\n\n- `opencode_vscode/memory-writer.sh:555-556` — **mineur** — L’avertissement prétend lister « restent staged : %s ». `remaining` vient d’une substitution de commande avec `-z` ; bash supprime les octets NUL d’une substitution, donc `tr '\\0' ' '` ne trouve plus de NUL et les noms sortent concaténés (« a.txtb.txt »). En cas de désindexation incomplète, l’opérateur lit des chemins faux/illisibles au moment précis où il en a besoin pour reprendre.\n\nAucun constat bloquant ; pas de régression relevée par rapport aux risques acceptés.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "9a9ba75e9a849533b2a80bc03c80b36c195c8786",
+    "README.md": "ee159b515d889559c4bd1c705ae2ac0518f414cd",
+    "docs/adr/0041-unstage-on-gate-refusal.md": "cf4026a4901125fa3d7db845758aa453454b3a68",
+    "docs/adr/README.md": "439b5c7124f72ccc33f7e66b1abe8d0c96569e31",
+    "integrations/opencode_assist/manifest.json": "3907d8c54ed66be9cd193b1782c6f3fe77d90bf6",
+    "opencode_vscode/CHANGELOG.md": "9a9ba75e9a849533b2a80bc03c80b36c195c8786",
+    "opencode_vscode/DOCS.md": "53390a79c2c4d41432069c5a30b88a3e072b26a4",
+    "opencode_vscode/config.yaml": "0fcb4899a722b708a16cce4085e75794257d66ab",
+    "opencode_vscode/memory-writer.sh": "31e534e77b03c341e0163f13e4cf4c841fd870ce",
+    "opencode_vscode/run.sh": "14d1babec0b0bcaf9a57ffdce405ef3a798c9a7b",
+    "opencode_vscode_ro/CHANGELOG.md": "9a9ba75e9a849533b2a80bc03c80b36c195c8786",
+    "opencode_vscode_ro/config.yaml": "1033fb4c2df9e450ac4d0ff3f7afb0c70b4f368c",
+    "scripts/test-memory-writer.sh": "a14c7167f3f0c33f681acd4f3e4a3fae4b885acf"
+  }
+}

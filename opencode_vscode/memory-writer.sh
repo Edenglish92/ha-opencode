@@ -5,10 +5,12 @@
 #   memory-writer.sh --message-file <chemin> [--dry-run]
 #
 # Les chemins committables sont fixes DANS le script (ALLOWLIST) : le wrapper
-# n'offre aucune option de fichier, contrairement a git-writer.sh. Il ne
-# construit que deux commandes — `git add -A -f -- <chemins de l'allowlist
+# n'offre aucune option de fichier, contrairement a git-writer.sh. Il construit
+# deux commandes en cas de succes — `git add -A -f -- <chemins de l'allowlist
 # presents>` (avec --literal-pathspecs) puis `git commit --no-verify -m
-# <message>` — et des lectures pour le compte rendu (git show, git status).
+# <message>` — et, sur le chemin d'echec, `git add` puis une invocation `git
+# restore --staged` par chemin de l'allowlist (index seulement, ADR-0041) ; plus
+# des lectures pour le compte rendu (git show, git status).
 # Aucune commande reseau : `git remote` est seulement lu, pour exiger qu'aucun
 # distant n'existe ; ni --amend, ni reset, ni changement de branche.
 #
@@ -24,7 +26,8 @@
 # pas vide ; sur le diff stagé, quand il touche MEMORY/INDEX.md ou une section
 # d'autorite de PLAN-ADDON.md (§2 ou §3), la gate documentaire (agent
 # `docs-checker`, marqueur DOC_CHECK, recu sous .git/doccheck) rend PASS ; un
-# refus de la gate laisse l'index stagé et n'ecrit aucun commit ; apres le
+# refus de la gate n'ecrit aucun commit et ne laisse rien de stagé : les chemins
+# de l'allowlist sont desindexes (ADR-0041) ; apres le
 # commit, aucun chemin de l'allowlist ne reste modifie ou non
 # suivi.
 #
@@ -45,7 +48,9 @@
 # depot, restent hors de portee du script.
 #
 # Decision : ADR-0034 (docs/adr/0034-memory-commit-writer.md), etendue par
-# ADR-0038 (docs/adr/0038-doc-gate.md) pour la gate documentaire.
+# ADR-0038 (docs/adr/0038-doc-gate.md) pour la gate documentaire et par
+# ADR-0041 (docs/adr/0041-unstage-on-gate-refusal.md) pour la desindexation sur
+# refus.
 set -euo pipefail
 umask 077
 # `#!/usr/bin/env bash` + un PATH herite sont le vecteur : on fige
@@ -518,10 +523,57 @@ if [ "$DRY_RUN" = 1 ]; then
   exit 0
 fi
 
+# Desindexation sur echec (ADR-0041). Apres un `git add` reussi, un refus (gate
+# documentaire, index hors allowlist) sortait en laissant l'index stagé : le
+# prochain appel etait alors refuse par check_index_clean, et l'agent ne peut pas
+# desindexer lui-meme (ADR-0034). Le trap ne touche qu'aux seuls chemins de
+# PATHS, uniquement si un staging a eu lieu et qu'aucun commit n'a ete ecrit ;
+# `restore --staged` est index-only par construction et ne deplace ni HEAD ni
+# branche. Un echec du nettoyage est signale sur stderr mais n'entre pas dans le
+# code de sortie : l'erreur d'origine reste l'erreur, et son code est preserve.
+STAGED=0
+COMMITTED=0
+unstage_on_exit() {
+  # `rc=$?` en premiere commande : le code de sortie d'origine est lu avant
+  # toute autre commande, qui l'ecraserait par 0.
+  rc=$?
+  if [ "$STAGED" = 1 ] && [ "$COMMITTED" = 0 ]; then
+    # Un chemin par appel : un seul pathspec sans correspondance dans l'index
+    # fait echouer `restore --staged -- <tous les chemins>` en bloc, et rien
+    # n'est desindexe (verifie : `git restore --staged -- f.txt vide` rend 1 et
+    # laisse f.txt stagé). Chaque echec est ignore separement.
+    for p in "${PATHS[@]}"; do
+      "${GIT_SAFE[@]}" restore --staged -- "$p" >/dev/null 2>&1 || true
+    done
+    # Verification : un `restore --staged` qui echoue en silence (index verrouille,
+    # chemin disparu) laisserait des fichiers staged et l'appel suivant serait
+    # refuse par check_index_clean — le symptome meme que l'ADR-0041 supprime. On
+    # relit donc l'index pour ces seuls chemins. Un reste non vide, ou une lecture
+    # qui echoue elle-meme (etat inconnu), donne un avertissement sur stderr ; le
+    # code de sortie n'est pas touche, l'erreur d'origine reste l'erreur.
+    if remaining="$("${GIT_SAFE[@]}" diff --cached --no-renames --name-only -z -- "${PATHS[@]}" 2>&1)"; then
+      if [ -n "$remaining" ]; then
+        printf '[memory-writer] avertissement : desindexation incomplete, restent staged : %s\n' \
+          "$(printf '%s' "$remaining" | tr '\0' ' ')" >&2
+      fi
+    else
+      printf '[memory-writer] avertissement : etat de index inconnu apres desindexation (%s)\n' \
+        "$remaining" >&2
+    fi
+  fi
+  exit "$rc"
+}
+trap unstage_on_exit EXIT
+
+# STAGED=1 AVANT `git add` : si `add` echoue apres avoir stage une partie des
+# chemins, le trap doit nettoyer. Sans risque d'effet de bord : check_index_clean
+# a deja exige un index vide, et `restore --staged` est sans effet sur un chemin
+# non stage.
+STAGED=1
 "${GIT_SAFE[@]}" --literal-pathspecs add -A -f -- "${PATHS[@]}" || die "git add a echoue"
 
-# Gate documentaire AVANT check_index_allowed et le commit : un refus laisse
-# l'index stagé (rien n'est defait) et aucun commit n'est ecrit. Le recu vit
+# Gate documentaire AVANT check_index_allowed et le commit : un refus n'ecrit
+# aucun commit et le trap EXIT desindexe l'allowlist (ADR-0041). Le recu vit
 # sous .git/doccheck, jamais indexe ni commite (REVIEW_GATE_NO_STAGE=1).
 if doc_gate_required; then
   gate_out="$(env "REVIEW_GATE_NO_REUSE=1" "REVIEW_GATE_TIMEOUT=1800" "REVIEW_GATE_RETRY=1" \
@@ -548,6 +600,7 @@ commit_out="$("${GIT_SAFE[@]}" -c user.name="memory writer" -c user.email="memor
   printf '%s\n' "$commit_out"
   die "commit echoue"
 }
+COMMITTED=1
 printf '%s\n' "$commit_out"
 sha="$("${GIT_SAFE[@]}" rev-parse HEAD)" || die "SHA introuvable apres commit"
 
