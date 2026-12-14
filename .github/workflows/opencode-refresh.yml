@@ -8,9 +8,13 @@ name: OpenCode refresh
 on:
   schedule:
     # Every Monday, 05:12 UTC: off the top of the hour, where GitHub documents
-    # the heaviest load. On 2026-12-07 a run triggered at 05:00 started 11h34
-    # late (16:34 UTC); Q-16 of the workspace memory holds the observation.
+    # the heaviest load. The scheduler is erratic on this repository: the run
+    # triggered at 05:00 on 2026-12-07 started 11h34 late (16:34 UTC), and the
+    # trigger of 2026-12-14 produced no run at all. Hence two slots; the second
+    # pass is a silent no-op once the pin has moved ("Already pinned").
+    # Q-16 of the workspace memory holds both observations.
     - cron: "12 5 * * 1"
+    - cron: "12 16 * * 1"
   workflow_dispatch:
     inputs:
       version:

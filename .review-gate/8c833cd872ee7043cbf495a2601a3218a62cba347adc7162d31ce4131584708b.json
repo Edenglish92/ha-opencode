@@ -1,0 +1,17 @@
+{
+  "verdict": "PASS",
+  "hash": "8c833cd872ee7043cbf495a2601a3218a62cba347adc7162d31ce4131584708b",
+  "session": "ses_d8a01e8f2ffeO4cOKSlSla4BSL",
+  "agent": "reviewer",
+  "created_at": "2026-12-14T19:20:25Z",
+  "findings": "Aucun défaut réel retenu : le second créneau `12 16 * * 1` est valide, le no-op « Already pinned » correspond au code existant (`steps.target.outputs.changed=false`), et les versions 0.11.23 sont cohérentes entre les manifests, configs et changelogs.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    ".github/workflows/opencode-refresh.yml": "b3b91005d472b4f7b614e83a51501ddeb24e55fb",
+    "CHANGELOG.md": "bd6c4b6b25d5f0f56502281f2071795578a46895",
+    "integrations/opencode_assist/manifest.json": "4e806fbf1f5f38065746334fa855caa2da6ba102",
+    "opencode_vscode/CHANGELOG.md": "bd6c4b6b25d5f0f56502281f2071795578a46895",
+    "opencode_vscode/config.yaml": "63b995024882946c4845eb80889f5da9230fe94d",
+    "opencode_vscode_ro/CHANGELOG.md": "bd6c4b6b25d5f0f56502281f2071795578a46895",
+    "opencode_vscode_ro/config.yaml": "369a6ac9c62349515ec80d3e639ee87405aac409"
+  }
+}
