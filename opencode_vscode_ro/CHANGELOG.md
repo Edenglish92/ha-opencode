@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.11.23
+
+- **Second créneau de rafraîchissement** : le workflow passe à deux `cron` —
+  `12 5 * * 1` et `12 16 * * 1`. Motif mesuré le 14/12 : le déclencheur planifié
+  de 05:00 UTC n'a produit **aucun** run (constat à 19:40 heure locale, soit 14 h 40
+  après l'échéance), alors que celui du 07/12 était arrivé avec 11 h 34 de retard —
+  le planificateur est erratique sur ce dépôt. Le second passage est un no-op
+  silencieux dès que le pin a bougé. Réf. Q-16.
+
 ## 0.11.22
 
 - **Le rafraîchissement hebdomadaire sort de l'heure ronde** : le `cron` passe de
