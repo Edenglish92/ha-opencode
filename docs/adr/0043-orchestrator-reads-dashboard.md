@@ -3,7 +3,9 @@
 - Status: accepted
 - Date: 2026-12-14
 - Release: 0.11.21
-- Supersedes: — · Superseded by: —
+- Supersedes: — · Superseded by: ADR-0045 (in part — screenshot tool)
+
+> Updated 2026-12-16: ADR-0045 grants ha_get_dashboard_screenshot to the orchestrator.
 
 ## Context
 

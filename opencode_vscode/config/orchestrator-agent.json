@@ -26,6 +26,7 @@
     { "action": "ha-mcp_ha_get_integration", "resource": "*", "effect": "allow" },
     { "action": "ha-mcp_ha_config_get_automation", "resource": "*", "effect": "allow" },
     { "action": "ha-mcp_ha_config_get_dashboard", "resource": "*", "effect": "allow" },
+    { "action": "ha-mcp_ha_get_dashboard_screenshot", "resource": "*", "effect": "allow" },
     { "action": "ha-mcp_ha_config_get_script", "resource": "*", "effect": "allow" },
     { "action": "ha-mcp_ha_config_get_scene", "resource": "*", "effect": "allow" },
     { "action": "ha-mcp_ha_eval_template", "resource": "*", "effect": "allow" },

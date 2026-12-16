@@ -1,0 +1,22 @@
+{
+  "verdict": "PASS",
+  "hash": "b95f9b88e12cabd8a4ea21c78291d13b839494c8f15d393a2624e0c970999c1f",
+  "session": "ses_d80df0179fferxHILunJG7wACL",
+  "agent": "reviewer",
+  "created_at": "2026-12-16T13:56:29Z",
+  "findings": "- `docs/adr/0045-orchestrator-reads-screenshot.md:70` — **à corriger** : l'ADR exige « all four version locations identical » mais ne liste que trois fichiers de version (`opencode_vscode/config.yaml`, `opencode_vscode_ro/config.yaml`, `integrations/opencode_assist/manifest.json`), et le delta n'en modifie que trois.\n  - Si un quatrième emplacement existe (règle `Lint` citée), le bump et le rollback sont incomplets ; sinon le décompte est faux et rend le rollback incohérent.\n- `scripts/test-ha-write-permissions.sh:77` — **mineur** : `other_agent_screenshot` ne parcourt que `.agents` et compare exactement `.action`, sans regarder `.permissions` de premier niveau (la surface de `plan`, cf. lignes 69-71) ni les motifs glob.\n  - Une allow nommée `ha-mcp_ha_get_dashboard_screenshot` ajoutée dans `.permissions` passerait le test alors qu'elle violerait l'affirmation de l'ADR « no shipped agent other than the orchestrator enumerates it ».\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "c58851fccbe9c56071605e773cdfa1575d7054e9",
+    "docs/adr/0043-orchestrator-reads-dashboard.md": "b2a1a1275647eb72b454d077160f220b414e8b2b",
+    "docs/adr/0045-orchestrator-reads-screenshot.md": "f1e55921ede5361065db8478c55c30473cc7784f",
+    "docs/adr/README.md": "aec3a6fb3584112f9fc87ec74a4a0c0d4063aa6b",
+    "integrations/opencode_assist/manifest.json": "42fbc3f58cb779d36c9e60a1c0893b284f828816",
+    "opencode_vscode/CHANGELOG.md": "c58851fccbe9c56071605e773cdfa1575d7054e9",
+    "opencode_vscode/DOCS.md": "5d559106d356ecfc01b394ac69e8ad5f6aa322cf",
+    "opencode_vscode/config.yaml": "1e15f06b446d6c2b65dc91e4d2f9c339710c3643",
+    "opencode_vscode/config/orchestrator-agent.json": "2c707fe88562a65f7b4cc2a4f5a69732de195dd8",
+    "opencode_vscode_ro/CHANGELOG.md": "c58851fccbe9c56071605e773cdfa1575d7054e9",
+    "opencode_vscode_ro/config.yaml": "b25f914da301124c4c4d2b9d4aa0e08b07402253",
+    "scripts/test-ha-write-permissions.sh": "02f2f07ea623b52eff612b94cdd10bf535503f74"
+  }
+}
