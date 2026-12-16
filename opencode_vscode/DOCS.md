@@ -78,7 +78,7 @@ Both apps can coexist: they have their own `/data`, and different default tunnel
 | `reviewer_agent_enabled` | boolean | `true` | Provisions the read-only **`reviewer`** subagent (adversarial review on a fixed corpus, `steps: 24`; one read-only MCP tool, `ha_get_skill_guide`; no shell, edit, subagents or web). |
 | `orchestrator_agent_enabled` | boolean | `true` | Provisions the **`orchestrator`** primary (routes search/review/writes/HA; verifies; it does not use edit or a service call, and its diagnostic shell is a filter). It is available but **not** the default: set `default_agent: orchestrator` to use it. |
 | `coder_agent_enabled` | boolean | `true` | Provisions the **`coder`** subagent (edits code, scripts and YAML; `/config` edits ask; shell allowed; no MCP write). |
-| `ha_writer_agent_enabled` | boolean | `true` | Provisions the **`ha-writer`** subagent (one approved `ha_call_service`, reads state before/after; no edit or shell). |
+| `ha_writer_agent_enabled` | boolean | `true` | Provisions the **`ha-writer`** subagent (approved `ha_call_service` or dashboard write, six tools, reads state before/after; no edit or shell; ADR-0044). |
 | `git_writer_agent_enabled` | boolean | `true` | Provisions the **`git-writer`** subagent (one `shell` allow on `/etc/git-writer.sh`, matched at the start of the command: a guardrail, not isolation; the repository must already be on the working branch, the wrapper creates no branch; it pins `#!/bin/bash -p` and its `PATH`, assainit l'environnement (toutes les variables exportées sauf `PATH`/`PWD`/`SHLVL`/`OLDPWD`/`_` sont supprimées par énumération, les fonctions exportées retirées, `HOME` fixé à `/data/home` (valeur de `run.sh`), jamais lu depuis l'environnement ni depuis `/etc/passwd`, `GIT_CONFIG_NOSYSTEM=1` posé ; le wrapper ne pose pas `GIT_CONFIG_GLOBAL` (héritée, elle est supprimée : git utilise `$HOME/.gitconfig` et `~/.git-credentials`)), validates the branch and files, stages with `--literal-pathspecs`, runs the image gate `/etc/review-gate.sh precommit` with `REVIEW_GATE_NO_REUSE=1` (via `env`, jamais exporté), accepts only the receipt named by that gate output, commits and pushes `origin`; si `git push` échoue après le commit, le commit reste local et le push se fait à la main ; le wrapper n'offre pas de chemin de push seul, pour qu'aucun commit non gaté ne soit publié par l'agent; no `read`/`glob`/`external_directory`/`skill`/`edit`, no direct git). |
 | `memory_writer_agent_enabled` | boolean | `true` | Provisions the **`memory-writer`** subagent (one `shell` allow on the literal `/etc/memory-writer.sh --message-file /tmp/opencode/memory-commit-msg.md`; the allowlist is fixed in the script — `PLAN-ADDON.md`, `MEMORY/INDEX.md`, `MEMORY/QUESTIONS.md`, `EXPLOITATION.md`, `MEMORY/eval/**` — and every other path is refused; the documentation gate judges `EXPLOITATION.md` as it judges the plan, because the sheet's claims are commands (ADR-0042); it commits on `master` with no remote and no push, the agent's literal allow does not include `--dry-run`, and the `orchestrator` may route to it; no `read`/`glob`/`edit`/`skill`/MCP/direct git). `false` in the read-only profile. |
 | `github_writer_agent_enabled` | boolean | `true` | Provisions the **`github-writer`** subagent (only `/etc/github-api.sh`: read, comment or PR on `Edenglish92/ha-opencode`; `--dry-run` default, `--apply` explicit; `read` covers `/share/opencode/*` and `/tmp/opencode/*` because the body path is free, with `/etc`, `/proc`, `/config`, `/data` and the secrets denied; no `glob`; the PAT never reaches the context, `argv` or a log). |
@@ -104,7 +104,7 @@ Five layers, from softest to hardest:
 
 | HA-MCP | `/config` | What the agent can do |
 | --- | --- | --- |
-| Standard app, HA-MCP full | read-write | Files: everything, including `configuration.yaml`, ESPHome, custom components. MCP: reads plus `ha_call_service` through `ha-writer`; other HA-MCP writes refused. **Recommended.** |
+| Standard app, HA-MCP full | read-write | Files: everything, including `configuration.yaml`, ESPHome, custom components. MCP: reads plus `ha_call_service` and `ha_config_set_dashboard` through `ha-writer`; other HA-MCP writes refused. **Recommended.** |
 | Standard app, HA-MCP read-only | read-write | Files: everything. MCP: reads only; the HA-MCP server refuses writes; `ha-writer` is present but the server rejects its calls. |
 | Read-only app, HA-MCP full | read-only | No file editing; `ha-writer` is disabled by default → no MCP write. |
 | Read-only app, HA-MCP read-only | read-only | Reads only; no file or MCP write. |
@@ -113,7 +113,7 @@ The read-only profile is the strictest, but it also changes **your** workflow: i
 
 ### Managed permissions
 
-When a `hardening_*` option is enabled, the app writes the matching rules into `/data/home/.config/opencode/opencode.json` **at every start**. The HA-MCP deny and its read allows (`permissions`) and the 25 HA-MCP write policies (`ha-mcp_<tool>:*`, `policies`) are **unconditional**. The options control what is **written**; rules already written stay in `opencode.json` when an option goes back to false (an identical user rule cannot be told apart):
+When a `hardening_*` option is enabled, the app writes the matching rules into `/data/home/.config/opencode/opencode.json` **at every start**. The HA-MCP deny and its read allows (`permissions`) and the 27 HA-MCP write policies (`ha-mcp_<tool>:*`, `policies`) are **unconditional**. The options control what is **written**; rules already written stay in `opencode.json` when an option goes back to false (an identical user rule cannot be told apart):
 
 ```jsonc
 "permissions": [
@@ -147,7 +147,7 @@ Permissions filter **per tool**. The `shell` rules above cover the simple forms 
 
 ### Managed policies
 
-In addition to permissions, the app writes a `policies` array into the same file. The 25 HA-MCP write policies (`ha-mcp_<tool>:*`) are written **on every start, independent of the `hardening_*` options**. The options control what is **written**; rules already written stay in `opencode.json` when an option goes back to false (an identical user rule cannot be told apart):
+In addition to permissions, the app writes a `policies` array into the same file. The 27 HA-MCP write policies (`ha-mcp_<tool>:*`) are written **on every start, independent of the `hardening_*` options**. The options control what is **written**; rules already written stay in `opencode.json` when an option goes back to false (an identical user rule cannot be told apart):
 
 ```jsonc
 "policies": [
@@ -183,7 +183,7 @@ If a secret was ever displayed to the model, no permission change makes it safe 
 
 ### Home Assistant side (HA-MCP)
 
-What the agent may change **through MCP** is configured in HA-MCP; since 0.11.1 the app also refuses the HA-MCP write tools globally — among the shipped agents, only `ha-writer` keeps `ha_call_service`; an agent-level `allow` can override it (ADR-0023):
+What the agent may change **through MCP** is configured in HA-MCP; since 0.11.1 the app also refuses the HA-MCP write tools globally — among the shipped agents, only `ha-writer` keeps `ha_call_service` and `ha_config_set_dashboard` (six tools); an agent-level `allow` can override it (ADR-0023, ADR-0044):
 
 - enable **Read Only Mode**;
 - define per-tool approval policies (`ha_manage_security_policy`);
@@ -192,8 +192,12 @@ What the agent may change **through MCP** is configured in HA-MCP; since 0.11.1 
 The app cannot change these settings.
 
 Effectively, every HA-MCP write tool is refused by the emitted rules;
-`ha_call_service` is the exception, permission-gated for `ha-writer`; a project
-configuration can re-allow it — accepted residual (ADR-0023).
+`ha_call_service` and `ha_config_set_dashboard` are the exceptions (six tools),
+permission-gated for `ha-writer`; a project configuration can re-allow them —
+accepted residual (ADR-0023, ADR-0044). The other three dashboard write siblings
+(`ha_config_delete_dashboard`, `ha_config_set_dashboard_resource`,
+`ha_config_delete_dashboard_resource`) are held by non-overridable policies
+(ADR-0044).
 
 To **block** HA reads, use a `ha-mcp_ha_*` **deny**: it is effective for `plan`,
 `build` and an agent without a read allow. The shipped `assist`, `coder`,
@@ -351,7 +355,7 @@ subagents, each behind its own option (default `true`):
 | `orchestrator` | Routes search to `retrieval`, review to `reviewer`, documentation proof to `docs-checker`, writes to `coder` and HA actions to `ha-writer`; verifies a report by reading; asks before a write. | `read`, `external_directory`, `subagent`, `question`, `skill`, MCP read-only (named reads, `ha_config_get_dashboard` included — ADR-0043), diagnostic shell whitelist (a filter, not a sandbox); no `edit`, no service call. |
 | `docs-checker` | Verifies that each behavioural claim of a modified document is proved by a line of code or configuration; advisory for code commits, blocking for a memory commit (ADR-0038), before the reviewer. The gate passes the diff as an attachment (`--file`); its `external_directory` covers the two shared trees only, and an unreadable attachment is a blocking finding. | `read` and `glob` anywhere the external-directory rule reaches, minus the denied paths (among them `/share/opencode/opencode.json`, its `jsonc` variant and `.opencode`, absolute and relative form; `/config/*`, `/data/*`, `/etc/*`, `/proc/*`, `/sys/*`; `*secrets.yaml`, `*/.git` and `*/.git/*`, `*/.storage` and `*/.storage/*`, `*/.git-credentials`, `*.env` and `*.env.*`), the denies placed **after** the `read *`/`glob *` allow because the agent's working directory is `/share/opencode`; `external_directory` on `/share/opencode` and `/share/ha-opencode` only (bare path and contents); `skill`; no `shell`, `edit`, MCP, web or subagents; `steps: 40`; `DOC_CHECK: PASS\|BLOCK`. |
 | `coder` | Applies a precise change in the workspace, the app repository or `/config`. | `read`, `glob`, `external_directory`, `skill`, `edit`, shell; HA reads; `/config` edits **ask**; no MCP write. |
-| `ha-writer` | Calls the one approved Home Assistant service. | `ha_call_service`, `ha_get_state`, `ha_get_entity`, `ha_get_skill_guide`; no edit, no shell. |
+| `ha-writer` | Calls the one approved Home Assistant service, or writes an approved dashboard configuration (six tools, [ADR-0044](../docs/adr/0044-ha-writer-writes-dashboards.md)). | `ha_call_service`, `ha_config_set_dashboard`, `ha_config_get_dashboard`, `ha_get_state`, `ha_get_entity`, `ha_get_skill_guide`; no edit, no shell. |
 | `git-writer` | Calls the image wrapper, which pins `#!/bin/bash -p` and `PATH`, validates the current branch and files, stages literally, runs the image review gate `/etc/review-gate.sh` with `REVIEW_GATE_NO_REUSE=1`, accepts only the receipt named by that gate output, commits and pushes `origin`; no direct git. Verifiable bounds: `--no-renames` in the index check, `.git` refused as a file or a directory, roots resolved with `realpath` before comparison, timeouts (API 10/60 s, push 120 s). | one `shell` allow: `/etc/git-writer.sh` (matched at the start of the command: a guardrail, not isolation, ADR-0020); no `read`, `glob`, `external_directory`, `skill` or `edit`; no direct git, no `git credential`. |
 | `github-writer` | Reads, comments or opens a pull request on the app repository. | one `shell` allow: `/etc/github-api.sh` (anchored at the start of the command); `read` covers `/share/opencode/*` and `/tmp/opencode/*` because the body path is free (no `read *`, no `glob`), with `/etc`, `/proc`, `/config`, `/data` and the secrets denied; `external_directory` limited to `/tmp/opencode/*`; no `edit`, no `skill`, no free shell, no direct `git`. |
 
@@ -371,12 +375,15 @@ Every `ha-mcp` write tool is denied globally: `plan`, `build` and user agents
 keep the reads (`ha_get_*`, `ha_config_get_*`, `ha_config_list_*`, `ha_list_*`,
 `ha_search`, `ha_eval_template`) but cannot call a service, set an integration or
 reload the core by default, directly or through Code Mode; an agent that
-explicitly re-allows `ha_call_service` overrides it; the 25 named write tools
-are held by non-overridable policies; a future write tool is refused by default
-by the global permission, but an agent `allow` can reopen it until it is added
-to the policies. `ha-writer` is the shipped agent that re-allows
-`ha_call_service`
-([ADR-0023](../docs/adr/0023-ha-write-tools.md)).
+explicitly re-allows `ha_call_service` overrides it; the 27 named write tools
+are held by non-overridable policies (the three other dashboard write siblings
+`ha_config_delete_dashboard`, `ha_config_set_dashboard_resource` and
+`ha_config_delete_dashboard_resource` included, ADR-0044); a future write tool
+is refused by default by the global permission, but an agent `allow` can reopen
+it until it is added to the policies. `ha-writer` is the shipped agent that re-allows
+`ha_call_service` and `ha_config_set_dashboard` (six tools,
+[ADR-0044](../docs/adr/0044-ha-writer-writes-dashboards.md),
+[ADR-0023](../docs/adr/0023-ha-write-tools.md)).
 
 The app owns `agents.orchestrator`, `agents.coder`, `agents["ha-writer"]`,
 `agents["git-writer"]`, `agents["github-writer"]` and `agents["docs-checker"]`;
@@ -398,7 +405,7 @@ user click.
 
 The `coder` has `shell`, so its `edit` permission is not a boundary: the
 orchestrator's approval is. The same holds for `ha-writer`: `ha_call_service`
-covers every service. The shell whitelist of the orchestrator is a filter, not a
+covers every service, and `ha_config_set_dashboard` any dashboard configuration. The shell whitelist of the orchestrator is a filter, not a
 sandbox: the orchestrator is instructed not to write, but a crafted whitelisted
 command can still pass. See [ADR-0020](../docs/adr/0020-orchestrator.md) for the
 decision, the measurement and its limits.

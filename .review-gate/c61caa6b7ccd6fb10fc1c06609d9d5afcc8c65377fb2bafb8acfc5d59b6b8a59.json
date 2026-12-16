@@ -1,0 +1,26 @@
+{
+  "verdict": "PASS",
+  "hash": "c61caa6b7ccd6fb10fc1c06609d9d5afcc8c65377fb2bafb8acfc5d59b6b8a59",
+  "session": "ses_d811d3570ffeJQFyJIDgTtXTf1",
+  "agent": "reviewer",
+  "created_at": "2026-12-16T12:49:15Z",
+  "findings": "Aucun défaut réel avec ligne du delta et chemin d'exécution concret : le retrait de `ha_config_set_dashboard` des policies, son ajout aux permissions de `ha-writer`, l'entrée des trois frères dans `ha_write_policies` et la purge des policies retirées sont cohérents entre `run.sh`, les agents, les tests et la documentation (compteurs 27, six outils).\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "267b54d0d3f6dace706eb6214c74ec8ca93a5e23",
+    "README.md": "71489d8120fe99cbcf0f02ac13be825e82905fb0",
+    "docs/adr/0023-ha-write-tools.md": "13ef5a6b35c246a526cb61570939596ed81d8316",
+    "docs/adr/0044-ha-writer-writes-dashboards.md": "e23c98b3b83d0ee7d5912fdcb36817dd90421800",
+    "docs/adr/README.md": "279dd9871552d44fc43b49e98bb1b60a619f3130",
+    "integrations/opencode_assist/manifest.json": "88d879f02fd284759990607900b3838e87971f98",
+    "opencode_vscode/CHANGELOG.md": "267b54d0d3f6dace706eb6214c74ec8ca93a5e23",
+    "opencode_vscode/DOCS.md": "bfbb9fb130cf8294d0c73a977ebb8d951f4605e0",
+    "opencode_vscode/config.yaml": "9cbb53a03337bacffd240c3f4e667af78f77282e",
+    "opencode_vscode/config/ha-writer-agent.json": "d917f1691a0001e22eaedbbd0b4861ebea6b5153",
+    "opencode_vscode/run.sh": "020f12a6762d4ee168a757c6a696e9acb38cb6b8",
+    "opencode_vscode_ro/CHANGELOG.md": "267b54d0d3f6dace706eb6214c74ec8ca93a5e23",
+    "opencode_vscode_ro/DOCS.md": "e8422606b07447bcfffcfe48ded1cafcc85450ef",
+    "opencode_vscode_ro/config.yaml": "91f0993edf2afed30dc9c00a21f02c172b89372c",
+    "scripts/check-ha-write-permissions.sh": "803a72189a59fbd5da39e40e8156ccbe0a310e91",
+    "scripts/test-ha-write-permissions.sh": "543dc2da31b182631f19e70583b28d2dcd5ef276"
+  }
+}
