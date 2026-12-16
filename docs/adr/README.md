@@ -79,3 +79,4 @@ Four digits, assigned at creation, never reused. No file is deleted.
 | [0041](0041-unstage-on-gate-refusal.md) | A refused documentation gate leaves nothing staged | accepted | 2026-12-14 |
 | [0042](0042-exploitation-in-allowlist.md) | The memory writer may also commit the operations sheet | accepted | 2026-12-14 |
 | [0043](0043-orchestrator-reads-dashboard.md) | The orchestrator may read a dashboard's configuration | accepted | 2026-12-14 |
+| [0044](0044-ha-writer-writes-dashboards.md) | ha-writer may write a dashboard's configuration | accepted | 2026-12-16 |

@@ -8,6 +8,8 @@ cd "$(git rev-parse --show-toplevel)"
 prog="$(mktemp)"; empty="$(mktemp)"; user="$(mktemp)"; out="$(mktemp)"
 idem="$(mktemp)"; nodeny="$(mktemp)"; uout="$(mktemp)"
 old="$(mktemp)"; oldout="$(mktemp)"
+retired="$(mktemp)"; retiredout="$(mktemp)"
+bare="$(mktemp)"; bareout="$(mktemp)"
 ask="$(mktemp)"; askout="$(mktemp)"
 star="$(mktemp)"; starout="$(mktemp)"
 stard="$(mktemp)"; stardout="$(mktemp)"
@@ -21,7 +23,7 @@ nores="$(mktemp)"; noresout="$(mktemp)"
 paskon="$(mktemp)"; paskoff="$(mktemp)"
 pdn_on="$(mktemp)"; pdn_off="$(mktemp)"
 bro_in="$(mktemp)"; bro_on="$(mktemp)"; bro_off="$(mktemp)"
-trap 'rm -f "$prog" "$empty" "$user" "$out" "$idem" "$nodeny" "$uout" "$old" "$oldout" "$ask" "$askout" "$star" "$starout" "$glob" "$globout" "$nonha" "$nonhaout" "$keep" "$keepout" "$noact" "$noactout" "$nores" "$noresout" "$stard" "$stardout" "$globask" "$globaskout" "$readask" "$readaskout" "$paskon" "$paskoff" "$pdn_on" "$pdn_off" "$bro_in" "$bro_on" "$bro_off"' EXIT
+trap 'rm -f "$prog" "$empty" "$user" "$out" "$idem" "$nodeny" "$uout" "$old" "$oldout" "$retired" "$retiredout" "$bare" "$bareout" "$ask" "$askout" "$star" "$starout" "$glob" "$globout" "$nonha" "$nonhaout" "$keep" "$keepout" "$noact" "$noactout" "$nores" "$noresout" "$stard" "$stardout" "$globask" "$globaskout" "$readask" "$readaskout" "$paskon" "$paskoff" "$pdn_on" "$pdn_off" "$bro_in" "$bro_on" "$bro_off"' EXIT
 
 sed -n '/# BEGIN JQ PROGRAM/,/# END JQ PROGRAM/p' opencode_vscode/run.sh | sed '1d;$d' > "$prog"
 grep -q 'def items' "$prog" || { echo "erreur: programme jq non extrait" >&2; exit 1; }
@@ -53,7 +55,7 @@ run_prog() {
     "$input" > "$output"
 }
 
-expected="ha-mcp_ha_set_integration:*,ha-mcp_ha_reload_core:*,ha-mcp_ha_config_set_automation:*,ha-mcp_ha_config_set_script:*,ha-mcp_ha_config_set_scene:*,ha-mcp_ha_config_set_helper:*,ha-mcp_ha_config_set_dashboard:*,ha-mcp_ha_config_remove_automation:*,ha-mcp_ha_config_remove_script:*,ha-mcp_ha_config_remove_scene:*,ha-mcp_ha_config_remove_helper:*,ha-mcp_ha_config_remove_dashboard:*,ha-mcp_ha_remove_entity:*,ha-mcp_ha_remove_helpers_integrations:*,ha-mcp_ha_set_entity:*,ha-mcp_ha_manage_updates:*,ha-mcp_ha_manage_backup:*,ha-mcp_ha_manage_radio:*,ha-mcp_ha_manage_logs:*,ha-mcp_ha_manage_energy_prefs:*,ha-mcp_ha_manage_theme:*,ha-mcp_ha_manage_security_policy:*,ha-mcp_ha_dev_manage_settings:*,ha-mcp_ha_dev_manage_server:*,ha-mcp_ha_report_issue:*"
+expected="ha-mcp_ha_set_integration:*,ha-mcp_ha_reload_core:*,ha-mcp_ha_config_set_automation:*,ha-mcp_ha_config_set_script:*,ha-mcp_ha_config_set_scene:*,ha-mcp_ha_config_set_helper:*,ha-mcp_ha_config_delete_dashboard:*,ha-mcp_ha_config_set_dashboard_resource:*,ha-mcp_ha_config_delete_dashboard_resource:*,ha-mcp_ha_config_remove_automation:*,ha-mcp_ha_config_remove_script:*,ha-mcp_ha_config_remove_scene:*,ha-mcp_ha_config_remove_helper:*,ha-mcp_ha_config_remove_dashboard:*,ha-mcp_ha_remove_entity:*,ha-mcp_ha_remove_helpers_integrations:*,ha-mcp_ha_set_entity:*,ha-mcp_ha_manage_updates:*,ha-mcp_ha_manage_backup:*,ha-mcp_ha_manage_radio:*,ha-mcp_ha_manage_logs:*,ha-mcp_ha_manage_energy_prefs:*,ha-mcp_ha_manage_theme:*,ha-mcp_ha_manage_security_policy:*,ha-mcp_ha_dev_manage_settings:*,ha-mcp_ha_dev_manage_server:*,ha-mcp_ha_report_issue:*"
 
 printf '{}\n' > "$empty"
 run_prog "$empty" "$out" true
@@ -68,9 +70,11 @@ def resolve($rules; $a): [ $rules[] | select(.action | m(.; $a)) | .effect ] | l
   plan_set: resolve(.permissions; "ha-mcp_ha_set_integration"),
   plan_get: resolve(.permissions; "ha-mcp_ha_get_state"),
   plan_security: resolve(.permissions; "ha-mcp_ha_manage_security_policy"),
+  plan_set_dashboard: resolve(.permissions; "ha-mcp_ha_config_set_dashboard"),
   # writer_emitted : ordre emis par le programme ; le runtime OpenCode n est pas
   # execute en CI.
   writer_emitted: resolve(.permissions + .agents["ha-writer"].permissions; "ha-mcp_ha_call_service"),
+  writer_set_dashboard: resolve(.permissions + .agents["ha-writer"].permissions; "ha-mcp_ha_config_set_dashboard"),
   wildcard_deny: ([.permissions[] | select(.action == "ha-mcp_*" and .resource == "*" and .effect == "deny")] | length),
   policy_deny: ([.policies[] | select(.action == "tool.use" and (.resource | startswith("ha-mcp_")) and .effect == "deny")] | length),
   policy_call: ([.policies[] | select(.action == "tool.use" and (.resource | test("^ha-mcp_ha_call_service(:|$)")))] | length),
@@ -125,6 +129,36 @@ old_values="$(jq '{
   policy_deny: ([.policies[] | select(.action == "tool.use" and (.resource | startswith("ha-mcp_")) and .effect == "deny")] | length)
 }' "$oldout")"
 echo "sortie ancien format: $old_values"
+
+# Policy retiree en 0.11.24 (le deny ha_config_set_dashboard:* emis par les
+# versions <= 0.11.23) : purgee d un opencode.json existant, non re-emise, et
+# les autres policies emises restent intactes. Une policy utilisateur arbitraire
+# presente a cote est conservee.
+printf '%s\n' '{"policies":[{"action":"tool.use","resource":"ha-mcp_ha_config_set_dashboard:*","effect":"deny"},{"action":"tool.use","resource":"read:/some/user/path","effect":"deny"}]}' > "$retired"
+run_prog "$retired" "$retiredout" true
+
+retired_values="$(jq --arg exp "$expected" '
+($exp | split(",")) as $want
+| {
+  retired_present: ([.policies[] | select(.action == "tool.use" and ((.resource | sub(":\\*$"; "")) == "ha-mcp_ha_config_set_dashboard"))] | length),
+  user_policy_present: ([.policies[] | select(.action == "tool.use" and .resource == "read:/some/user/path" and .effect == "deny")] | length),
+  policy_deny: ([.policies[] | select(.action == "tool.use" and (.resource | startswith("ha-mcp_")) and .effect == "deny")] | length),
+  missing: ([ $want[] as $r | select(([.policies[] | select(.action == "tool.use" and .resource == $r and .effect == "deny")] | length) == 0) | $r ] | join(","))
+}' "$retiredout")"
+echo "sortie policy retiree: $retired_values"
+
+# Forme nue de la meme policy retiree : purgee aussi, comme la forme :*.
+printf '%s\n' '{"policies":[{"action":"tool.use","resource":"ha-mcp_ha_config_set_dashboard","effect":"deny"}]}' > "$bare"
+run_prog "$bare" "$bareout" true
+
+bare_values="$(jq --arg exp "$expected" '
+($exp | split(",")) as $want
+| {
+  bare_retired_present: ([.policies[] | select(.action == "tool.use" and ((.resource | sub(":\\*$"; "")) == "ha-mcp_ha_config_set_dashboard"))] | length),
+  policy_deny: ([.policies[] | select(.action == "tool.use" and (.resource | startswith("ha-mcp_")) and .effect == "deny")] | length),
+  missing: ([ $want[] as $r | select(([.policies[] | select(.action == "tool.use" and .resource == $r and .effect == "deny")] | length) == 0) | $r ] | join(","))
+}' "$bareout")"
+echo "sortie policy retiree nue: $bare_values"
 
 # Un ask utilisateur sur une lecture HA passe apres les read allows et gagne ;
 # un ask sur ha_call_service est ecrase par ha_write_deny.
@@ -324,7 +358,9 @@ plan_call="$(jq -r '.plan_call' <<<"$values")"
 plan_set="$(jq -r '.plan_set' <<<"$values")"
 plan_get="$(jq -r '.plan_get' <<<"$values")"
 plan_security="$(jq -r '.plan_security' <<<"$values")"
+plan_set_dashboard="$(jq -r '.plan_set_dashboard' <<<"$values")"
 writer_emitted="$(jq -r '.writer_emitted' <<<"$values")"
+writer_set_dashboard="$(jq -r '.writer_set_dashboard' <<<"$values")"
 wildcard_deny="$(jq -r '.wildcard_deny' <<<"$values")"
 policy_deny="$(jq -r '.policy_deny' <<<"$values")"
 policy_call="$(jq -r '.policy_call' <<<"$values")"
@@ -343,6 +379,13 @@ user_allow_present="$(jq -r '.user_allow_present' <<<"$user_values")"
 bare_present="$(jq -r '.bare_present' <<<"$old_values")"
 full_present="$(jq -r '.full_present' <<<"$old_values")"
 old_policy_deny="$(jq -r '.policy_deny' <<<"$old_values")"
+retired_present="$(jq -r '.retired_present' <<<"$retired_values")"
+retired_user_policy="$(jq -r '.user_policy_present' <<<"$retired_values")"
+retired_policy_deny="$(jq -r '.policy_deny' <<<"$retired_values")"
+retired_missing="$(jq -r '.missing' <<<"$retired_values")"
+bare_retired_present="$(jq -r '.bare_retired_present' <<<"$bare_values")"
+bare_policy_deny="$(jq -r '.policy_deny' <<<"$bare_values")"
+bare_missing="$(jq -r '.missing' <<<"$bare_values")"
 
 user_ask_get="$(jq -r '.user_ask_get' <<<"$ask_values")"
 user_ask_call="$(jq -r '.user_ask_call' <<<"$ask_values")"
@@ -411,16 +454,18 @@ fail=0
 [ "$plan_set" = "deny" ] || { echo "erreur: plan_set=$plan_set (attendu deny)" >&2; fail=1; }
 [ "$plan_get" = "allow" ] || { echo "erreur: plan_get=$plan_get (attendu allow)" >&2; fail=1; }
 [ "$plan_security" = "deny" ] || { echo "erreur: plan_security=$plan_security (attendu deny)" >&2; fail=1; }
+[ "$plan_set_dashboard" = "deny" ] || { echo "erreur: plan_set_dashboard=$plan_set_dashboard (attendu deny)" >&2; fail=1; }
 [ "$writer_emitted" = "allow" ] || { echo "erreur: writer_emitted=$writer_emitted (attendu allow)" >&2; fail=1; }
+[ "$writer_set_dashboard" = "allow" ] || { echo "erreur: writer_set_dashboard=$writer_set_dashboard (attendu allow)" >&2; fail=1; }
 [ "$wildcard_deny" = "1" ] || { echo "erreur: wildcard_deny=$wildcard_deny (attendu 1)" >&2; fail=1; }
-[ "$policy_deny" = "25" ] 2>/dev/null || { echo "erreur: policy_deny=$policy_deny (attendu 25)" >&2; fail=1; }
+[ "$policy_deny" = "27" ] 2>/dev/null || { echo "erreur: policy_deny=$policy_deny (attendu 27)" >&2; fail=1; }
 [ "$policy_call" = "0" ] || { echo "erreur: policy_call=$policy_call (attendu 0)" >&2; fail=1; }
 [ -z "$missing" ] || { echo "erreur: policies manquantes: $missing" >&2; fail=1; }
 [ "$idem_ok" = "1" ] || fail=1
 
 [ "$nodeny_plan_call" = "deny" ] || { echo "erreur: deny_secrets=false plan_call=$nodeny_plan_call (attendu deny)" >&2; fail=1; }
 [ "$nodeny_plan_get" = "allow" ] || { echo "erreur: deny_secrets=false plan_get=$nodeny_plan_get (attendu allow)" >&2; fail=1; }
-[ "$nodeny_policy_deny" = "25" ] 2>/dev/null || { echo "erreur: deny_secrets=false policy_deny=$nodeny_policy_deny (attendu 25)" >&2; fail=1; }
+[ "$nodeny_policy_deny" = "27" ] 2>/dev/null || { echo "erreur: deny_secrets=false policy_deny=$nodeny_policy_deny (attendu 27)" >&2; fail=1; }
 
 [ "$user_get" = "deny" ] || { echo "erreur: user_get=$user_get (attendu deny)" >&2; fail=1; }
 [ "$user_call" = "deny" ] || { echo "erreur: user_call=$user_call (attendu deny)" >&2; fail=1; }
@@ -430,7 +475,14 @@ fail=0
 
 [ "$bare_present" = "0" ] || { echo "erreur: ancien format non purge" >&2; fail=1; }
 [ "$full_present" = "1" ] || { echo "erreur: forme :* absente apres purge" >&2; fail=1; }
-[ "$old_policy_deny" = "25" ] 2>/dev/null || { echo "erreur: ancien format policy_deny=$old_policy_deny (attendu 25)" >&2; fail=1; }
+[ "$old_policy_deny" = "27" ] 2>/dev/null || { echo "erreur: ancien format policy_deny=$old_policy_deny (attendu 27)" >&2; fail=1; }
+[ "$retired_present" = "0" ] || { echo "erreur: policy retiree encore presente" >&2; fail=1; }
+[ "$retired_user_policy" = "1" ] || { echo "erreur: policy utilisateur arbitraire perdue" >&2; fail=1; }
+[ "$retired_policy_deny" = "27" ] 2>/dev/null || { echo "erreur: policy retiree policy_deny=$retired_policy_deny (attendu 27)" >&2; fail=1; }
+[ -z "$retired_missing" ] || { echo "erreur: policies manquantes apres purge: $retired_missing" >&2; fail=1; }
+[ "$bare_retired_present" = "0" ] || { echo "erreur: policy retiree nue encore presente" >&2; fail=1; }
+[ "$bare_policy_deny" = "27" ] 2>/dev/null || { echo "erreur: policy retiree nue policy_deny=$bare_policy_deny (attendu 27)" >&2; fail=1; }
+[ -z "$bare_missing" ] || { echo "erreur: policies manquantes apres purge nue: $bare_missing" >&2; fail=1; }
 
 [ "$user_ask_get" = "ask" ] || { echo "erreur: user_ask_get=$user_ask_get (attendu ask)" >&2; fail=1; }
 [ "$user_ask_call" = "deny" ] || { echo "erreur: user_ask_call=$user_ask_call (attendu deny)" >&2; fail=1; }

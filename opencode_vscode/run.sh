@@ -594,10 +594,16 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
         def legacy_policies:
           [ {action:"tool.use", resource:"shell:*.opencode/*"},
             {action:"tool.use", resource:"shell:*/share/opencode/.opencode/*"} ];
-        # Ecritures ha-mcp hors ha_call_service : refusees aussi en policies,
-        # donc non surchargeables par une config de projet ou un allow d agent.
-        # ha_call_service reste en permissions : une policy ne peut pas
-        # l autoriser a ha-writer.
+        # Policy emise par les versions <= 0.11.23, retiree en 0.11.24 : purge
+        # d un opencode.json existant (comparaison sur le nom sans :* comme
+        # ha_write_policies), jamais re-emise.
+        def retired_policies:
+          [ {action:"tool.use", resource:"ha-mcp_ha_config_set_dashboard:*"} ];
+        # Ecritures ha-mcp hors ha_call_service et ha_config_set_dashboard :
+        # refusees aussi en policies, donc non surchargeables par une config de
+        # projet ou un allow d agent. ha_call_service et ha_config_set_dashboard
+        # restent en permissions d agent : une policy ne peut pas les autoriser
+        # a ha-writer.
         def ha_write_policies:
           [ {action:"tool.use", resource:"ha-mcp_ha_set_integration:*", effect:"deny"},
             {action:"tool.use", resource:"ha-mcp_ha_reload_core:*", effect:"deny"},
@@ -605,7 +611,9 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
             {action:"tool.use", resource:"ha-mcp_ha_config_set_script:*", effect:"deny"},
             {action:"tool.use", resource:"ha-mcp_ha_config_set_scene:*", effect:"deny"},
             {action:"tool.use", resource:"ha-mcp_ha_config_set_helper:*", effect:"deny"},
-            {action:"tool.use", resource:"ha-mcp_ha_config_set_dashboard:*", effect:"deny"},
+            {action:"tool.use", resource:"ha-mcp_ha_config_delete_dashboard:*", effect:"deny"},
+            {action:"tool.use", resource:"ha-mcp_ha_config_set_dashboard_resource:*", effect:"deny"},
+            {action:"tool.use", resource:"ha-mcp_ha_config_delete_dashboard_resource:*", effect:"deny"},
             {action:"tool.use", resource:"ha-mcp_ha_config_remove_automation:*", effect:"deny"},
             {action:"tool.use", resource:"ha-mcp_ha_config_remove_script:*", effect:"deny"},
             {action:"tool.use", resource:"ha-mcp_ha_config_remove_scene:*", effect:"deny"},
@@ -627,7 +635,7 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
         def is_managed_policy($p):
           (($p.resource | type) == "string")
           and ( ($deny_secrets and any(managed_policies[]; .action == $p.action and .resource == $p.resource))
-                or any(ha_write_policies[];
+                or any((ha_write_policies + retired_policies)[];
                        .action == $p.action
                        and ((.resource | sub(":\\*$"; "")) == ($p.resource | sub(":\\*$"; "")))) );
 

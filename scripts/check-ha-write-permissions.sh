@@ -13,7 +13,7 @@ fi
 
 fail=0
 read_re='^ha-mcp_(ha_get_|ha_config_get_|ha_config_list_|ha_list_|ha_search$|ha_eval_template$)'
-writer_expected="ha-mcp_ha_call_service,ha-mcp_ha_get_entity,ha-mcp_ha_get_skill_guide,ha-mcp_ha_get_state"
+writer_expected="ha-mcp_ha_call_service,ha-mcp_ha_config_get_dashboard,ha-mcp_ha_config_set_dashboard,ha-mcp_ha_get_entity,ha-mcp_ha_get_skill_guide,ha-mcp_ha_get_state"
 
 for f in "${files[@]}"; do
   if jq -e '[.permissions[] | select(.effect == "allow" and .action == "*")] | length > 0' "$f" >/dev/null; then

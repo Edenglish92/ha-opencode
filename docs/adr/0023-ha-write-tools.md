@@ -3,7 +3,9 @@
 - Status: accepted
 - Date: 2026-12-05
 - Release: 0.11.1
-- Supersedes: — · Superseded by: —
+- Supersedes: — · Superseded by: ADR-0044 (in part)
+
+> Updated 2026-12-16: ADR-0044 supersedes the ha-writer surface and the write-tool policy list (six tools; 27 policies).
 
 ## Context
 

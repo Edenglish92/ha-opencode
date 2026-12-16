@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.11.24
+
+- **`ha-writer` peut écrire la configuration d'un tableau de bord** : il reçoit
+  `ha_config_get_dashboard` et `ha_config_set_dashboard` (six outils) ;
+  `ha_config_set_dashboard` sort des policies `deny` (25 → 24) pour être accordé
+  à `ha-writer`, tandis que les trois frères `ha_config_delete_dashboard`,
+  `ha_config_set_dashboard_resource` et `ha_config_delete_dashboard_resource`
+  entrent dans `ha_write_policies` (24 → 27) ; le `deny` global des permissions
+  et son refus par défaut restent. Motif : la revue visuelle du 16/12 a produit
+  des corrections que seul un canal d'écriture MCP peut appliquer, les
+  dashboards étant en mode storage. ADR: 0044.
+
 ## 0.11.23
 
 - **Second créneau de rafraîchissement** : le workflow passe à deux `cron` —
