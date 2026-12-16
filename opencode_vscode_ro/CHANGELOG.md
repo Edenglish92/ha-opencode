@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.25
+
+- **L'orchestrateur rend les dashboards en capture** : `ha_get_dashboard_screenshot` (outil de lecture bêta de ha-mcp) rejoint sa surface, qui compte **seize** outils MCP de lecture nommés un par un ; largeur/hauteur, `full_page`, lots mobile/tablette/bureau, `wait_ms`, `theme`, `language`, formats d'image. Motif : la revue visuelle du 16/12 a montré les limites de `include_screenshot` (1280×800, anglais, sans attente) et l'API HTTP directe de Puppet impose un détour hors MCP. ADR: 0045.
+
 ## 0.11.24
 
 - **`ha-writer` peut écrire la configuration d'un tableau de bord** : il reçoit

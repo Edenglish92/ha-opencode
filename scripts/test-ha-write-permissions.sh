@@ -71,6 +71,10 @@ def resolve($rules; $a): [ $rules[] | select(.action | m(.; $a)) | .effect ] | l
   plan_get: resolve(.permissions; "ha-mcp_ha_get_state"),
   plan_security: resolve(.permissions; "ha-mcp_ha_manage_security_policy"),
   plan_set_dashboard: resolve(.permissions; "ha-mcp_ha_config_set_dashboard"),
+  orchestrator_screenshot: resolve(.permissions + .agents["orchestrator"].permissions; "ha-mcp_ha_get_dashboard_screenshot"),
+  orchestrator_set_dashboard: resolve(.permissions + .agents["orchestrator"].permissions; "ha-mcp_ha_config_set_dashboard"),
+  orchestrator_call_service: resolve(.permissions + .agents["orchestrator"].permissions; "ha-mcp_ha_call_service"),
+  other_agent_screenshot: ([ .agents | to_entries[] | select(.key != "orchestrator") | (.value.permissions // [])[] | select(.action == "ha-mcp_ha_get_dashboard_screenshot" and .effect == "allow") ] | length),
   # writer_emitted : ordre emis par le programme ; le runtime OpenCode n est pas
   # execute en CI.
   writer_emitted: resolve(.permissions + .agents["ha-writer"].permissions; "ha-mcp_ha_call_service"),
@@ -359,6 +363,10 @@ plan_set="$(jq -r '.plan_set' <<<"$values")"
 plan_get="$(jq -r '.plan_get' <<<"$values")"
 plan_security="$(jq -r '.plan_security' <<<"$values")"
 plan_set_dashboard="$(jq -r '.plan_set_dashboard' <<<"$values")"
+orchestrator_screenshot="$(jq -r '.orchestrator_screenshot' <<<"$values")"
+orchestrator_set_dashboard="$(jq -r '.orchestrator_set_dashboard' <<<"$values")"
+orchestrator_call_service="$(jq -r '.orchestrator_call_service' <<<"$values")"
+other_agent_screenshot="$(jq -r '.other_agent_screenshot' <<<"$values")"
 writer_emitted="$(jq -r '.writer_emitted' <<<"$values")"
 writer_set_dashboard="$(jq -r '.writer_set_dashboard' <<<"$values")"
 wildcard_deny="$(jq -r '.wildcard_deny' <<<"$values")"
@@ -455,6 +463,10 @@ fail=0
 [ "$plan_get" = "allow" ] || { echo "erreur: plan_get=$plan_get (attendu allow)" >&2; fail=1; }
 [ "$plan_security" = "deny" ] || { echo "erreur: plan_security=$plan_security (attendu deny)" >&2; fail=1; }
 [ "$plan_set_dashboard" = "deny" ] || { echo "erreur: plan_set_dashboard=$plan_set_dashboard (attendu deny)" >&2; fail=1; }
+[ "$orchestrator_screenshot" = "allow" ] || { echo "erreur: orchestrator_screenshot=$orchestrator_screenshot (attendu allow)" >&2; fail=1; }
+[ "$orchestrator_set_dashboard" = "deny" ] || { echo "erreur: orchestrator_set_dashboard=$orchestrator_set_dashboard (attendu deny)" >&2; fail=1; }
+[ "$orchestrator_call_service" = "deny" ] || { echo "erreur: orchestrator_call_service=$orchestrator_call_service (attendu deny)" >&2; fail=1; }
+[ "$other_agent_screenshot" = "0" ] || { echo "erreur: other_agent_screenshot=$other_agent_screenshot (attendu 0)" >&2; fail=1; }
 [ "$writer_emitted" = "allow" ] || { echo "erreur: writer_emitted=$writer_emitted (attendu allow)" >&2; fail=1; }
 [ "$writer_set_dashboard" = "allow" ] || { echo "erreur: writer_set_dashboard=$writer_set_dashboard (attendu allow)" >&2; fail=1; }
 [ "$wildcard_deny" = "1" ] || { echo "erreur: wildcard_deny=$wildcard_deny (attendu 1)" >&2; fail=1; }
