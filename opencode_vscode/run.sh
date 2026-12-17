@@ -65,6 +65,8 @@ GITHUB_WRITER_AGENT="$(jq -r --argjson d "$GITHUB_WRITER_DEFAULT" 'if .github_wr
 MEMORY_WRITER_AGENT="$(jq -r --argjson d "$MEMORY_WRITER_DEFAULT" 'if .memory_writer_agent_enabled == null then $d elif .memory_writer_agent_enabled == false then false else true end' "$OPTIONS")"
 # Le verificateur de doc n'ecrit rien : livre dans les deux profils.
 DOCS_CHECKER_AGENT="$(jq -r 'if .docs_checker_agent_enabled == false then "false" else "true" end' "$OPTIONS")"
+# L'agent de captures n'ecrit rien hors du workspace (wrapper borne) : livre dans les deux profils.
+PLAYWRIGHT_AGENT="$(jq -r 'if .playwright_agent_enabled == false then "false" else "true" end' "$OPTIONS")"
 # Chemins sensibles propres a l'installation (fichiers de secrets d'autres
 # add-ons, par exemple) : refuses en lecture et en ecriture. Seuls les chemins
 # absolus sont acceptes ; les autres sont signales et ignores.
@@ -449,8 +451,9 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
    || [ "$GITHUB_WRITER_AGENT" = "true" ] \
    || [ "$MEMORY_WRITER_AGENT" = "true" ] \
    || [ "$DOCS_CHECKER_AGENT" = "true" ] \
+   || [ "$PLAYWRIGHT_AGENT" = "true" ] \
    || [ "$HA_WRITE_RULES" = "true" ] \
-   || { [ -f "$CFG" ] && jq -e '.agents.assist // .agents.retrieval // .agents.reviewer // .agents.orchestrator // .agents.coder // .agents["ha-writer"] // .agents["git-writer"] // .agents["github-writer"] // .agents["memory-writer"] // .agents["docs-checker"] // .agents.build.disabled // .agents.general.disabled' "$CFG" >/dev/null 2>&1; }; then
+   || { [ -f "$CFG" ] && jq -e '.agents.assist // .agents.retrieval // .agents.reviewer // .agents.orchestrator // .agents.coder // .agents["ha-writer"] // .agents["git-writer"] // .agents["github-writer"] // .agents["memory-writer"] // .agents["docs-checker"] // .agents.playwright // .agents.build.disabled // .agents.general.disabled' "$CFG" >/dev/null 2>&1; }; then
   if jq \
       --arg agent "$DEFAULT_AGENT_OPT" \
       --arg model "$DEFAULT_MODEL_OPT" \
@@ -469,6 +472,7 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
       --argjson github_writer "$GITHUB_WRITER_AGENT" \
       --argjson memory_writer "$MEMORY_WRITER_AGENT" \
       --argjson docs_checker "$DOCS_CHECKER_AGENT" \
+      --argjson playwright "$PLAYWRIGHT_AGENT" \
       --argjson builtin_read_only "$BUILTIN_READ_ONLY" \
       --slurpfile assistfile /etc/assist-agent.json \
       --slurpfile retrievalfile /etc/retrieval-agent.json \
@@ -479,7 +483,8 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
       --slurpfile git_writerfile /etc/git-writer-agent.json \
       --slurpfile github_writerfile /etc/github-writer-agent.json \
       --slurpfile memory_writerfile /etc/memory-writer-agent.json \
-      --slurpfile docs_checkerfile /etc/docs-checker-agent.json '
+      --slurpfile docs_checkerfile /etc/docs-checker-agent.json \
+      --slurpfile playwrightfile /etc/playwright-agent.json '
         # BEGIN JQ PROGRAM
         def items($v): ($v // []) | if type == "array" then .[] else empty end;
         def managed_rules:
@@ -663,6 +668,7 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
             or (.resource == "github-writer" and $github_writer)
             or (.resource == "memory-writer" and $memory_writer)
             or (.resource == "docs-checker" and $docs_checker)
+            or (.resource == "playwright" and $playwright)
           ) ];
 
         # Chemins ajoutes via hardening_deny_paths
@@ -772,6 +778,9 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
          | (if $docs_checker and ($docs_checkerfile | length) > 0 then
              .agents["docs-checker"] = $docs_checkerfile[0]
            else del(.agents["docs-checker"]) end)
+         | (if $playwright and ($playwrightfile | length) > 0 then
+             .agents.playwright = $playwrightfile[0]
+           else del(.agents.playwright) end)
          # builtin_agents : les deux agents integres qui ecrivent hors du
          # workspace ou disposent d un acces large recoivent toujours une cle
          # `disabled` explicite. read_only l ecrit a true ; toute autre valeur
@@ -782,9 +791,10 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
          | .agents.build = ((.agents.build // {}) + {disabled: $builtin_read_only})
          | .agents.general = ((.agents.general // {}) + {disabled: $builtin_read_only})
         # Le ask global (permissions racine) couvre plan/build et les agents sans
-        # regle shell. Pour orchestrator, coder, git-writer, github-writer et
-        # memory-writer, seuls agents a declarer leur propre allow shell, l option
-        # convertit ces allow en ask sur place : les deny restent et gagnent. Le
+        # regle shell. Pour orchestrator, coder, git-writer, github-writer,
+        # memory-writer et playwright, seuls agents a declarer leur propre allow
+        # shell, l option convertit ces allow en ask sur place : les deny restent
+        # et gagnent. Le
         # shell * ask racine reste quand l option repasse a false ; la conversion
         # est reevaluee a chaque demarrage et disparait avec l option (definitions
         # reecrites depuis l image). Les agents utilisateur ne sont pas modifies.
@@ -794,6 +804,7 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
              | (if (.agents["git-writer"] // null) != null then .agents["git-writer"] |= with_ask_shell(.) else . end)
              | (if (.agents["github-writer"] // null) != null then .agents["github-writer"] |= with_ask_shell(.) else . end)
              | (if (.agents["memory-writer"] // null) != null then .agents["memory-writer"] |= with_ask_shell(.) else . end)
+             | (if (.agents.playwright // null) != null then .agents.playwright |= with_ask_shell(.) else . end)
            else . end)
         | (if (.agents // {}) == {} then del(.agents) else . end)
         # END JQ PROGRAM
@@ -856,11 +867,12 @@ if [ "$SEED_AGENTS_MD" = "true" ] && [ ! -f /share/opencode/AGENTS.md ]; then
 - Pour une relecture adversariale, utilise le sous-agent `reviewer` sur un corpus
   fixe ; il juge, il n'execute pas les tests.
 - Les agents `orchestrator`, `coder`, `ha-writer`, `git-writer`,
-  `github-writer` et `docs-checker` sont fournis par l'app : l'orchestrator
-  route, le coder ecrit, le ha-writer appelle un service approuve, le
-  git-writer committe et pousse une branche, le github-writer passe par
-  `/etc/github-api.sh` (dry-run d'abord), le docs-checker verifie la doc avant
-  le reviewer.
+  `github-writer`, `docs-checker` et `playwright` sont fournis par l'app :
+  l'orchestrator route, le coder ecrit, le ha-writer appelle un service
+  approuve, le git-writer committe et pousse une branche, le github-writer
+  passe par `/etc/github-api.sh` (dry-run d'abord), le docs-checker verifie la
+  doc avant le reviewer, le playwright produit les captures visuelles locales
+  via `/etc/playwright-capture.sh` (options bornees, jamais `/config`).
   Pour utiliser l'orchestrator par defaut : option `default_agent: orchestrator`.
 - `/share/opencode` = espace de travail, `/config` = configuration Home Assistant,
   `/data` = etat prive de l'app.

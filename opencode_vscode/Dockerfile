@@ -47,6 +47,52 @@ RUN set -eux; \
     rm -rf "${sc_archive}" "/tmp/shellcheck-${SHELLCHECK_VERSION}"; \
     shellcheck --version
 
+# Node 22 LTS, epingle par version et somme SHA256 par architecture. Sommes
+# publiees dans https://nodejs.org/dist/v22.24.0/SHASUMS256.txt, consulte le
+# 17/12/2026 (node-v22.24.0-linux-x64.tar.xz et node-v22.24.0-linux-arm64.tar.xz).
+# Une archive non conforme fait echouer le build.
+ARG NODE_VERSION=22.24.0
+ARG NODE_SHA256_AMD64=d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2
+ARG NODE_SHA256_AARCH64=2c80687029b236cb3db838be270e061391b6cee0bf32ac9aa303a3f15c405152
+RUN set -eux; \
+    case "${BUILD_ARCH}" in \
+        amd64) node_arch="x64"; node_sha256="${NODE_SHA256_AMD64}" ;; \
+        aarch64) node_arch="arm64"; node_sha256="${NODE_SHA256_AARCH64}" ;; \
+        *) echo "architecture non geree: ${BUILD_ARCH}" >&2; exit 1 ;; \
+    esac; \
+    node_archive="/tmp/node.tar.xz"; \
+    curl -sSfL -o "${node_archive}" \
+        "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${node_arch}.tar.xz"; \
+    echo "${node_sha256}  ${node_archive}" | sha256sum -c -; \
+    tar -xJf "${node_archive}" -C /usr/local --strip-components=1; \
+    rm -f "${node_archive}"; \
+    node --version; npm --version
+
+# Playwright epingle et Chromium avec ses dependances systeme, dans l'image.
+# Navigateurs sous /opt/ms-playwright (PLAYWRIGHT_BROWSERS_PATH, pose par le
+# wrapper /etc/playwright-capture.sh) ; module resolu depuis /share/opencode/...
+# par un lien /node_modules -> /opt/playwright/node_modules. La verification
+# de build part de /tmp (hors /share) et echoue si playwright ne se charge pas
+# ou si Chromium manque.
+ARG PLAYWRIGHT_VERSION=1.66.0
+# hadolint ignore=DL3008,DL3016
+RUN set -eux; \
+    mkdir -p /opt/playwright; \
+    npm install --prefix /opt/playwright --no-audit --no-fund "playwright@${PLAYWRIGHT_VERSION}"; \
+    PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright /opt/playwright/node_modules/.bin/playwright install --with-deps chromium; \
+    rm -rf /var/lib/apt/lists/* /root/.npm /root/.cache; \
+    ln -s /opt/playwright/node_modules /node_modules; \
+    printf '%s\n' \
+      "import { chromium } from 'playwright';" \
+      "import fs from 'node:fs';" \
+      "const p = chromium.executablePath();" \
+      "if (!fs.existsSync(p)) { console.error('Chromium introuvable: ' + p); process.exit(1); }" \
+      "console.log('playwright OK; chromium ' + p);" \
+      > /tmp/check-playwright.mjs; \
+    PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright node /tmp/check-playwright.mjs; \
+    /opt/playwright/node_modules/.bin/playwright --version; \
+    rm -f /tmp/check-playwright.mjs
+
 COPY config/assist-agent.json /etc/assist-agent.json
 COPY config/retrieval-agent.json /etc/retrieval-agent.json
 COPY config/reviewer-agent.json /etc/reviewer-agent.json
@@ -57,13 +103,15 @@ COPY config/git-writer-agent.json /etc/git-writer-agent.json
 COPY config/github-writer-agent.json /etc/github-writer-agent.json
 COPY config/docs-checker-agent.json /etc/docs-checker-agent.json
 COPY config/memory-writer-agent.json /etc/memory-writer-agent.json
+COPY config/playwright-agent.json /etc/playwright-agent.json
 COPY github-api.sh /etc/github-api.sh
 COPY git-writer.sh /etc/git-writer.sh
 COPY memory-writer.sh /etc/memory-writer.sh
+COPY playwright-capture.sh /etc/playwright-capture.sh
 COPY review-gate.sh /etc/review-gate.sh
 COPY review-gate-risks.txt /etc/review-gate-risks.txt
 COPY review-gate-docs-prompt.txt /etc/review-gate-docs-prompt.txt
 COPY run.sh /run.sh
-RUN chmod +x /run.sh /etc/git-writer.sh /etc/memory-writer.sh /etc/github-api.sh /etc/review-gate.sh
+RUN chmod +x /run.sh /etc/git-writer.sh /etc/memory-writer.sh /etc/github-api.sh /etc/playwright-capture.sh /etc/review-gate.sh
 
 CMD ["/run.sh"]
