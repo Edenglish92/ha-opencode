@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.11.26
+
+- **Agent `playwright` dédié aux captures locales** : un sous-agent `playwright`
+  (`mode: subagent`, `steps: 10`, modèle `opencode-go/deepseek-v4.1-flash#low`)
+  exécute seulement `/etc/playwright-capture.sh` — un seul `shell` allow ancré,
+  aucun `edit`, aucun outil MCP Home Assistant, `read`/`glob` bornés au
+  workspace avec les refus des chemins sensibles. Le wrapper n'accepte que
+  `--only <liste>`, `--no-mobile`, `--reduced-motion` et `-h`/`--help` ;
+  `--deck` et `--out` sont refusés, le deck et la sortie restent dans
+  `/share/opencode` (jamais `/config`). Option `playwright_agent_enabled`,
+  `true` par défaut dans les deux profils ; l'orchestrateur route les captures
+  vers `playwright`, pas `coder`.
+- **Node 22, Playwright 1.66.0 et Chromium dans l'image** : Node 22.24.0
+  épinglé par somme SHA256 par architecture, Playwright 1.66.0 installé dans
+  `/opt/playwright` avec un lien `/node_modules` pour `import('playwright')`,
+  Chromium et ses dépendances système sous `/opt/ms-playwright`
+  (`PLAYWRIGHT_BROWSERS_PATH`), vérification au build hors `/share`. Les
+  captures ne dépendent plus d'une installation manuelle. ADR: 0046.
+
 ## 0.11.25
 
 - **L'orchestrateur rend les dashboards en capture** : `ha_get_dashboard_screenshot` (outil de lecture bêta de ha-mcp) rejoint sa surface, qui compte **seize** outils MCP de lecture nommés un par un ; largeur/hauteur, `full_page`, lots mobile/tablette/bureau, `wait_ms`, `theme`, `language`, formats d'image. Motif : la revue visuelle du 16/12 a montré les limites de `include_screenshot` (1280×800, anglais, sans attente) et l'API HTTP directe de Puppet impose un détour hors MCP. ADR: 0045.

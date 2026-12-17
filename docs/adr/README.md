@@ -81,3 +81,4 @@ Four digits, assigned at creation, never reused. No file is deleted.
 | [0043](0043-orchestrator-reads-dashboard.md) | The orchestrator may read a dashboard's configuration | accepted | 2026-12-14 |
 | [0044](0044-ha-writer-writes-dashboards.md) | ha-writer may write a dashboard's configuration | accepted | 2026-12-16 |
 | [0045](0045-orchestrator-reads-screenshot.md) | The orchestrator may render a dashboard screenshot | accepted | 2026-12-16 |
+| [0046](0046-playwright-agent-and-image.md) | A bounded `playwright` agent and Node/Playwright in the image | accepted | 2026-12-17 |

@@ -1,0 +1,31 @@
+{
+  "verdict": "PASS",
+  "hash": "ad6e4fe2b746d274e739eb18d2ae05439261e9765f9fe0e08bc091b35646be06",
+  "session": "ses_d79da92aaffexHzoOiO4O8j3ry",
+  "agent": "reviewer",
+  "created_at": "2026-12-17T22:52:55Z",
+  "findings": "- `docs/adr/0046-playwright-agent-and-image.md:49-50` — **à corriger** — L'ADR affirme que tout script de `/share/opencode/...` résout `import('playwright')` vers `/node_modules` « with no local `node_modules` » ; or le même ADR dit que le workspace en détenait un avant 0.11.26.\n  Node résout d'abord `.../capture/node_modules`, `.../cyber-2026-12/node_modules` puis `/share/opencode/node_modules` avant le lien `/node_modules` (`opencode_vscode/Dockerfile:84`), et la vérification de build depuis `/tmp` ne couvre pas ce chemin.\n  Une installation existante peut donc continuer à charger un ancien Playwright, incompatible avec `/opt/ms-playwright`, malgré l'image 1.66.0.\n\n- `opencode_vscode/playwright-capture.sh:68-70` — **à corriger** — `-h`/`--help` est ajouté à `ARGS` puis exécuté par `node \"$SCRIPT\"` ; la fonction `usage()` (l. 45-49) n'est jamais appelée.\n  L'aide affichée est donc celle de `shoot.mjs`, qui propose `--deck` et `--out` alors que le wrapper les refuse (l. 91).\n  L'agent peut suivre une aide contradictoire, et `--help` échoue si le script, Node ou les navigateurs manquent.\n\n- `opencode_vscode/config/playwright-agent.json:82` — **à corriger** — Le prompt fait lire `shots/report.json` ; `shoot.mjs` écrit `report.json` dans `<SCRIPT_DIR>/../shots`, soit `presentations/cyber-2026-12/shots/report.json`.\n  Depuis le cwd `/share/opencode`, le `read` relatif vise `/share/opencode/shots/report.json` et échoue.\n  L'agent ne peut donc pas résumer le rapport par le chemin indiqué.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    ".github/workflows/lint.yml": "26591e220881926337c4fafdcfafb07b115468ec",
+    "CHANGELOG.md": "241275a2cf96b961db2c906ea8a8a13052f66b40",
+    "README.md": "fa5bb5b2e762aec046a1ffcc8e1c8a2f455fcfb9",
+    "docs/adr/0046-playwright-agent-and-image.md": "cdca728288a466e4f5700f741fdd64baa68a3bb0",
+    "docs/adr/README.md": "6c2e64f137fc4488e452632ed53c260e8882f9f4",
+    "integrations/opencode_assist/manifest.json": "1c256d29b810200470ecb1176cf8febf94f43677",
+    "opencode_vscode/CHANGELOG.md": "241275a2cf96b961db2c906ea8a8a13052f66b40",
+    "opencode_vscode/DOCS.md": "16ce2490b8c3cd6ef2b139303c22259a10a0f8e3",
+    "opencode_vscode/Dockerfile": "74f4ee93d751f9ce1a6d7e89477ebf55d331c3e4",
+    "opencode_vscode/config.yaml": "b6bc4be2d56b0006bd257086b8cfcd605f6b73d1",
+    "opencode_vscode/config/orchestrator-agent.json": "4f651f8fe605816c3b39c3f0897b7d7d8a185b59",
+    "opencode_vscode/config/playwright-agent.json": "3fe89cd5505b00413ce7b545b3a0267238d83af2",
+    "opencode_vscode/playwright-capture.sh": "484151a5dfbf3e1047a81266a64e0e490f2c75ad",
+    "opencode_vscode/run.sh": "84203dbb71a3503e99031850789c8df00f8c158b",
+    "opencode_vscode_ro/CHANGELOG.md": "241275a2cf96b961db2c906ea8a8a13052f66b40",
+    "opencode_vscode_ro/DOCS.md": "5f4845250d1c68b4a474b26543ef1444b6bde0a5",
+    "opencode_vscode_ro/README.md": "aaf8e423d03ab9aa1c2027abe3f239cf1b0ae74a",
+    "opencode_vscode_ro/config.yaml": "a26998bb77a100390813e334787a700e27a5fc26",
+    "scripts/check-writer-agents.sh": "de8609f1b71ea03f990f4f3d09aad3d82b2ac42a",
+    "scripts/test-ha-write-permissions.sh": "720423a7fd89479caf90081b7078f41c739e3e4a",
+    "scripts/test-playwright-capture.sh": "9bac51790f690d4d54df391a095cc7fbf6429af8"
+  }
+}

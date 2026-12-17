@@ -124,6 +124,9 @@ jobs:
           bash scripts/test-github-api.sh
           bash scripts/test-memory-writer.sh
 
+      - name: Playwright capture wrapper
+        run: bash scripts/test-playwright-capture.sh
+
       - name: Version pin contract
         run: |
           bash scripts/check-version-pin.sh

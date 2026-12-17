@@ -32,6 +32,7 @@ run_prog() {
   local input="$1" output="$2" deny="${3:-true}" ask_s="${4:-false}" ask_c="${5:-false}"
   local mw="${6:-true}"
   local bro="${7:-false}"
+  local pw="${8:-true}"
   jq -f "$prog" \
     --arg agent "" --arg model "" \
     --argjson deny_secrets "$deny" --argjson ask_config "$ask_c" --argjson ask_shell "$ask_s" \
@@ -41,6 +42,7 @@ run_prog() {
     --argjson git_writer true --argjson github_writer true \
     --argjson memory_writer "$mw" \
     --argjson docs_checker true \
+    --argjson playwright "$pw" \
     --argjson builtin_read_only "$bro" \
     --slurpfile assistfile opencode_vscode/config/assist-agent.json \
     --slurpfile retrievalfile opencode_vscode/config/retrieval-agent.json \
@@ -52,6 +54,7 @@ run_prog() {
     --slurpfile github_writerfile opencode_vscode/config/github-writer-agent.json \
     --slurpfile memory_writerfile opencode_vscode/config/memory-writer-agent.json \
     --slurpfile docs_checkerfile opencode_vscode/config/docs-checker-agent.json \
+    --slurpfile playwrightfile opencode_vscode/config/playwright-agent.json \
     "$input" > "$output"
 }
 
@@ -457,6 +460,31 @@ echo "sortie memory_writer=false: $mw_off_values"
 mw_off_subagent="$(jq -r '.subagent_memory_writer' <<<"$mw_off_values")"
 mw_off_agent="$(jq -r '.agent_memory_writer' <<<"$mw_off_values")"
 
+# Option playwright=true : l'agent est emis et la route subagent existe.
+pw_on_rc=0
+run_prog "$empty" "$out" true false false true false true || pw_on_rc=$?
+pw_on_values="$(jq '{
+  subagent_playwright: ([.agents.orchestrator.permissions[] | select(.action == "subagent" and .resource == "playwright")] | length),
+  agent_playwright: (if (.agents | has("playwright")) then 1 else 0 end),
+  agent_playwright_mode: (.agents.playwright.mode // "")
+}' "$out")"
+echo "sortie playwright=true: $pw_on_values"
+pw_on_subagent="$(jq -r '.subagent_playwright' <<<"$pw_on_values")"
+pw_on_agent="$(jq -r '.agent_playwright' <<<"$pw_on_values")"
+pw_on_mode="$(jq -r '.agent_playwright_mode' <<<"$pw_on_values")"
+
+# Option playwright=false : branche « desactive » (.agents sans playwright,
+# aucune route subagent vers lui).
+pw_off_rc=0
+run_prog "$empty" "$out" true false false true false false || pw_off_rc=$?
+pw_off_values="$(jq '{
+  subagent_playwright: ([.agents.orchestrator.permissions[] | select(.action == "subagent" and .resource == "playwright")] | length),
+  agent_playwright: (if (.agents | has("playwright")) then 1 else 0 end)
+}' "$out")"
+echo "sortie playwright=false: $pw_off_values"
+pw_off_subagent="$(jq -r '.subagent_playwright' <<<"$pw_off_values")"
+pw_off_agent="$(jq -r '.agent_playwright' <<<"$pw_off_values")"
+
 fail=0
 [ "$plan_call" = "deny" ] || { echo "erreur: plan_call=$plan_call (attendu deny)" >&2; fail=1; }
 [ "$plan_set" = "deny" ] || { echo "erreur: plan_set=$plan_set (attendu deny)" >&2; fail=1; }
@@ -549,6 +577,14 @@ fail=0
 [ "$mw_off_rc" = "0" ] || { echo "erreur: memory_writer=false rc=$mw_off_rc (attendu 0)" >&2; fail=1; }
 [ "$mw_off_subagent" = "0" ] || { echo "erreur: memory_writer=false subagent memory-writer emis ($mw_off_subagent)" >&2; fail=1; }
 [ "$mw_off_agent" = "0" ] || { echo "erreur: memory_writer=false .agents contient memory-writer" >&2; fail=1; }
+
+[ "$pw_on_rc" = "0" ] || { echo "erreur: playwright=true rc=$pw_on_rc (attendu 0)" >&2; fail=1; }
+[ "$pw_on_subagent" = "1" ] || { echo "erreur: playwright=true subagent playwright absent ($pw_on_subagent)" >&2; fail=1; }
+[ "$pw_on_agent" = "1" ] || { echo "erreur: playwright=true .agents ne contient pas playwright" >&2; fail=1; }
+[ "$pw_on_mode" = "subagent" ] || { echo "erreur: playwright=true mode=$pw_on_mode (attendu subagent)" >&2; fail=1; }
+[ "$pw_off_rc" = "0" ] || { echo "erreur: playwright=false rc=$pw_off_rc (attendu 0)" >&2; fail=1; }
+[ "$pw_off_subagent" = "0" ] || { echo "erreur: playwright=false subagent playwright emis ($pw_off_subagent)" >&2; fail=1; }
+[ "$pw_off_agent" = "0" ] || { echo "erreur: playwright=false .agents contient playwright" >&2; fail=1; }
 
 if [ "$fail" -ne 0 ]; then exit 1; fi
 echo "HA write tools: emission OK"

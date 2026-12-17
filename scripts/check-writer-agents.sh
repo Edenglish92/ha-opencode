@@ -58,6 +58,7 @@ gw=opencode_vscode/config/git-writer-agent.json
 gh=opencode_vscode/config/github-writer-agent.json
 mw=opencode_vscode/config/memory-writer-agent.json
 dc=opencode_vscode/config/docs-checker-agent.json
+pw=opencode_vscode/config/playwright-agent.json
 rv=opencode_vscode/config/reviewer-agent.json
 orch=opencode_vscode/config/orchestrator-agent.json
 coder=opencode_vscode/config/coder-agent.json
@@ -142,7 +143,7 @@ expect_read_effect() {
   [ "$got" = "$want" ] || err "$label: '$path' -> $got (attendu $want)"
 }
 
-for f in "$gw" "$gh" "$mw" "$dc" "$rv" "$orch" "$coder"; do
+for f in "$gw" "$gh" "$mw" "$dc" "$pw" "$rv" "$orch" "$coder"; do
   if [ ! -f "$f" ]; then
     err "$f absent"
   elif ! jq -e . "$f" >/dev/null 2>&1; then
@@ -556,6 +557,120 @@ if [ "$fail" -eq 0 ]; then
   grep -Fq 'AUCUNE PREUVE' "$dc" || err "docs-checker: regle AUCUNE PREUVE absente"
   grep -Fq 'fichier:ligne' "$dc" || err "docs-checker: regle fichier:ligne absente"
 
+  # --- playwright : captures locales, un seul shell allow ancre -------------
+  # Aucun edit, aucun MCP HA, aucun skill ni sous-agent : read/glob bornes et
+  # un seul shell allow sur le wrapper /etc/playwright-capture.sh (ADR-0046).
+  jq -e '.mode == "subagent"' "$pw" >/dev/null || err "playwright: mode subagent attendu"
+  jq -e '.steps == 10' "$pw" >/dev/null || err "playwright: steps 10 attendu"
+  jq -e '.model == "opencode-go/deepseek-v4.1-flash#low"' "$pw" >/dev/null \
+    || err "playwright: model opencode-go/deepseek-v4.1-flash#low absent"
+  jq -e '((has("variant") or has("request")) | not)' "$pw" >/dev/null \
+    || err "playwright: champ de modele concurrent (variant/request) present"
+  jq -e '.permissions[0] == {"action":"*","resource":"*","effect":"deny"}' "$pw" >/dev/null \
+    || err "playwright: deny global absent en tete"
+  jq -e '[.permissions[] | select(.action == "shell" and .effect == "allow")] | length == 1' "$pw" >/dev/null \
+    || err "playwright: un seul shell allow attendu"
+  jq -e 'any(.permissions[]; .action == "shell" and .effect == "allow" and .resource == "/etc/playwright-capture.sh*")' "$pw" >/dev/null \
+    || err "playwright: allow shell /etc/playwright-capture.sh* absent"
+  jq -e '[.permissions[] | select(.action == "edit" or .action == "subagent" or .action == "skill" or .action == "question" or (.action | startswith("ha-mcp_")) or (.action | startswith("web")))] | length == 0' "$pw" >/dev/null \
+    || err "playwright: edit/sous-agent/skill/MCP/web present"
+  for act in read glob; do
+    jq -e --arg a "$act" '[.permissions[] | select(.action == $a and .effect == "allow" and .resource == "*")] | length == 1' "$pw" >/dev/null \
+      || err "playwright: allow $act * absent ou multiple"
+    for deny in '/share/opencode/opencode.json' '/share/opencode/opencode.jsonc' \
+                '/share/opencode/.opencode' '/share/opencode/.opencode/*' \
+                'opencode.json' 'opencode.jsonc' '.opencode' '.opencode/*' \
+                './opencode.json' './opencode.jsonc' './.opencode' './.opencode/*' \
+                '/config/*' '/data/*' '/etc/*' '/proc/*' '/sys/*' \
+                '*secrets.yaml' '*/secrets.yaml' \
+                '*/.storage' '*/.storage/*' '.storage' '.storage/*' \
+                '*/.git' '*/.git/*' '.git' '.git/*' \
+                '*/.git-credentials' '.git-credentials' '/data/home/.git-credentials' \
+                '*.env' '*.env.*' '.env' '.env.*'; do
+      jq -e --arg a "$act" --arg r "$deny" \
+        'any(.permissions[]; .action == $a and .effect == "deny" and .resource == $r)' "$pw" >/dev/null \
+        || err "playwright: deny $act $deny absent"
+    done
+    allow_idx="$(jq -r --arg a "$act" \
+      '[.permissions | to_entries[] | select(.value.action == $a and .value.effect == "allow") | .key] | max // -1' "$pw")"
+    out_of_order="$(jq -r --arg a "$act" --argjson i "$allow_idx" \
+      '[.permissions | to_entries[] | select(.value.action == $a and .value.effect == "deny" and .key < $i) | .value.resource] | join(", ")' "$pw")"
+    [ -z "$out_of_order" ] \
+      || err "playwright: deny $act avant l'allow $act (sans effet) : $out_of_order"
+  done
+  for tree in '/share/opencode' '/share/opencode/*'; do
+    jq -e --arg r "$tree" 'any(.permissions[]; .action == "external_directory" and .effect == "allow" and .resource == $r)' "$pw" >/dev/null \
+      || err "playwright: allow external_directory $tree absent"
+  done
+  expect_read_effect "$pw" '/share/opencode/presentations/cyber-2026-12/capture/CAPTURE.md' allow "playwright read workspace"
+  expect_read_effect "$pw" '/config/configuration.yaml' deny "playwright read config"
+  expect_read_effect "$pw" '/etc/passwd' deny "playwright read etc"
+  expect_read_effect "$pw" '/share/opencode/secrets.yaml' deny "playwright read secrets"
+  expect_read_effect "$pw" '/share/opencode/.git/config' deny "playwright read .git absolu"
+  expect_read_effect "$pw" '.git/config' deny "playwright read .git relatif"
+  expect_read_effect "$pw" '.git-credentials' deny "playwright read .git-credentials relatif"
+  expect_read_effect "$pw" 'opencode.json' deny "playwright read config projet relatif"
+  expect_read_effect "$pw" './opencode.json' deny "playwright read config projet ./"
+  expect_read_effect "$pw" '.opencode/skills/x/SKILL.md' deny "playwright read .opencode relatif"
+  expect_read_effect "$pw" '/share/opencode/opencode.json' deny "playwright read config projet absolu"
+  expect_effect "$pw" '/etc/playwright-capture.sh' allow "playwright wrapper sans argument"
+  expect_effect "$pw" '/etc/playwright-capture.sh --only s01,s05 --no-mobile' allow "playwright wrapper"
+  expect_effect "$pw" 'bash /etc/playwright-capture.sh --only s01' deny "playwright prefixe bash"
+  expect_effect "$pw" '/etc/playwright-capture.sh --only s01; git push' deny "playwright suffixe ; git push"
+  expect_effect "$pw" 'node /share/opencode/presentations/cyber-2026-12/capture/shoot.mjs' deny "playwright node direct"
+  expect_effect "$pw" '/share/opencode/presentations/cyber-2026-12/capture/shoot.mjs' deny "playwright script direct"
+  expect_effect "$pw" 'git status' deny "playwright git"
+  # Wrapper et image (ADR-0046).
+  [ -f opencode_vscode/playwright-capture.sh ] || err "opencode_vscode/playwright-capture.sh absent"
+  grep -Fqx '#!/bin/bash -p' opencode_vscode/playwright-capture.sh \
+    || err "playwright-capture.sh: shebang '#!/bin/bash -p' absent"
+  grep -Fqx 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/data/bin' opencode_vscode/playwright-capture.sh \
+    || err "playwright-capture.sh: PATH epingle absent"
+  grep -Fq 'SCRIPT=/share/opencode/presentations/cyber-2026-12/capture/shoot.mjs' opencode_vscode/playwright-capture.sh \
+    || err "playwright-capture.sh: script fixe absent"
+  grep -Fq 'PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright' opencode_vscode/playwright-capture.sh \
+    || err "playwright-capture.sh: PLAYWRIGHT_BROWSERS_PATH absent"
+  grep -Fq -- '--deck|--deck=*|--out|--out=*' opencode_vscode/playwright-capture.sh \
+    || err "playwright-capture.sh: refus de --deck/--out absent"
+  grep -Fq 'A-Za-z0-9_-]*(,[A-Za-z0-9][A-Za-z0-9_-]*)*$' opencode_vscode/playwright-capture.sh \
+    || err "playwright-capture.sh: validation stricte de --only absente"
+  [ -f scripts/test-playwright-capture.sh ] || err "scripts/test-playwright-capture.sh absent"
+  grep -Fq 'ARG NODE_VERSION=22.24.0' opencode_vscode/Dockerfile \
+    || err "Dockerfile: NODE_VERSION 22.24.0 absent"
+  grep -Fq 'ARG PLAYWRIGHT_VERSION=1.66.0' opencode_vscode/Dockerfile \
+    || err "Dockerfile: PLAYWRIGHT_VERSION 1.66.0 absent"
+  grep -Fq 'ln -s /opt/playwright/node_modules /node_modules' opencode_vscode/Dockerfile \
+    || err "Dockerfile: lien /node_modules absent"
+  grep -Fq 'PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright' opencode_vscode/Dockerfile \
+    || err "Dockerfile: PLAYWRIGHT_BROWSERS_PATH absent"
+  grep -Fq 'COPY config/playwright-agent.json /etc/playwright-agent.json' opencode_vscode/Dockerfile \
+    || err "Dockerfile: COPY playwright-agent.json absent"
+  grep -Fq 'COPY playwright-capture.sh /etc/playwright-capture.sh' opencode_vscode/Dockerfile \
+    || err "Dockerfile: COPY playwright-capture.sh absent"
+  jq -e 'any(.permissions[]; .action == "subagent" and .resource == "playwright" and .effect == "allow")' "$orch" >/dev/null \
+    || err "orchestrator: allow subagent playwright absent"
+  grep -Fq 'PLAYWRIGHT_AGENT=' opencode_vscode/run.sh \
+    || err "run.sh: variable PLAYWRIGHT_AGENT absente"
+  grep -Fq -- '--slurpfile playwrightfile /etc/playwright-agent.json' opencode_vscode/run.sh \
+    || err "run.sh: slurpfile playwright absent"
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  grep -Fq -- '--argjson playwright "$PLAYWRIGHT_AGENT"' opencode_vscode/run.sh \
+    || err "run.sh: argjson playwright absent"
+  grep -Fq '.agents.playwright' opencode_vscode/run.sh \
+    || err "run.sh: fusion playwright absente"
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  grep -Fq 'or (.resource == "playwright" and $playwright)' opencode_vscode/run.sh \
+    || err "run.sh: gate_subagents playwright absent"
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  grep -Fq '.agents.playwright |= with_ask_shell(.)' opencode_vscode/run.sh \
+    || err "run.sh: conversion with_ask_shell playwright absente"
+  for f in opencode_vscode/config.yaml opencode_vscode_ro/config.yaml; do
+    grep -Eq '^[[:space:]]*playwright_agent_enabled:[[:space:]]*true[[:space:]]*$' "$f" \
+      || err "$f: playwright_agent_enabled n'est pas true"
+    grep -Eq '^[[:space:]]*playwright_agent_enabled:[[:space:]]*bool[[:space:]]*$' "$f" \
+      || err "$f: schema playwright_agent_enabled bool absent"
+  done
+
   # --- reviewer : un seul outil MCP, en lecture (ADR-0027) ----------------
   jq -e '.mode == "subagent"' "$rv" >/dev/null || err "reviewer: mode subagent attendu"
   jq -e '.steps == 24' "$rv" >/dev/null || err "reviewer: steps 24 attendu"
@@ -875,7 +990,7 @@ if [ "$fail" -eq 0 ]; then
     || err "Dockerfile: COPY github-api.sh absent"
   grep -Fq 'COPY review-gate.sh /etc/review-gate.sh' opencode_vscode/Dockerfile \
     || err "Dockerfile: COPY review-gate.sh absent"
-  grep -Fq 'chmod +x /run.sh /etc/git-writer.sh /etc/memory-writer.sh /etc/github-api.sh /etc/review-gate.sh' opencode_vscode/Dockerfile \
+  grep -Fq 'chmod +x /run.sh /etc/git-writer.sh /etc/memory-writer.sh /etc/github-api.sh /etc/playwright-capture.sh /etc/review-gate.sh' opencode_vscode/Dockerfile \
     || err "Dockerfile: chmod des wrappers et de la gate absent"
   grep -Fq 'COPY config/docs-checker-agent.json /etc/docs-checker-agent.json' opencode_vscode/Dockerfile \
     || err "Dockerfile: COPY docs-checker-agent.json absent"

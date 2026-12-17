@@ -11,7 +11,7 @@ Variant of **OpenCode VS Code Tunnel** built from the **same image** and the **s
 
 ## What changes
 
-- **For the agent**: it can read the Home Assistant configuration and read through the API and MCP; MCP writes are refused by the app since 0.11.1, and `ha-writer` is disabled in this profile. `git-writer` and `github-writer` are disabled too: no commit, push or GitHub API call by default. It cannot modify `configuration.yaml`, `esphome/`, `custom_components/`, `custom_templates/` or `www/`. The read-only `docs-checker` is provisioned (`docs_checker_agent_enabled`, default `true`): it proves documentation claims and writes nothing.
+- **For the agent**: it can read the Home Assistant configuration and read through the API and MCP; MCP writes are refused by the app since 0.11.1, and `ha-writer` is disabled in this profile. `git-writer` and `github-writer` are disabled too: no commit, push or GitHub API call by default. It cannot modify `configuration.yaml`, `esphome/`, `custom_components/`, `custom_templates/` or `www/`. The read-only `docs-checker` is provisioned (`docs_checker_agent_enabled`, default `true`): it proves documentation claims and writes nothing. The `playwright` capture subagent is also provisioned (`playwright_agent_enabled`, default `true` in this profile too, ADR-0046): it runs only `/etc/playwright-capture.sh`, whose output stays in the workspace (`/share/opencode/presentations/cyber-2026-12/shots/`), never in `/config`; no edit, no Home Assistant tool.
 - **For you**: in this app, **VS Code and its terminal cannot write to `/config` either**. The whole container is read-only. To edit files, use Samba (`config`), File Editor or Studio Code Server — or install the standard app.
 - A dashboard declared in YAML cannot be edited; a dashboard's storage configuration is written through `ha-writer` (ADR-0044), which is disabled by default in this profile.
 - A component to copy into `/config/custom_components` (such as the `opencode_assist` integration) cannot be deployed **from this app**: install it through Samba or File Editor. Once installed, it works with this app since it communicates over HTTP.
@@ -39,6 +39,8 @@ The two writers are opt-in here as well: `git_writer_agent_enabled` and `github_
 `github-writer` opens the pull request; merging into `main` stays a human decision — the wrapper exposes no `merge` subcommand (`read`, `comment`, `pr` only, ADR-0024).
 
 After a documentation change, the orchestrator runs `docs-checker`: a `DOC_CHECK: BLOCK` goes back to the `coder`, then the `reviewer`/gate decides. It is advisory and writes no receipt (ADR-0025).
+
+The capture subagent `playwright` (`playwright_agent_enabled`, default `true` here too) calls one anchored `shell` allow, `/etc/playwright-capture.sh*`; the wrapper accepts only `--only`, `--no-mobile`, `--reduced-motion` and help, refuses `--deck`/`--out`, uses the in-image Node 22 / Playwright 1.66.0 / Chromium (`/opt/ms-playwright`, `PLAYWRIGHT_BROWSERS_PATH`) and writes only the workspace defaults (ADR-0046).
 
 ## Review gate
 
