@@ -872,7 +872,9 @@ if [ "$SEED_AGENTS_MD" = "true" ] && [ ! -f /share/opencode/AGENTS.md ]; then
   approuve, le git-writer committe et pousse une branche, le github-writer
   passe par `/etc/github-api.sh` (dry-run d'abord), le docs-checker verifie la
   doc avant le reviewer, le playwright produit les captures visuelles locales
-  via `/etc/playwright-capture.sh` (options bornees, jamais `/config`).
+  via `/etc/playwright-capture.sh` (deck, page HTML/SVG/image, PDF, PPTX/ODP ;
+  `page`/`pdf`/`office` ecrivent dans `/share/opencode/captures/`, `deck` dans
+  `presentations/cyber-2026-12/shots/` ; options bornees, jamais `/config`).
   Pour utiliser l'orchestrator par defaut : option `default_agent: orchestrator`.
 - `/share/opencode` = espace de travail, `/config` = configuration Home Assistant,
   `/data` = etat prive de l'app.

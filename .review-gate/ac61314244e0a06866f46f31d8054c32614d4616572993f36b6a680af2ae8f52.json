@@ -1,0 +1,32 @@
+{
+  "verdict": "PASS",
+  "hash": "ac61314244e0a06866f46f31d8054c32614d4616572993f36b6a680af2ae8f52",
+  "session": "ses_d783b9243ffeNcvDWGwMw6IWRC",
+  "agent": "reviewer",
+  "created_at": "2026-12-18T06:19:53Z",
+  "findings": "**À corriger**\n\n- `opencode_vscode/playwright-capture.mjs:336-337` — à corriger — La route ne refuse que `.git` et la sortie de racine ; elle autorise donc tout `file:` du workspace, alors que le sous-agent `playwright` a un `read`/`glob` refusé sur `opencode.json`, `opencode.jsonc`, `.opencode`, `*secrets.yaml`, `.storage`, `.git-credentials`, `.env*` (`opencode_vscode/config/playwright-agent.json:12-45`). Un HTML local référençant par `iframe`/`object` `file:///share/opencode/opencode.json` est servi par la route et rendu dans un PNG de `captures/` que l'agent peut lire : le deny est contourné. Précondition : un HTML déjà présent dans le workspace (aucun droit d'écriture accordé par le wrapper), donc pas bloquant.\n\n- `opencode_vscode/playwright-capture.mjs:319-345` — à corriger — La borne « aucune requête réseau depuis le contexte Chromium » (ADR-0047 Consequences, CHANGELOG 0.11.27, DOCS) n'est assurée que par `context.route`/`routeWebSocket` ; le lancement (ligne 365) n'ajoute ni proxy, ni mode offline, ni règle de résolution. WebRTC (`RTCPeerConnection`/STUN) et DNS prefetch ne passent pas par ces routes ; un HTML du workspace peut émettre du trafic UDP/DNS contrairement à la garantie écrite (même précondition HTML).\n\n- `opencode_vscode/playwright-capture.mjs:395` — mineur — `--full-page` n'a aucune borne de hauteur : une page de 200 000 px produit une capture de cette taille (mémoire/disque), alors que la borne annoncée (ADR-0047, README) ne couvre que le viewport 200–4096 et `--wait-ms`. `fullPage` ignore la borne de hauteur du viewport ; cas limite non traité.\n\n- `opencode_vscode/playwright-capture.sh:224-234` vs `opencode_vscode/playwright-capture.mjs:176-179` — mineur — Pour un fichier-dot comme `.html`/`.pdf`, le wrapper extrait `html`/`pdf` (`*.*` matche, `${base##*.}`) et transmet le chemin à Node, alors que `path.extname('.html')` vaut `''` et que Node refuse ensuite (`extension non supportee`). `touch /share/opencode/.html; playwright-capture.sh page .html` échoue donc dans Node, pas à la validation annoncée.\n\n- `docs/adr/0047-playwright-broader-scope.md:124` vs `:194-196` — mineur — L'ADR annonce « the version in the four places » mais le rollback n'énumère que trois fichiers (`opencode_vscode/config.yaml`, `opencode_vscode_ro/config.yaml`, `integrations/opencode_assist/manifest.json`), exactement ceux bumpés par le diff. Soit un quatrième emplacement de version manque au bump, soit l'ADR se contredit.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    ".github/workflows/lint.yml": "e8fdc08a2e7846e70dfa965af19f9c76c17ecc7c",
+    "CHANGELOG.md": "ec7873cea99a78ffdb28d30dd64f86cec09f4993",
+    "README.md": "ef160befdf940b34f8c92d7bfbbb0a1c4812ed8c",
+    "docs/adr/0047-playwright-broader-scope.md": "a78e10b0d59b4ba1648d794ef5e5ec588b50fef0",
+    "docs/adr/README.md": "a5f9e052ecc6abc5ef1d56ca56e1a64426ea9e30",
+    "integrations/opencode_assist/manifest.json": "db42438431252c680f59e42288e3001464f98868",
+    "opencode_vscode/CHANGELOG.md": "ec7873cea99a78ffdb28d30dd64f86cec09f4993",
+    "opencode_vscode/DOCS.md": "ef2ac5f7c2e61b2776c9f0b37d3928d41fb0b3a4",
+    "opencode_vscode/Dockerfile": "8c6b7250bd6fdc8371c242eb80218e8b21c272af",
+    "opencode_vscode/README.md": "6599c46356057d4a716f43da51f3572a2d054fe4",
+    "opencode_vscode/config.yaml": "7ac7cef8a3c731f1a7bb3c998a981e6d733245bf",
+    "opencode_vscode/config/orchestrator-agent.json": "11f218d6b97c065f8f3c79716d007a492f419f10",
+    "opencode_vscode/config/playwright-agent.json": "45af838ce78f4a17acd4a349b0b4405aac92d189",
+    "opencode_vscode/playwright-capture.mjs": "162b8957832eb059fe97f0b977cbd677069112c6",
+    "opencode_vscode/playwright-capture.sh": "e1bd3f2a86eb04f67bf10045b015f14ae6c9fc34",
+    "opencode_vscode/run.sh": "7aacf2dc7ffed9730313ed4196f308c9e883a57c",
+    "opencode_vscode_ro/CHANGELOG.md": "ec7873cea99a78ffdb28d30dd64f86cec09f4993",
+    "opencode_vscode_ro/DOCS.md": "46fb8f26671f207f2376a11a47eefd031c2bbec3",
+    "opencode_vscode_ro/README.md": "5b8a9484eaad4142a904f2637146b0bcad5ea519",
+    "opencode_vscode_ro/config.yaml": "e6dbfaadada54be5f072c2c2dcbc53826695a19c",
+    "scripts/check-writer-agents.sh": "93bb447a32267ad95058ce8add7eea3211127c2e",
+    "scripts/test-playwright-capture.sh": "232824b2fe3b7bf7bd98dc818a6a54548e5b531c"
+  }
+}

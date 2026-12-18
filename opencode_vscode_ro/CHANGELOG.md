@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.11.27
+
+- **`playwright` élargi aux captures visuelles locales** : le wrapper
+  `/etc/playwright-capture.sh` accepte désormais `deck` (implicite, comportement
+  historique), `page` (HTML, SVG, images ; Chromium local sans réseau), `pdf`
+  (Poppler `pdftoppm`, pages 1-based, 20 max) et `office` (`.pptx`/`.odp` via
+  LibreOffice headless isolé puis Poppler), par `/etc/playwright-capture.mjs`.
+  Chemins confinés au workspace (`realpath -e`, `.git` et symlinks sortants
+  refusés), sortie fixe `/share/opencode/captures/` pour `page`/`pdf`/`office`
+  (`deck` garde `shots/`), options bornées et validées avant Node, aucune URL
+  réseau (requêtes du contexte limitées à `file:` sous le workspace, `data:`,
+  `blob:`, `about:blank` ; popups routées et WebSockets coupés). Noms de sortie
+  discriminés par un hash du chemin réel. Motif : le scope limité au deck
+  obligeait à passer par `coder` pour toute autre capture locale. ADR: 0047.
+- **Image : Poppler et LibreOffice Impress** : `poppler-utils`,
+  `libreoffice-impress` et `fonts-dejavu-core` ajoutés à l'image (vérification
+  `pdftoppm -v` et `soffice --headless --version` au build) ; le script
+  `playwright-capture.mjs` est copié dans `/etc` et contrôlé par
+  `node --check`. L'orchestrateur route les captures locales (deck,
+  HTML/SVG/image, PDF, PPTX/ODP) vers `playwright`. ADR: 0047.
+
 ## 0.11.26
 
 - **Agent `playwright` dédié aux captures locales** : un sous-agent `playwright`

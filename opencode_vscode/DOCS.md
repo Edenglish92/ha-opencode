@@ -83,7 +83,7 @@ Both apps can coexist: they have their own `/data`, and different default tunnel
 | `memory_writer_agent_enabled` | boolean | `true` | Provisions the **`memory-writer`** subagent (one `shell` allow on the literal `/etc/memory-writer.sh --message-file /tmp/opencode/memory-commit-msg.md`; the allowlist is fixed in the script — `PLAN-ADDON.md`, `MEMORY/INDEX.md`, `MEMORY/QUESTIONS.md`, `EXPLOITATION.md`, `MEMORY/eval/**` — and every other path is refused; the documentation gate judges `EXPLOITATION.md` as it judges the plan, because the sheet's claims are commands (ADR-0042); it commits on `master` with no remote and no push, the agent's literal allow does not include `--dry-run`, and the `orchestrator` may route to it; no `read`/`glob`/`edit`/`skill`/MCP/direct git). `false` in the read-only profile. |
 | `github_writer_agent_enabled` | boolean | `true` | Provisions the **`github-writer`** subagent (only `/etc/github-api.sh`: read, comment or PR on `Edenglish92/ha-opencode`; `--dry-run` default, `--apply` explicit; `read` covers `/share/opencode/*` and `/tmp/opencode/*` because the body path is free, with `/etc`, `/proc`, `/config`, `/data` and the secrets denied; no `glob`; the PAT never reaches the context, `argv` or a log). |
 | `docs_checker_agent_enabled` | boolean | `true` | Provisions the read-only **`docs-checker`** subagent (checks that every behavioural claim in a modified document is proved by a line of code or configuration; `read` and `glob` anywhere the external-directory rule reaches, minus the denied paths — among them `/share/opencode/opencode.json`, its `jsonc` variant and `.opencode`, in absolute and relative form, plus `/config/*`, `/data/*`, `/etc/*`, `/proc/*`, `/sys/*`, `*secrets.yaml`, `*/.git` and `*/.git/*`, `*/.storage` and `*/.storage/*`, `*/.git-credentials`, `*.env` and `*.env.*` — the `deny` rules placed **after** the `read *`/`glob *` allow, because the agent's working directory is `/share/opencode` and a relative workspace path is covered by no absolute allow; `external_directory` on `/share/opencode` and `/share/ha-opencode` only (bare path and contents); `skill`; no `shell`, `edit`, MCP, web or subagents; `steps: 40`; ends with `DOC_CHECK: PASS\|BLOCK`). For code commits it stays advisory and writes no receipt (ADR-0025); on a memory commit its non-PASS verdict stops `memory-writer` (ADR-0038), the gate keeping the decision. The gate passes the diff as an attachment (`--file`); `docs-checker` therefore gets no widened `/tmp` access — its `external_directory` covers the two shared trees only — and an unreadable attachment is a blocking finding, hence `DOC_CHECK: BLOCK`. |
-| `playwright_agent_enabled` | boolean | `true` | Provisions the **`playwright`** subagent for local visual captures (`steps: 10`, `model: opencode-go/deepseek-v4.1-flash#low`). One `shell` allow only: `/etc/playwright-capture.sh*` (anchored at the start of the command); `read` and `glob` with the sensitive paths denied (`/config/*`, `/data/*`, `/etc/*`, secrets, `.storage`, `.git`, `.git-credentials`, `.env`), `external_directory` limited to `/share/opencode`; no `edit`, no `skill`, no subagent, no MCP. The wrapper runs only `/share/opencode/presentations/cyber-2026-12/capture/shoot.mjs` with `PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright`, accepts only `--only <liste>`, `--no-mobile`, `--reduced-motion`, `-h`/`--help` (`--deck` and `--out` refused), and fails explicitly if the script, Node or Chromium is missing. `true` in both profiles (ADR-0046). |
+| `playwright_agent_enabled` | boolean | `true` | Provisions the **`playwright`** subagent for local visual captures (`steps: 10`, `model: opencode-go/deepseek-v4.1-flash#low`). One `shell` allow only: `/etc/playwright-capture.sh*` (anchored at the start of the command); `read` and `glob` with the sensitive paths denied (`/config/*`, `/data/*`, `/etc/*`, secrets, `.storage`, `.git`, `.git-credentials`, `.env`), `external_directory` limited to `/share/opencode`; no `edit`, no `skill`, no subagent, no MCP. The wrapper accepts `deck [--only <liste>] [--no-mobile] [--reduced-motion]` (implicit when no subcommand is given or the first argument starts with `-`), `page <fichier> [--viewport <WxH>] [--full-page] [--wait-ms <n>]` (HTML/HTM/SVG/PNG/JPG/JPEG/WEBP, Chromium, no network), `pdf <fichier> [--pages <spec>] [--dpi <n>]` and `office <fichier> [--pages <spec>] [--dpi <n>]` (PPTX/ODP via LibreOffice headless and Poppler). Files are confined under `/share/opencode` (`realpath -e`, regular file, no `.git`, matching extension, outgoing symlink refused); options are bounded (viewport 200–4096 per side, wait 0–15000 ms, 1-based pages ≤ 20 without duplicates, DPI 72–300), `--deck`/`--out`, unknown options, duplicates and metacharacters are refused, and output is fixed to `/share/opencode/captures/` for `page`/`pdf`/`office` (`deck` keeps `presentations/cyber-2026-12/shots/`, and a symlinked `captures/` is refused); `-h`/`--help` lists the commands. The wrapper fails explicitly if the script, Node, Chromium, `pdftoppm` or `soffice` is missing. `true` in both profiles (ADR-0046, ADR-0047). |
 
 The password and the MCP URL are never shown in the logs.
 
@@ -359,7 +359,7 @@ subagents, each behind its own option (default `true`):
 | `ha-writer` | Calls the one approved Home Assistant service, or writes an approved dashboard configuration (six tools, [ADR-0044](../docs/adr/0044-ha-writer-writes-dashboards.md)). | `ha_call_service`, `ha_config_set_dashboard`, `ha_config_get_dashboard`, `ha_get_state`, `ha_get_entity`, `ha_get_skill_guide`; no edit, no shell. |
 | `git-writer` | Calls the image wrapper, which pins `#!/bin/bash -p` and `PATH`, validates the current branch and files, stages literally, runs the image review gate `/etc/review-gate.sh` with `REVIEW_GATE_NO_REUSE=1`, accepts only the receipt named by that gate output, commits and pushes `origin`; no direct git. Verifiable bounds: `--no-renames` in the index check, `.git` refused as a file or a directory, roots resolved with `realpath` before comparison, timeouts (API 10/60 s, push 120 s). | one `shell` allow: `/etc/git-writer.sh` (matched at the start of the command: a guardrail, not isolation, ADR-0020); no `read`, `glob`, `external_directory`, `skill` or `edit`; no direct git, no `git credential`. |
 | `github-writer` | Reads, comments or opens a pull request on the app repository. | one `shell` allow: `/etc/github-api.sh` (anchored at the start of the command); `read` covers `/share/opencode/*` and `/tmp/opencode/*` because the body path is free (no `read *`, no `glob`), with `/etc`, `/proc`, `/config`, `/data` and the secrets denied; `external_directory` limited to `/tmp/opencode/*`; no `edit`, no `skill`, no free shell, no direct `git`. |
-| `playwright` | Local visual captures of the cyber-2026-12 deck via `/etc/playwright-capture.sh`; the orchestrator routes captures here, not to `coder`. | one `shell` allow: `/etc/playwright-capture.sh*` (anchored at the start of the command; the wrapper validates the arguments); `read` and `glob` with sensitive paths denied, `external_directory` on `/share/opencode` only; no `edit`, no `skill`, no subagent, no MCP; `steps: 10`; `model: opencode-go/deepseek-v4.1-flash#low` (ADR-0046). |
+| `playwright` | Local visual captures (deck, HTML/SVG/image, PDF, PPTX/ODP) via `/etc/playwright-capture.sh`; outputs in `/share/opencode/captures/` (`deck` keeps `shots/`); the orchestrator routes captures here, not to `coder`. | one `shell` allow: `/etc/playwright-capture.sh*` (anchored at the start of the command; the wrapper validates subcommands, paths and options); `read` and `glob` with sensitive paths denied, `external_directory` on `/share/opencode` only; no `edit`, no `skill`, no subagent, no MCP; `steps: 10`; `model: opencode-go/deepseek-v4.1-flash#low` (ADR-0046, ADR-0047). |
 
 After a documentation change, the orchestrator runs `docs-checker`: a
 `DOC_CHECK: BLOCK` goes back to the `coder`, then the `reviewer`/gate decides.
@@ -396,15 +396,36 @@ untouched: it poses a global ask and, for `orchestrator`/`coder`/`git-writer`/
 `github-writer`/`memory-writer`/`playwright` only, turns
 their shell `allow` rules into `ask`; their `deny` rules stay after and win.
 
-The `playwright` agent captures the local deck with the in-image Node 22
-(22.24.0), Playwright 1.66.0 and Chromium (`/opt/ms-playwright`,
-`PLAYWRIGHT_BROWSERS_PATH`); `/node_modules` points to
-`/opt/playwright/node_modules` so `import('playwright')` resolves from
-`/share/opencode`. The wrapper refuses `--deck` and `--out`: deck and output
-stay the script defaults in the workspace, never `/config`. Chromium runs as
-root with `--no-sandbox` and `--disable-dev-shm-usage` (set by `shoot.mjs`).
-The `shell` rule is a guardrail, not a sandbox: the wrapper's argument
-validation is the real bound (ADR-0046).
+The `playwright` agent captures the local deck and, since ADR-0047, local
+visual files with the in-image Node 22 (22.24.0), Playwright 1.66.0 and
+Chromium (`/opt/ms-playwright`, `PLAYWRIGHT_BROWSERS_PATH`), Poppler
+(`poppler-utils`: `pdftoppm`, `pdfinfo`) and LibreOffice Impress
+(`libreoffice-impress`, base font `fonts-dejavu-core`). `/node_modules` points
+to `/opt/playwright/node_modules` so `import('playwright')` resolves from
+`/share/opencode` and from `/etc/playwright-capture.mjs`. Subcommands: `deck`
+(historical `shoot.mjs`), `page` (`.html`, `.htm`, `.svg`, `.png`, `.jpg`,
+`.jpeg`, `.webp`; default viewport 1280x800, each side 200–4096; `--wait-ms`
+0–15000; the Chromium context allows only `file:` whose resolved path stays
+under the `--root` workspace, `data:`, `blob:` and `about:blank`; popups are
+covered by `context.route` and WebSockets are closed), `pdf` (1-based
+`--pages` spec, 20 pages max, duplicates refused, `--dpi` 72–300 default 110)
+and `office` (`.pptx`/`.odp` only, LibreOffice headless with a temporary
+profile in `/tmp` then `pdftoppm`). The wrapper resolves the file with
+`realpath -e` (regular file under `/share/opencode`, no `.git`, matching
+extension, outgoing symlink refused), refuses `--deck`, `--out`, unknown
+options, duplicates and metacharacters before calling Node, and passes the
+canonical workspace as `--root`. `page`/`pdf`/`office` write to
+`/share/opencode/captures/` (created if missing; a symlinked `captures/` is
+refused), `deck` keeps `presentations/cyber-2026-12/shots/`, never `/config`.
+Output names include an 8-hex hash of the source real path
+(`<base>-<hash>-...png`) to avoid collisions; PNG paths are printed on stdout,
+one per line. `office` removes its temporary directory in a `finally`
+(`fs.rmSync`, best effort; a leftover is reported on stderr, and a timed-out
+`soffice` may leave grandchildren). Chromium runs as root with `--no-sandbox`
+and `--disable-dev-shm-usage`; LibreOffice parses local Office files as root,
+which widens the parser attack surface (no network, local workspace files
+only). The `shell` rule is a guardrail, not a sandbox: the wrapper's argument
+validation is the real bound (ADR-0046, ADR-0047).
 
 **The app default agent remains `plan`.** The orchestrator is opt-in: set
 `default_agent: orchestrator` in the app options to use it, or select it in the
