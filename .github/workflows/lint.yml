@@ -22,6 +22,10 @@ jobs:
         uses: frenck/action-addon-linter@d51677290aef26cdfc835271dd3c7343ce502809  # v2
         with:
           path: "./opencode_vscode_ro"
+      - name: Lint family add-on
+        uses: frenck/action-addon-linter@d51677290aef26cdfc835271dd3c7343ce502809  # v2
+        with:
+          path: "./opencode_vscode_famille"
 
   shellcheck:
     name: ShellCheck
@@ -70,6 +74,11 @@ jobs:
         with:
           file_or_dir: opencode_vscode_ro
           config_file: .yamllint
+      - name: Lint family add-on YAML
+        uses: ibiqlik/action-yamllint@2576378a8e339169678f9939646ee3ee325e845c  # v3
+        with:
+          file_or_dir: opencode_vscode_famille
+          config_file: .yamllint
 
   versions:
     name: Add-on versions match
@@ -80,20 +89,21 @@ jobs:
         run: |
           rw="$(sed -n 's/^version:[[:space:]]*"\(.*\)"$/\1/p' opencode_vscode/config.yaml | head -n1)"
           ro="$(sed -n 's/^version:[[:space:]]*"\(.*\)"$/\1/p' opencode_vscode_ro/config.yaml | head -n1)"
-          echo "opencode_vscode=${rw:-<empty>} opencode_vscode_ro=${ro:-<empty>}"
-          if [ -z "$rw" ] || [ -z "$ro" ]; then
+          fam="$(sed -n 's/^version:[[:space:]]*"\(.*\)"$/\1/p' opencode_vscode_famille/config.yaml | head -n1)"
+          echo "opencode_vscode=${rw:-<empty>} opencode_vscode_ro=${ro:-<empty>} opencode_vscode_famille=${fam:-<empty>}"
+          if [ -z "$rw" ] || [ -z "$ro" ] || [ -z "$fam" ]; then
             echo "::error::Could not read one of the versions"
             exit 1
           fi
-          if [ "$rw" != "$ro" ]; then
-            echo "::error::Versions differ ($rw vs $ro); both apps share one image"
+          if [ "$rw" != "$ro" ] || [ "$rw" != "$fam" ]; then
+            echo "::error::Versions differ ($rw / $ro / $fam); all three apps share one image"
             exit 1
           fi
 
       - name: Pin and schema agree
         run: |
           set -euo pipefail
-          for f in opencode_vscode/config.yaml opencode_vscode_ro/config.yaml; do
+          for f in opencode_vscode/config.yaml opencode_vscode_ro/config.yaml opencode_vscode_famille/config.yaml; do
             if ! grep -qx '  opencode_version: ""' "$f"; then
               echo "::error::$f must declare an empty opencode_version (empty = follow the image pin)"
               exit 1
@@ -129,6 +139,21 @@ jobs:
           bash scripts/test-playwright-capture.sh
           node --check opencode_vscode/playwright-capture.mjs
 
+      - name: Atelier create wrapper
+        run: |
+          bash scripts/test-atelier-create.sh
+          node --check opencode_vscode/atelier-create.mjs
+
+      - name: Atelier web wrapper
+        run: |
+          bash scripts/test-atelier-web.sh
+          node --check opencode_vscode/atelier-web.mjs
+
+      - name: Family portal
+        run: |
+          node --check opencode_vscode/family-portal.mjs
+          node --test scripts/test-family-portal.mjs
+
       - name: Version pin contract
         run: |
           bash scripts/check-version-pin.sh
@@ -161,6 +186,8 @@ jobs:
           python-version: "3.14"
       - name: Compile the integration
         run: python -m compileall -q integrations/opencode_assist
+      - name: Assist Accept header contract
+        run: python scripts/test-assist-accept-header.py
       - name: Validate JSON files
         run: |
           for file in \
@@ -178,14 +205,14 @@ jobs:
       - name: Compare changelog copies
         run: |
           status=0
-          for file in opencode_vscode/CHANGELOG.md opencode_vscode_ro/CHANGELOG.md; do
+          for file in opencode_vscode/CHANGELOG.md opencode_vscode_ro/CHANGELOG.md opencode_vscode_famille/CHANGELOG.md; do
             if ! diff -q CHANGELOG.md "$file"; then
               echo "::error::$file differs from the root CHANGELOG.md"
               status=1
             fi
           done
           if [ "$status" -ne 0 ]; then
-            echo "Copy CHANGELOG.md into both app folders (the Supervisor reads it there)."
+            echo "Copy CHANGELOG.md into all three app folders (the Supervisor reads it there)."
             exit 1
           fi
           echo "All changelog copies are identical."

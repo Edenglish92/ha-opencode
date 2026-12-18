@@ -48,6 +48,7 @@ async def _async_validate(hass: HomeAssistant, host: str, port: int, password: s
         async with session.get(
             url,
             auth=aiohttp.BasicAuth("opencode", password),
+            headers={"Accept": "application/json"},
             timeout=aiohttp.ClientTimeout(total=10),
         ) as response:
             if response.status == 401:

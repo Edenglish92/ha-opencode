@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Controle statique de la version par defaut d'OpenCode (ADR-0037). L'image
 # porte le pin, le schema ne porte plus de version :
-#   - les deux config.yaml declarent `opencode_version: ""` (vide = suivre le
+#   - les trois config.yaml declarent `opencode_version: ""` (vide = suivre le
 #     pin de l'image) ;
 #   - run.sh porte `OC_PIN="x.y.z"`, semver stable strict ;
 #   - run.sh lit l'option avec `jq -r '.opencode_version // ""'` et applique
@@ -15,6 +15,7 @@ cd "$(git rev-parse --show-toplevel)"
 
 rw=opencode_vscode/config.yaml
 ro=opencode_vscode_ro/config.yaml
+fam=opencode_vscode_famille/config.yaml
 run=opencode_vscode/run.sh
 
 fail() {
@@ -26,7 +27,7 @@ fail() {
   exit 1
 }
 
-for f in "$rw" "$ro"; do
+for f in "$rw" "$ro" "$fam"; do
   grep -qx '  opencode_version: ""' "$f" \
     || fail "$f doit declarer exactement '  opencode_version: \"\"' (vide = suivre le pin de l'image)"
   echo "OK $f : opencode_version vide"

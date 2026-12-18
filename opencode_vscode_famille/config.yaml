@@ -1,0 +1,56 @@
+name: OpenCode Atelier Famille
+version: "0.12.0"
+slug: opencode_vscode_famille
+description: Atelier familial OpenCode, sans accès à Home Assistant ni à /config
+url: https://github.com/Edenglish92/ha-opencode/tree/main/opencode_vscode_famille
+image: ghcr.io/edenglish92/opencode-vscode-tunnel
+arch:
+  - aarch64
+  - amd64
+init: false
+options:
+  opencode_password: ""
+  opencode_version: ""
+  default_model: ""
+  family_mode: true
+  hardening_deny_secrets: true
+  seed_agents_md: false
+  install_opencode_extension: false
+  builtin_agents: read_only
+  assist_agent_enabled: false
+  retrieval_agent_enabled: false
+  reviewer_agent_enabled: false
+  orchestrator_agent_enabled: false
+  coder_agent_enabled: false
+  ha_writer_agent_enabled: false
+  git_writer_agent_enabled: false
+  github_writer_agent_enabled: false
+  memory_writer_agent_enabled: false
+  docs_checker_agent_enabled: false
+  playwright_agent_enabled: false
+  atelier_agent_enabled: true
+  portal_port: 4097
+  portal_admin_password: ""
+schema:
+  opencode_password: password
+  opencode_version: str?
+  default_model: str
+  family_mode: bool
+  hardening_deny_secrets: bool
+  seed_agents_md: bool
+  install_opencode_extension: bool
+  builtin_agents: list(full|read_only)
+  assist_agent_enabled: bool
+  retrieval_agent_enabled: bool
+  reviewer_agent_enabled: bool
+  orchestrator_agent_enabled: bool
+  coder_agent_enabled: bool
+  ha_writer_agent_enabled: bool
+  git_writer_agent_enabled: bool
+  github_writer_agent_enabled: bool
+  memory_writer_agent_enabled: bool
+  docs_checker_agent_enabled: bool
+  playwright_agent_enabled: bool
+  atelier_agent_enabled: bool
+  portal_port: port
+  portal_admin_password: password

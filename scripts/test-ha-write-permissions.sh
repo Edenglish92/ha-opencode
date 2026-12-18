@@ -23,7 +23,8 @@ nores="$(mktemp)"; noresout="$(mktemp)"
 paskon="$(mktemp)"; paskoff="$(mktemp)"
 pdn_on="$(mktemp)"; pdn_off="$(mktemp)"
 bro_in="$(mktemp)"; bro_on="$(mktemp)"; bro_off="$(mktemp)"
-trap 'rm -f "$prog" "$empty" "$user" "$out" "$idem" "$nodeny" "$uout" "$old" "$oldout" "$retired" "$retiredout" "$bare" "$bareout" "$ask" "$askout" "$star" "$starout" "$glob" "$globout" "$nonha" "$nonhaout" "$keep" "$keepout" "$noact" "$noactout" "$nores" "$noresout" "$stard" "$stardout" "$globask" "$globaskout" "$readask" "$readaskout" "$paskon" "$paskoff" "$pdn_on" "$pdn_off" "$bro_in" "$bro_on" "$bro_off"' EXIT
+famout="$(mktemp)"; famout2="$(mktemp)"
+trap 'rm -f "$prog" "$empty" "$user" "$out" "$idem" "$nodeny" "$uout" "$old" "$oldout" "$retired" "$retiredout" "$bare" "$bareout" "$ask" "$askout" "$star" "$starout" "$glob" "$globout" "$nonha" "$nonhaout" "$keep" "$keepout" "$noact" "$noactout" "$nores" "$noresout" "$stard" "$stardout" "$globask" "$globaskout" "$readask" "$readaskout" "$paskon" "$paskoff" "$pdn_on" "$pdn_off" "$bro_in" "$bro_on" "$bro_off" "$famout" "$famout2"' EXIT
 
 sed -n '/# BEGIN JQ PROGRAM/,/# END JQ PROGRAM/p' opencode_vscode/run.sh | sed '1d;$d' > "$prog"
 grep -q 'def items' "$prog" || { echo "erreur: programme jq non extrait" >&2; exit 1; }
@@ -33,6 +34,8 @@ run_prog() {
   local mw="${6:-true}"
   local bro="${7:-false}"
   local pw="${8:-true}"
+  local atelier="${9:-false}"
+  local family_mode="${10:-false}"
   jq -f "$prog" \
     --arg agent "" --arg model "" \
     --argjson deny_secrets "$deny" --argjson ask_config "$ask_c" --argjson ask_shell "$ask_s" \
@@ -43,6 +46,8 @@ run_prog() {
     --argjson memory_writer "$mw" \
     --argjson docs_checker true \
     --argjson playwright "$pw" \
+    --argjson atelier "$atelier" \
+    --argjson family_mode "$family_mode" \
     --argjson builtin_read_only "$bro" \
     --slurpfile assistfile opencode_vscode/config/assist-agent.json \
     --slurpfile retrievalfile opencode_vscode/config/retrieval-agent.json \
@@ -55,6 +60,7 @@ run_prog() {
     --slurpfile memory_writerfile opencode_vscode/config/memory-writer-agent.json \
     --slurpfile docs_checkerfile opencode_vscode/config/docs-checker-agent.json \
     --slurpfile playwrightfile opencode_vscode/config/playwright-agent.json \
+    --slurpfile atelierfile opencode_vscode/config/atelier-agent.json \
     "$input" > "$output"
 }
 
@@ -71,6 +77,7 @@ def resolve($rules; $a): [ $rules[] | select(.action | m(.; $a)) | .effect ] | l
 | {
   plan_call: resolve(.permissions; "ha-mcp_ha_call_service"),
   plan_set: resolve(.permissions; "ha-mcp_ha_set_integration"),
+  username: .username,
   plan_get: resolve(.permissions; "ha-mcp_ha_get_state"),
   plan_security: resolve(.permissions; "ha-mcp_ha_manage_security_policy"),
   plan_set_dashboard: resolve(.permissions; "ha-mcp_ha_config_set_dashboard"),
@@ -363,6 +370,7 @@ echo "sortie retour read_only->full: $bro_res_values"
 
 plan_call="$(jq -r '.plan_call' <<<"$values")"
 plan_set="$(jq -r '.plan_set' <<<"$values")"
+username="$(jq -r '.username' <<<"$values")"
 plan_get="$(jq -r '.plan_get' <<<"$values")"
 plan_security="$(jq -r '.plan_security' <<<"$values")"
 plan_set_dashboard="$(jq -r '.plan_set_dashboard' <<<"$values")"
@@ -485,9 +493,115 @@ echo "sortie playwright=false: $pw_off_values"
 pw_off_subagent="$(jq -r '.subagent_playwright' <<<"$pw_off_values")"
 pw_off_agent="$(jq -r '.agent_playwright' <<<"$pw_off_values")"
 
+# Mode famille : chemins relatifs uniquement (le dossier courant est celui du
+# compte), aucun allow racine /data/atelier/*, plan et explore desactives,
+# atelier emis, denies historiques conserves.
+run_prog "$empty" "$famout" true false false true true true true true
+fam_values="$(jq '
+def glob2re: gsub("[.]"; "\\.") | gsub("\\*"; ".*");
+def m($p; $v): $v | test("^" + ($p | glob2re) + "$");
+def resolve2($rules; $a; $r): [ $rules[] | select((.action | m(.; $a)) and (.resource | m(.; $r))) | .effect ] | last;
+. as $c
+| {
+  atelier_read: resolve2(.permissions; "read"; "/data/atelier/lea/x"),
+  username: .username,
+  atelier_allow_count: ([.permissions[] | select((.action == "read" or .action == "edit") and .resource == "/data/atelier/*" and .effect == "allow")] | length),
+  options_read: resolve2(.permissions; "read"; "/data/options.json"),
+  agent_atelier_read: resolve2(.agents.atelier.permissions; "read"; "/data/atelier/lea/x"),
+  agent_atelier_edit: resolve2(.agents.atelier.permissions; "edit"; "/data/atelier/lea/x"),
+  agent_tom_read: resolve2(.agents.atelier.permissions; "read"; "/data/atelier/tom/x"),
+  agent_tom_edit: resolve2(.agents.atelier.permissions; "edit"; "/data/atelier/tom/x"),
+  agent_dotdot_read: resolve2(.agents.atelier.permissions; "read"; "../options.json"),
+  agent_request_read: resolve2(.agents.atelier.permissions; "read"; ".atelier-request.json"),
+  agent_request_glob: resolve2(.agents.atelier.permissions; "glob"; ".atelier-request.json"),
+  agent_request_edit: resolve2(.agents.atelier.permissions; "edit"; ".atelier-request.json"),
+  agent_options_read: resolve2(.agents.atelier.permissions; "read"; "/data/options.json"),
+  agent_portal_read: resolve2(.agents.atelier.permissions; "read"; "/data/portal/accounts.json"),
+  agent_home_read: resolve2(.agents.atelier.permissions; "read"; "/data/home/.bashrc"),
+  agent_project_deny: resolve2(.agents.atelier.permissions; "read"; "/data/atelier/opencode.json"),
+  agent_portal_glob: resolve2(.agents.atelier.permissions; "glob"; "/data/portal/*"),
+  agent_edit_tmp: resolve2(.agents.atelier.permissions; "edit"; "/tmp/x"),
+  agent_edit_usr_local: resolve2(.agents.atelier.permissions; "edit"; "/usr/local/bin/x"),
+  agent_edit_var_tmp: resolve2(.agents.atelier.permissions; "edit"; "/var/tmp/x"),
+  agent_edit_dev: resolve2(.agents.atelier.permissions; "edit"; "/dev/x"),
+  agent_edit_dotdot: resolve2(.agents.atelier.permissions; "edit"; "../options.json"),
+  agent_read_usr: resolve2(.agents.atelier.permissions; "read"; "/usr/x"),
+  agent_glob_usr: resolve2(.agents.atelier.permissions; "glob"; "/usr/x"),
+  agent_abs_deny_max_idx: ([.agents.atelier.permissions | to_entries[] | select((.value.action == "read" or .value.action == "glob" or .value.action == "edit") and .value.resource == "/*" and .value.effect == "deny") | .key] | max // -1),
+  agent_ws_allow_count: ([.agents.atelier.permissions[] | select((.action == "read" or .action == "glob" or .action == "edit") and .resource == "/data/atelier/*" and .effect == "allow")] | length),
+  agent_external_count: ([.agents.atelier.permissions[] | select(.action == "external_directory")] | length),
+  agent_redeny_min_idx: ([.agents.atelier.permissions | to_entries[] | select(.value.resource == "/data/atelier/opencode.json*" and .value.effect == "deny") | .key] | min // -1),
+  agent_env_jq_max_idx: ([.agents.atelier.permissions | to_entries[] | select(.value.action == "read" and .value.resource == "*.env" and .value.effect == "deny") | .key] | max // -1),
+  agent_traversal_read: ([ "/data/atelier/../options.json", "./opencode.json", "x/../../options.json", "/data/atelier/./opencode.json", "./.opencode/skills/a", "/data/atelier/.opencode/x" ] | map(resolve2($c.agents.atelier.permissions; "read"; .))),
+  agent_traversal_glob: ([ "/data/atelier/../options.json", "./opencode.json", "x/../../options.json", "/data/atelier/./opencode.json", "./.opencode/skills/a", "/data/atelier/.opencode/x" ] | map(resolve2($c.agents.atelier.permissions; "glob"; .))),
+  agent_traversal_edit: ([ "/data/atelier/../options.json", "./opencode.json", "x/../../options.json", "/data/atelier/./opencode.json", "./.opencode/skills/a", "/data/atelier/.opencode/x" ] | map(resolve2($c.agents.atelier.permissions; "edit"; .))),
+  agent_image_read: resolve2($c.agents.atelier.permissions; "read"; "image.png"),
+  agent_image_glob: resolve2($c.agents.atelier.permissions; "glob"; "image.png"),
+  agent_image_edit: resolve2($c.agents.atelier.permissions; "edit"; "image.png"),
+  plan_disabled: (.agents.plan.disabled // null),
+  explore_disabled: (.agents.explore.disabled // null),
+  atelier_present: (if (.agents | has("atelier")) then 1 else 0 end),
+  data_deny_idx: ([.permissions | to_entries[] | select(.value.action == "read" and .value.resource == "/data/*" and .value.effect == "deny") | .key] | min // -1),
+  share_deny: ([.permissions[] | select(.action == "read" and .resource == "/share/opencode/opencode.json" and .effect == "deny")] | length),
+  opencode_json_deny: ([.permissions[] | select(.action == "read" and .resource == "opencode.json" and .effect == "deny")] | length)
+}' "$famout")"
+echo "sortie mode famille: $fam_values"
+
+run_prog "$famout" "$famout2" true false false true true true true true
+fam_idem_ok=1
+if diff -u <(jq -S . "$famout") <(jq -S . "$famout2") >/dev/null; then
+  echo "idempotence mode famille: ok"
+else
+  echo "erreur: sortie mode famille non idempotente" >&2
+  fam_idem_ok=0
+fi
+
+fam_atelier_read="$(jq -r '.atelier_read' <<<"$fam_values")"
+fam_username="$(jq -r '.username' <<<"$fam_values")"
+fam_atelier_allow_count="$(jq -r '.atelier_allow_count' <<<"$fam_values")"
+fam_options_read="$(jq -r '.options_read' <<<"$fam_values")"
+fam_agent_atelier_read="$(jq -r '.agent_atelier_read' <<<"$fam_values")"
+fam_agent_atelier_edit="$(jq -r '.agent_atelier_edit' <<<"$fam_values")"
+fam_agent_tom_read="$(jq -r '.agent_tom_read' <<<"$fam_values")"
+fam_agent_tom_edit="$(jq -r '.agent_tom_edit' <<<"$fam_values")"
+fam_agent_dotdot_read="$(jq -r '.agent_dotdot_read' <<<"$fam_values")"
+fam_agent_request_read="$(jq -r '.agent_request_read' <<<"$fam_values")"
+fam_agent_request_glob="$(jq -r '.agent_request_glob' <<<"$fam_values")"
+fam_agent_request_edit="$(jq -r '.agent_request_edit' <<<"$fam_values")"
+fam_agent_options_read="$(jq -r '.agent_options_read' <<<"$fam_values")"
+fam_agent_portal_read="$(jq -r '.agent_portal_read' <<<"$fam_values")"
+fam_agent_home_read="$(jq -r '.agent_home_read' <<<"$fam_values")"
+fam_agent_project_deny="$(jq -r '.agent_project_deny' <<<"$fam_values")"
+fam_agent_portal_glob="$(jq -r '.agent_portal_glob' <<<"$fam_values")"
+fam_agent_edit_tmp="$(jq -r '.agent_edit_tmp' <<<"$fam_values")"
+fam_agent_edit_usr_local="$(jq -r '.agent_edit_usr_local' <<<"$fam_values")"
+fam_agent_edit_var_tmp="$(jq -r '.agent_edit_var_tmp' <<<"$fam_values")"
+fam_agent_edit_dev="$(jq -r '.agent_edit_dev' <<<"$fam_values")"
+fam_agent_edit_dotdot="$(jq -r '.agent_edit_dotdot' <<<"$fam_values")"
+fam_agent_read_usr="$(jq -r '.agent_read_usr' <<<"$fam_values")"
+fam_agent_glob_usr="$(jq -r '.agent_glob_usr' <<<"$fam_values")"
+fam_agent_abs_deny_idx="$(jq -r '.agent_abs_deny_max_idx' <<<"$fam_values")"
+fam_agent_ws_allow_count="$(jq -r '.agent_ws_allow_count' <<<"$fam_values")"
+fam_agent_external_count="$(jq -r '.agent_external_count' <<<"$fam_values")"
+fam_agent_redeny_idx="$(jq -r '.agent_redeny_min_idx' <<<"$fam_values")"
+fam_agent_env_jq_idx="$(jq -r '.agent_env_jq_max_idx' <<<"$fam_values")"
+fam_agent_traversal_read="$(jq -r '.agent_traversal_read | if all(.[]; . == "deny") then "all-deny" else join(",") end' <<<"$fam_values")"
+fam_agent_traversal_glob="$(jq -r '.agent_traversal_glob | if all(.[]; . == "deny") then "all-deny" else join(",") end' <<<"$fam_values")"
+fam_agent_traversal_edit="$(jq -r '.agent_traversal_edit | if all(.[]; . == "deny") then "all-deny" else join(",") end' <<<"$fam_values")"
+fam_agent_image_read="$(jq -r '.agent_image_read' <<<"$fam_values")"
+fam_agent_image_glob="$(jq -r '.agent_image_glob' <<<"$fam_values")"
+fam_agent_image_edit="$(jq -r '.agent_image_edit' <<<"$fam_values")"
+fam_plan_disabled="$(jq -r '.plan_disabled' <<<"$fam_values")"
+fam_explore_disabled="$(jq -r '.explore_disabled' <<<"$fam_values")"
+fam_atelier_present="$(jq -r '.atelier_present' <<<"$fam_values")"
+fam_data_deny_idx="$(jq -r '.data_deny_idx' <<<"$fam_values")"
+fam_share_deny="$(jq -r '.share_deny' <<<"$fam_values")"
+fam_opencode_json_deny="$(jq -r '.opencode_json_deny' <<<"$fam_values")"
+
 fail=0
 [ "$plan_call" = "deny" ] || { echo "erreur: plan_call=$plan_call (attendu deny)" >&2; fail=1; }
 [ "$plan_set" = "deny" ] || { echo "erreur: plan_set=$plan_set (attendu deny)" >&2; fail=1; }
+[ "$username" = "opencode" ] || { echo "erreur: username=$username (attendu opencode)" >&2; fail=1; }
 [ "$plan_get" = "allow" ] || { echo "erreur: plan_get=$plan_get (attendu allow)" >&2; fail=1; }
 [ "$plan_security" = "deny" ] || { echo "erreur: plan_security=$plan_security (attendu deny)" >&2; fail=1; }
 [ "$plan_set_dashboard" = "deny" ] || { echo "erreur: plan_set_dashboard=$plan_set_dashboard (attendu deny)" >&2; fail=1; }
@@ -585,6 +699,57 @@ fail=0
 [ "$pw_off_rc" = "0" ] || { echo "erreur: playwright=false rc=$pw_off_rc (attendu 0)" >&2; fail=1; }
 [ "$pw_off_subagent" = "0" ] || { echo "erreur: playwright=false subagent playwright emis ($pw_off_subagent)" >&2; fail=1; }
 [ "$pw_off_agent" = "0" ] || { echo "erreur: playwright=false .agents contient playwright" >&2; fail=1; }
+
+[ "$fam_atelier_read" = "deny" ] || { echo "erreur: mode famille read /data/atelier/lea/x=$fam_atelier_read (attendu deny)" >&2; fail=1; }
+[ "$fam_username" = "opencode" ] || { echo "erreur: mode famille username=$fam_username (attendu opencode)" >&2; fail=1; }
+[ "$fam_atelier_allow_count" = "0" ] || { echo "erreur: mode famille allow racine /data/atelier/* encore present ($fam_atelier_allow_count)" >&2; fail=1; }
+[ "$fam_options_read" = "deny" ] || { echo "erreur: mode famille read /data/options.json=$fam_options_read (attendu deny)" >&2; fail=1; }
+[ "$fam_agent_atelier_read" = "deny" ] || { echo "erreur: mode famille agent read /data/atelier/lea/x=$fam_agent_atelier_read (attendu deny)" >&2; fail=1; }
+[ "$fam_agent_atelier_edit" = "deny" ] || { echo "erreur: mode famille agent edit /data/atelier/lea/x=$fam_agent_atelier_edit (attendu deny)" >&2; fail=1; }
+[ "$fam_agent_tom_read" = "deny" ] || { echo "erreur: mode famille agent read /data/atelier/tom/x=$fam_agent_tom_read (attendu deny)" >&2; fail=1; }
+[ "$fam_agent_tom_edit" = "deny" ] || { echo "erreur: mode famille agent edit /data/atelier/tom/x=$fam_agent_tom_edit (attendu deny)" >&2; fail=1; }
+[ "$fam_agent_dotdot_read" = "deny" ] || { echo "erreur: mode famille agent read ../options.json=$fam_agent_dotdot_read (attendu deny)" >&2; fail=1; }
+[ "$fam_agent_request_read" = "allow" ] || { echo "erreur: mode famille agent read .atelier-request.json=$fam_agent_request_read (attendu allow)" >&2; fail=1; }
+[ "$fam_agent_request_glob" = "allow" ] || { echo "erreur: mode famille agent glob .atelier-request.json=$fam_agent_request_glob (attendu allow)" >&2; fail=1; }
+[ "$fam_agent_request_edit" = "allow" ] || { echo "erreur: mode famille agent edit .atelier-request.json=$fam_agent_request_edit (attendu allow)" >&2; fail=1; }
+[ "$fam_agent_options_read" = "deny" ] || { echo "erreur: mode famille agent read /data/options.json=$fam_agent_options_read (attendu deny)" >&2; fail=1; }
+[ "$fam_agent_portal_read" = "deny" ] || { echo "erreur: mode famille agent read /data/portal/accounts.json=$fam_agent_portal_read (attendu deny)" >&2; fail=1; }
+[ "$fam_agent_home_read" = "deny" ] || { echo "erreur: mode famille agent read /data/home/.bashrc=$fam_agent_home_read (attendu deny)" >&2; fail=1; }
+[ "$fam_agent_project_deny" = "deny" ] || { echo "erreur: mode famille agent read /data/atelier/opencode.json=$fam_agent_project_deny (attendu deny)" >&2; fail=1; }
+[ "$fam_agent_portal_glob" = "deny" ] || { echo "erreur: mode famille agent glob /data/portal/*=$fam_agent_portal_glob (attendu deny)" >&2; fail=1; }
+[ "$fam_agent_edit_tmp" = "deny" ] || { echo "erreur: mode famille agent edit /tmp/x=$fam_agent_edit_tmp (attendu deny)" >&2; fail=1; }
+[ "$fam_agent_edit_usr_local" = "deny" ] || { echo "erreur: mode famille agent edit /usr/local/bin/x=$fam_agent_edit_usr_local (attendu deny)" >&2; fail=1; }
+[ "$fam_agent_edit_var_tmp" = "deny" ] || { echo "erreur: mode famille agent edit /var/tmp/x=$fam_agent_edit_var_tmp (attendu deny)" >&2; fail=1; }
+[ "$fam_agent_edit_dev" = "deny" ] || { echo "erreur: mode famille agent edit /dev/x=$fam_agent_edit_dev (attendu deny)" >&2; fail=1; }
+[ "$fam_agent_edit_dotdot" = "deny" ] || { echo "erreur: mode famille agent edit ../options.json=$fam_agent_edit_dotdot (attendu deny)" >&2; fail=1; }
+[ "$fam_agent_read_usr" = "deny" ] || { echo "erreur: mode famille agent read /usr/x=$fam_agent_read_usr (attendu deny)" >&2; fail=1; }
+[ "$fam_agent_glob_usr" = "deny" ] || { echo "erreur: mode famille agent glob /usr/x=$fam_agent_glob_usr (attendu deny)" >&2; fail=1; }
+[ "$fam_agent_ws_allow_count" = "0" ] || { echo "erreur: mode famille agent allow /data/atelier/* encore present ($fam_agent_ws_allow_count)" >&2; fail=1; }
+[ "$fam_agent_external_count" = "0" ] || { echo "erreur: mode famille agent external_directory encore present ($fam_agent_external_count)" >&2; fail=1; }
+if [ "$fam_agent_abs_deny_idx" -lt 0 ]; then
+  echo "erreur: mode famille agent deny /* absent" >&2
+  fail=1
+fi
+if [ "$fam_agent_redeny_idx" -lt 0 ] || [ "$fam_agent_env_jq_idx" -lt 0 ]; then
+  echo "erreur: mode famille agent re-denies absents (opencode.json=$fam_agent_redeny_idx, *.env max=$fam_agent_env_jq_idx)" >&2
+  fail=1
+fi
+[ "$fam_agent_traversal_read" = "all-deny" ] || { echo "erreur: mode famille agent read traversee=$fam_agent_traversal_read (attendu all-deny)" >&2; fail=1; }
+[ "$fam_agent_traversal_glob" = "all-deny" ] || { echo "erreur: mode famille agent glob traversee=$fam_agent_traversal_glob (attendu all-deny)" >&2; fail=1; }
+[ "$fam_agent_traversal_edit" = "all-deny" ] || { echo "erreur: mode famille agent edit traversee=$fam_agent_traversal_edit (attendu all-deny)" >&2; fail=1; }
+[ "$fam_agent_image_read" = "allow" ] || { echo "erreur: mode famille agent read image=$fam_agent_image_read (attendu allow)" >&2; fail=1; }
+[ "$fam_agent_image_glob" = "allow" ] || { echo "erreur: mode famille agent glob image=$fam_agent_image_glob (attendu allow)" >&2; fail=1; }
+[ "$fam_agent_image_edit" = "allow" ] || { echo "erreur: mode famille agent edit image=$fam_agent_image_edit (attendu allow)" >&2; fail=1; }
+[ "$fam_idem_ok" = "1" ] || fail=1
+[ "$fam_plan_disabled" = "true" ] || { echo "erreur: mode famille plan.disabled=$fam_plan_disabled (attendu true)" >&2; fail=1; }
+[ "$fam_explore_disabled" = "true" ] || { echo "erreur: mode famille explore.disabled=$fam_explore_disabled (attendu true)" >&2; fail=1; }
+[ "$fam_atelier_present" = "1" ] || { echo "erreur: mode famille .agents.atelier absent" >&2; fail=1; }
+if [ "$fam_data_deny_idx" -lt 0 ]; then
+  echo "erreur: mode famille deny /data/* absent" >&2
+  fail=1
+fi
+[ "$fam_share_deny" = "1" ] || { echo "erreur: mode famille deny /share/opencode/opencode.json absent ($fam_share_deny)" >&2; fail=1; }
+[ "$fam_opencode_json_deny" = "1" ] || { echo "erreur: mode famille deny opencode.json absent ($fam_opencode_json_deny)" >&2; fail=1; }
 
 if [ "$fail" -ne 0 ]; then exit 1; fi
 echo "HA write tools: emission OK"
