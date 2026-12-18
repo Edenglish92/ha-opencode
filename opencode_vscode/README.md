@@ -7,7 +7,7 @@ Home Assistant app that runs, in a single container:
 - a shared workspace at `/share/opencode`;
 - optional **read-write access to `/config`**, for you and the assistant.
 
-This is the **read-write** profile. VS Code, its terminal and the OpenCode agent can edit Home Assistant files (`configuration.yaml`, ESPHome, `custom_components`, dashboards, …). Hardening options are available and recommended.
+This is the **read-write** profile. VS Code, its terminal and the OpenCode agent can edit Home Assistant files (`configuration.yaml`, ESPHome, `custom_components`, dashboards, …). Hardening options are available and recommended. Local visual captures (deck, HTML/SVG/image, PDF, PPTX/ODP) can be delegated to the `playwright` subagent, which writes only in `/share/opencode/captures/` (or the deck's `shots/`), never `/config` (ADR-0047).
 
 ## Install
 

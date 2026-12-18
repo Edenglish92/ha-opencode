@@ -634,6 +634,72 @@ if [ "$fail" -eq 0 ]; then
     || err "playwright-capture.sh: refus de --deck/--out absent"
   grep -Fq 'A-Za-z0-9_-]*(,[A-Za-z0-9][A-Za-z0-9_-]*)*$' opencode_vscode/playwright-capture.sh \
     || err "playwright-capture.sh: validation stricte de --only absente"
+  # Sous-commandes page/pdf/office (ADR-0047) : script generique, confinement
+  # realpath + .git, sortie fixes captures/, binaires verifies.
+  grep -Fq 'GENERIC_SCRIPT=/etc/playwright-capture.mjs' opencode_vscode/playwright-capture.sh \
+    || err "playwright-capture.sh: GENERIC_SCRIPT=/etc/playwright-capture.mjs absent"
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  grep -Fq 'realpath -e -- "$raw"' opencode_vscode/playwright-capture.sh \
+    || err "playwright-capture.sh: confinement realpath -e absent"
+  grep -Fq '*/.git|*/.git/*) die "chemin interdit (.git)' opencode_vscode/playwright-capture.sh \
+    || err "playwright-capture.sh: refus .git absent"
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  grep -Fq 'OUT_DIR="$WORKSPACE/captures"' opencode_vscode/playwright-capture.sh \
+    || err "playwright-capture.sh: sortie fixe captures/ absente"
+  grep -Fq 'pdftoppm introuvable' opencode_vscode/playwright-capture.sh \
+    || err "playwright-capture.sh: message pdftoppm absent"
+  grep -Fq 'soffice introuvable' opencode_vscode/playwright-capture.sh \
+    || err "playwright-capture.sh: message soffice absent"
+  grep -Fq 'prepare_out_dir()' opencode_vscode/playwright-capture.sh \
+    || err "playwright-capture.sh: validation du dossier de sortie absente"
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  grep -Fq 'if [ -L "$OUT_DIR" ]; then' opencode_vscode/playwright-capture.sh \
+    || err "playwright-capture.sh: refus du captures/ symlink absent"
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  grep -Fq -- '--root "$WS_REAL"' opencode_vscode/playwright-capture.sh \
+    || err "playwright-capture.sh: racine --root transmise au script absente"
+  [ -f opencode_vscode/playwright-capture.mjs ] || err "opencode_vscode/playwright-capture.mjs absent"
+  grep -Fq 'route.abort()' opencode_vscode/playwright-capture.mjs \
+    || err "playwright-capture.mjs: blocage des requetes non locales absent"
+  grep -Fq "context.route('**/*'" opencode_vscode/playwright-capture.mjs \
+    || err "playwright-capture.mjs: routeur sur le contexte absent"
+  grep -Fq 'context.routeWebSocket' opencode_vscode/playwright-capture.mjs \
+    || err "playwright-capture.mjs: coupure des WebSockets absente"
+  grep -Fq 'fileURLToPath' opencode_vscode/playwright-capture.mjs \
+    || err "playwright-capture.mjs: confinement file: par chemin absent"
+  grep -Fq '^(data|blob):' opencode_vscode/playwright-capture.mjs \
+    || err "playwright-capture.mjs: liste data/blob absente"
+  grep -Fq 'resolveRoot(args.root)' opencode_vscode/playwright-capture.mjs \
+    || err "playwright-capture.mjs: racine --root non utilisee"
+  grep -Fq "createHash('sha256')" opencode_vscode/playwright-capture.mjs \
+    || err "playwright-capture.mjs: discriminant de nom de sortie absent"
+  grep -Fq "'--no-sandbox'" opencode_vscode/playwright-capture.mjs \
+    || err "playwright-capture.mjs: option --no-sandbox absente"
+  grep -Fq "spawnSync('pdfinfo'" opencode_vscode/playwright-capture.mjs \
+    || err "playwright-capture.mjs: appel pdfinfo absent"
+  grep -Fq "spawnSync(" opencode_vscode/playwright-capture.mjs \
+    || err "playwright-capture.mjs: spawnSync absent"
+  grep -Fq "'soffice'" opencode_vscode/playwright-capture.mjs \
+    || err "playwright-capture.mjs: appel soffice absent"
+  grep -Fq 'mkdtemp' opencode_vscode/playwright-capture.mjs \
+    || err "playwright-capture.mjs: repertoire temporaire absent"
+  grep -Fq 'rmSync(tmpDir' opencode_vscode/playwright-capture.mjs \
+    || err "playwright-capture.mjs: nettoyage du temporaire absent"
+  grep -Fq 'COPY playwright-capture.mjs /etc/playwright-capture.mjs' opencode_vscode/Dockerfile \
+    || err "Dockerfile: COPY playwright-capture.mjs absent"
+  grep -Fq 'node --check /etc/playwright-capture.mjs' opencode_vscode/Dockerfile \
+    || err "Dockerfile: node --check playwright-capture.mjs absent"
+  for pkg in poppler-utils libreoffice-impress fonts-dejavu-core; do
+    grep -Fq "$pkg" opencode_vscode/Dockerfile \
+      || err "Dockerfile: paquet $pkg absent"
+  done
+  jq -e '.system | contains("office") and contains("page")' "$pw" >/dev/null \
+    || err "playwright: prompt sans les sous-commandes page/office"
+  jq -e '.system | contains("deck, HTML/SVG/image, PDF, PPTX/ODP")' "$orch" >/dev/null \
+    || err "orchestrator: ligne de routage captures elargies absente"
+  [ -f docs/adr/0047-playwright-broader-scope.md ] || err "docs/adr/0047-playwright-broader-scope.md absent"
+  grep -Fq '[0047](0047-playwright-broader-scope.md)' docs/adr/README.md \
+    || err "docs/adr/README.md: ligne 0047 absente"
   [ -f scripts/test-playwright-capture.sh ] || err "scripts/test-playwright-capture.sh absent"
   grep -Fq 'ARG NODE_VERSION=22.24.0' opencode_vscode/Dockerfile \
     || err "Dockerfile: NODE_VERSION 22.24.0 absent"

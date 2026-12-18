@@ -23,6 +23,27 @@ RUN apt-get update \
         xz-utils \
     && rm -rf /var/lib/apt/lists/*
 
+# Poppler (pdftoppm/pdfinfo), LibreOffice Impress (soffice headless) et une
+# police de base pour les captures PDF/PPTX/ODP (ADR-0047). hadolint: versions
+# non epinglees, voulues (paquets Debian bookworm de l'image de base).
+# hadolint ignore=DL3008
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        fonts-dejavu-core \
+        libreoffice-impress \
+        poppler-utils \
+    && rm -rf /var/lib/apt/lists/*
+
+# Verification de build : les binaires de conversion repondent.
+RUN set -eux; \
+    command -v pdftoppm; \
+    command -v pdfinfo; \
+    pdftoppm -v; \
+    command -v soffice; \
+    tmp_profile="$(mktemp -d /tmp/lo-profile.XXXXXX)"; \
+    soffice --headless --norestore "-env:UserInstallation=file://${tmp_profile}" --version; \
+    rm -rf "${tmp_profile}"
+
 # ShellCheck, exactement la version de la CI (Lint, job ShellCheck) : bookworm
 # n'en fournit pas, et une version differente jugerait autrement qu'en CI.
 # Sommes : asset digest GitHub de la release v0.12.0, recalculees localement
@@ -108,6 +129,8 @@ COPY github-api.sh /etc/github-api.sh
 COPY git-writer.sh /etc/git-writer.sh
 COPY memory-writer.sh /etc/memory-writer.sh
 COPY playwright-capture.sh /etc/playwright-capture.sh
+COPY playwright-capture.mjs /etc/playwright-capture.mjs
+RUN node --check /etc/playwright-capture.mjs
 COPY review-gate.sh /etc/review-gate.sh
 COPY review-gate-risks.txt /etc/review-gate-risks.txt
 COPY review-gate-docs-prompt.txt /etc/review-gate-docs-prompt.txt

@@ -125,7 +125,9 @@ jobs:
           bash scripts/test-memory-writer.sh
 
       - name: Playwright capture wrapper
-        run: bash scripts/test-playwright-capture.sh
+        run: |
+          bash scripts/test-playwright-capture.sh
+          node --check opencode_vscode/playwright-capture.mjs
 
       - name: Version pin contract
         run: |
