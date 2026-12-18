@@ -167,6 +167,7 @@ class OpenCodeClient:
                 method,
                 url,
                 auth=self._auth,
+                headers={"Accept": "application/json"},
                 json=json,
                 timeout=aiohttp.ClientTimeout(total=timeout),
             ) as response:

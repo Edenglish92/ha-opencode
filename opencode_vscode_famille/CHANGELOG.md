@@ -1,0 +1,1058 @@
+# Changelog
+
+## 0.12.0
+
+- **Troisième app `opencode_vscode_famille`** : même image et même version,
+  profil famille sans accès Home Assistant — aucun montage `/config` ni
+  `/share`, pas de tunnel VS Code ni de MCP ; `family_mode`,
+  `atelier_agent_enabled` obligatoire, agent par défaut forcé à `atelier` (seul
+  agent livré ; `plan` et `explore` désactivés), workspace `/data/atelier`
+  (un dossier par compte), service OpenCode sur `127.0.0.1:4096`, portail sur
+  `portal_port` (4097). Les workflows et contrôles de version connaissent la
+  troisième app (versions, schéma, copies du CHANGELOG, rafraîchissements).
+  ADR: 0048.
+- **Wrappers `atelier` sans argument** : demande JSON dans le dossier de
+  session (`.atelier-request.json`, 2 Mio ; `.atelier-web-request.json`,
+  64 Kio), validée par `jq` avant Node puis déplacée/consommée ; création
+  `pptx` (PptxGenJS 4.0.1 épinglé), `chart`, `image` et `html`, rendu Chromium
+  sans JavaScript ni réseau (CSP `default-src 'none'`), accès web par
+  Cloudflare for Families (`1.1.1.3` / `1.0.0.3`), adresses publiques
+  uniquement, connexion épinglée, redirections revalidées, SafeSearch forcé
+  sur DuckDuckGo Lite ; `webfetch`/`websearch` refusés. ADR: 0049.
+- **Portail famille** : comptes `admin` (amorcé par `portal_admin_password`)
+  et membres à créer dans `/admin` (`lea`, `tom`, `maman` sur l'installation),
+  mots de passe scrypt, TOTP obligatoire avec 10 codes de secours à usage
+  unique, verrouillage par compte et par socket, sessions serveur/CSRF/Origine,
+  une session OpenCode par compte (agent `atelier` et dossier imposés), aucune
+  route de relais de l'API, admin lisant toutes les sessions et tous les
+  fichiers, galerie par personne (`O_NOFOLLOW`/`fstat`), journal
+  `/data/portal/auth.log`, PWA. ADR: 0050.
+- **`username: "opencode"` dans la configuration OpenCode générée** : clé
+  racine écrite par `run.sh` pour tous les profils, prérequis de la bascule
+  OpenCode 2.6.x pour les clients API Basic (`opencode-client`,
+  `opencode_assist`, `family-portal`), sans effet sur le pin 2.5.1. L'agent
+  `atelier` n'est fusionné qu'en mode famille. ADR: 0051.
+- **`Accept: application/json` sur les appels API** : en-tête ajouté aux appels
+  d'`opencode_assist` (`api.py`, `config_flow.py`) et déjà porté par le portail
+  famille, second prérequis OpenCode 2.6.x ; test hermétique
+  `scripts/test-assist-accept-header.py` exécuté en CI et assertion d'en-têtes
+  dans `scripts/test-family-portal.mjs`. Le composant HA n'étant pas dans
+  l'image, il doit être **redéployé** (`deploy/install-assist.sh` puis
+  redémarrage HA) avant la bascule 2.6.3. ADR: 0051.
+
+## 0.11.27
+
+- **`playwright` élargi aux captures visuelles locales** : le wrapper
+  `/etc/playwright-capture.sh` accepte désormais `deck` (implicite, comportement
+  historique), `page` (HTML, SVG, images ; Chromium local sans réseau), `pdf`
+  (Poppler `pdftoppm`, pages 1-based, 20 max) et `office` (`.pptx`/`.odp` via
+  LibreOffice headless isolé puis Poppler), par `/etc/playwright-capture.mjs`.
+  Chemins confinés au workspace (`realpath -e`, `.git` et symlinks sortants
+  refusés), sortie fixe `/share/opencode/captures/` pour `page`/`pdf`/`office`
+  (`deck` garde `shots/`), options bornées et validées avant Node, aucune URL
+  réseau (requêtes du contexte limitées à `file:` sous le workspace, `data:`,
+  `blob:`, `about:blank` ; popups routées et WebSockets coupés). Noms de sortie
+  discriminés par un hash du chemin réel. Motif : le scope limité au deck
+  obligeait à passer par `coder` pour toute autre capture locale. ADR: 0047.
+- **Image : Poppler et LibreOffice Impress** : `poppler-utils`,
+  `libreoffice-impress` et `fonts-dejavu-core` ajoutés à l'image (vérification
+  `pdftoppm -v` et `soffice --headless --version` au build) ; le script
+  `playwright-capture.mjs` est copié dans `/etc` et contrôlé par
+  `node --check`. L'orchestrateur route les captures locales (deck,
+  HTML/SVG/image, PDF, PPTX/ODP) vers `playwright`. ADR: 0047.
+
+## 0.11.26
+
+- **Agent `playwright` dédié aux captures locales** : un sous-agent `playwright`
+  (`mode: subagent`, `steps: 10`, modèle `opencode-go/deepseek-v4.1-flash#low`)
+  exécute seulement `/etc/playwright-capture.sh` — un seul `shell` allow ancré,
+  aucun `edit`, aucun outil MCP Home Assistant, `read`/`glob` bornés au
+  workspace avec les refus des chemins sensibles. Le wrapper n'accepte que
+  `--only <liste>`, `--no-mobile`, `--reduced-motion` et `-h`/`--help` ;
+  `--deck` et `--out` sont refusés, le deck et la sortie restent dans
+  `/share/opencode` (jamais `/config`). Option `playwright_agent_enabled`,
+  `true` par défaut dans les deux profils ; l'orchestrateur route les captures
+  vers `playwright`, pas `coder`.
+- **Node 22, Playwright 1.66.0 et Chromium dans l'image** : Node 22.24.0
+  épinglé par somme SHA256 par architecture, Playwright 1.66.0 installé dans
+  `/opt/playwright` avec un lien `/node_modules` pour `import('playwright')`,
+  Chromium et ses dépendances système sous `/opt/ms-playwright`
+  (`PLAYWRIGHT_BROWSERS_PATH`), vérification au build hors `/share`. Les
+  captures ne dépendent plus d'une installation manuelle. ADR: 0046.
+
+## 0.11.25
+
+- **L'orchestrateur rend les dashboards en capture** : `ha_get_dashboard_screenshot` (outil de lecture bêta de ha-mcp) rejoint sa surface, qui compte **seize** outils MCP de lecture nommés un par un ; largeur/hauteur, `full_page`, lots mobile/tablette/bureau, `wait_ms`, `theme`, `language`, formats d'image. Motif : la revue visuelle du 16/12 a montré les limites de `include_screenshot` (1280×800, anglais, sans attente) et l'API HTTP directe de Puppet impose un détour hors MCP. ADR: 0045.
+
+## 0.11.24
+
+- **`ha-writer` peut écrire la configuration d'un tableau de bord** : il reçoit
+  `ha_config_get_dashboard` et `ha_config_set_dashboard` (six outils) ;
+  `ha_config_set_dashboard` sort des policies `deny` (25 → 24) pour être accordé
+  à `ha-writer`, tandis que les trois frères `ha_config_delete_dashboard`,
+  `ha_config_set_dashboard_resource` et `ha_config_delete_dashboard_resource`
+  entrent dans `ha_write_policies` (24 → 27) ; le `deny` global des permissions
+  et son refus par défaut restent. Motif : la revue visuelle du 16/12 a produit
+  des corrections que seul un canal d'écriture MCP peut appliquer, les
+  dashboards étant en mode storage. ADR: 0044.
+
+## 0.11.23
+
+- **Second créneau de rafraîchissement** : le workflow passe à deux `cron` —
+  `12 5 * * 1` et `12 16 * * 1`. Motif mesuré le 14/12 : le déclencheur planifié
+  de 05:00 UTC n'a produit **aucun** run (constat à 19:40 heure locale, soit 14 h 40
+  après l'échéance), alors que celui du 07/12 était arrivé avec 11 h 34 de retard —
+  le planificateur est erratique sur ce dépôt. Le second passage est un no-op
+  silencieux dès que le pin a bougé. Réf. Q-16.
+
+## 0.11.22
+
+- **Le rafraîchissement hebdomadaire sort de l'heure ronde** : le `cron` passe de
+  `0 5 * * 1` à `12 5 * * 1`. Motif mesuré le 14/12 : le run planifié du 07/12 a
+  démarré à 16:34 UTC pour un déclencheur de 05:00, soit onze heures et demie de
+  retard, et GitHub documente des retards — voire des abandons — aux heures rondes.
+  Aucune autre modification du workflow. Réf. Q-16.
+
+## 0.11.21
+
+- **`memory-writer` peut committer `EXPLOITATION.md`** : la feuille d'exploitation
+  rejoint l'allowlist d'ADR-0034, et la gate documentaire la juge comme le plan —
+  ses affirmations sont des commandes. Motif : le 14/12, la correction de la route
+  `DELETE` des automations est restée non commitée, le wrapper la refusant et aucun
+  agent ne pouvant lancer `git` dans le workspace. ADR: 0042.
+- **L'orchestrateur lit les tableaux de bord** : `ha_config_get_dashboard` rejoint
+  sa surface, qui compte désormais **quinze** outils MCP de lecture nommés un par
+  un. Les quatre outils d'écriture voisins (`set_dashboard`,
+  `delete_dashboard`, `set_dashboard_resource`, `delete_dashboard_resource`)
+  restent sous le `deny` global. Motif : vérifier une carte, une vue ou un
+  `tap_action` demandait jusqu'ici une capture ou une réponse de l'utilisateur.
+  ADR: 0043.
+- **Budgets d'étapes lus sur la mesure** (déjà mergée par la PR #48) :
+  `docs-checker` 40, `reviewer` 24, `retrieval` 28, `github-writer` 30,
+  `git-writer` 16, `memory-writer` 6. `scripts/agent-step-stats.sh` rejoue la
+  mesure depuis l'API locale, `scripts/check-writer-agents.sh` asserte les six
+  valeurs, et `Lint` exécute le test. Premier passage de la règle d'ADR-0039.
+  ADR: 0040.
+
+## 0.11.20
+
+- **`opencode_version` is no longer mandatory**: `str` → `str?` in the schema of
+  both apps. The key stays in `options:` with `""`, and its meaning does not
+  change — an empty value follows the image pin (ADR-0037); only the asterisk
+  leaves the interface. `run.sh` and the `Pin and schema agree` check are
+  unchanged, on purpose. ADR: 0037.
+- **The OpenCode pin moves 2.5.0 → 2.5.1** in `OC_PIN` (`opencode_vscode/run.sh`).
+  Upstream `v2.5.1` is published and carries a SHA256 digest for both assets.
+  This is the first pin move since a configuration may leave the option empty,
+  so it is the first real test of that contract: the running version must move
+  without the option being touched. ADR: 0014.
+- **`memory-writer` no longer leaves the index staged when it fails**: once
+  `git add` has run and no commit was written, an `EXIT` trap removes the
+  allowlist paths from the index with `git restore --staged` (index only, never
+  `HEAD`). A failed cleanup is reported on stderr and does not change the exit
+  code. Motif: a documentation-gate refusal left the index staged, and the next
+  run was refused by `check_index_clean` — two manual `git reset` on 2026-12-13.
+  ADR: 0041.
+
+## 0.11.19
+
+- **Six réglages validés** : `REVIEW_GATE_AGENT` doit respecter
+  `[A-Za-z0-9][A-Za-z0-9._-]*` — la valeur part telle quelle à
+  `opencode run --agent` — et `REVIEW_GATE_NO_STAGE` n'accepte que `0` ou `1`.
+  Toute autre valeur est refusée avant tout appel au modèle, au lieu d'être
+  transmise ou ramenée à `0` en silence. L'échec fermé annoncé par ADR-0038
+  vaut donc pour les six réglages, comme l'énonce désormais l'en-tête de la
+  gate. `scripts/test-review-gate-verdict.sh` couvre les deux refus ((r17),
+  (r18)). Motif : le 13/12, la gate documentaire a refusé une entrée du plan qui
+  promettait plus que le code — l'en-tête disait « toute valeur invalide » alors
+  que deux réglages n'étaient pas validés. ADR: 0038.
+- **Contrat commun aux six réglages** : `REVIEW_GATE_AGENT`,
+  `REVIEW_GATE_VERDICT`, `REVIEW_GATE_PROMPT`, `REVIEW_GATE_RISKS`,
+  `REVIEW_GATE_RECEIPT_DIR` et `REVIEW_GATE_NO_STAGE` suivent tous la même
+  règle — **non posé** : le défaut s'applique ; **posé vide ou invalide** :
+  échec fermé, avant tout appel au modèle. Motif : la règle n'était uniforme que
+  sur deux réglages sur six, et c'est ce que la gate documentaire a relevé en
+  refusant une entrée du plan. ADR: 0038.
+
+## 0.11.18
+
+- **Budgets d'étapes relevés** : `docs-checker` 12 → 24, `reviewer` 12 → 16,
+  `git-writer` 6 → 12. Motif mesuré (Q-14) : sur une seule journée, « maximum
+  steps reached » a arrêté `git-writer` deux fois, `github-writer` une fois,
+  `docs-checker` trois fois et `reviewer` une fois, toujours avant le dernier
+  appel utile. `scripts/check-writer-agents.sh` asserte les trois valeurs lues
+  dans les JSON d'agents ; `DOCS.md` et `README.md` sont alignés. ADR: 0039.
+- **Périmètre de la gate documentaire précisé** :
+  `opencode_vscode/review-gate-docs-prompt.txt` gagne deux règles — une
+  affirmation d'état ou d'historique (date, version installée, hash de commit,
+  compteur, « vérifié le … ») ne se prouve pas par un fichier et n'est pas
+  jugée ; un chemin refusé par permission est signalé et n'est pas un constat
+  bloquant. Seules les affirmations de comportement restent bloquantes sans
+  preuve ; la règle d'ADR-0038 et la ligne de verdict ajoutée par la gate sont
+  inchangées. `scripts/check-writer-agents.sh` couvre les deux phrases.
+  ADR: 0039.
+
+## 0.11.17
+
+- **Gate paramétrée** : six réglages, chacun reproduisant le comportement
+  précédent par défaut — `REVIEW_GATE_AGENT` (`reviewer`),
+  `REVIEW_GATE_VERDICT` (`REVIEW_GATE`), `REVIEW_GATE_PROMPT` (prompt en dur),
+  `REVIEW_GATE_RISKS` (fichier livré ; `none` = aucun fichier joint),
+  `REVIEW_GATE_RECEIPT_DIR` (`.review-gate`) et `REVIEW_GATE_NO_STAGE` (`0`).
+  Marqueur invalide, répertoire absolu ou avec `..`, prompt ou liste de risques
+  illisibles : échec fermé. Sans variable posée, le diff, le prompt et le chemin
+  du reçu sont inchangés. `scripts/test-review-gate-verdict.sh` couvre les six
+  réglages et leurs refus. ADR: 0038.
+- **Gate mémoire** : `memory-writer` appelle la gate avant de committer avec
+  `docs-checker` et le marqueur `DOC_CHECK`, quand le diff stagé touche
+  `MEMORY/INDEX.md`, ou `PLAN-ADDON.md` dans §2/§3 ; le reçu vit sous
+  `.git/doccheck` et n'est jamais indexé ni commité (`REVIEW_GATE_NO_STAGE=1`).
+  Un commit limité à `MEMORY/eval/**` ou `MEMORY/QUESTIONS.md` n'est pas gaté ;
+  un refus laisse l'index stagé et n'écrit aucun commit. Coût : une invocation
+  de gate, jusqu'à deux passes de modèle en cas d'absence de verdict. Couvert
+  par `scripts/test-memory-writer.sh` (gate factice par l'ancre `GATE=`) et
+  `scripts/check-writer-agents.sh`. ADR: 0038.
+- **Fichier de prompt docs livré** : `opencode_vscode/review-gate-docs-prompt.txt`
+  est copié dans l'image en `/etc/review-gate-docs-prompt.txt` ; il ne porte pas
+  la ligne de verdict, que la gate ajoute avec le marqueur paramétré. ADR: 0038.
+
+## 0.11.16
+
+- **`opencode_version` vide suit le pin de l'image** : le défaut des deux profils passe à `""`, et le pin vit désormais à un seul endroit, `OC_PIN` dans `run.sh` ; une valeur explicite (`x.y.z`, `latest`) reste l'échappatoire. Une mise à jour de l'app déplace donc la version en service au lieu de laisser une valeur stockée figée. Migration : vider l'option une fois, puis redémarrer. ADR: 0037.
+- **CI** : « Pin and run.sh fallback agree » devient « Pin and schema agree » (schémas vides, `OC_PIN` semver), et `scripts/check-version-pin.sh` / `scripts/test-version-pin.sh` couvrent le contrat.
+- **Workflow** : le rafraîchissement hebdomadaire déplace `OC_PIN` dans `run.sh` au lieu d'écrire `opencode_version` dans les schémas.
+
+## 0.11.15
+
+- **`hardening_ask_config_edit` par défaut dans le profil rw** : l'option passe
+  à `true` dans `opencode_vscode/config.yaml` et reste à `false` en `_ro`, où le
+  montage `/config` est en lecture seule. La règle racine `edit /config/* ask`
+  (`opencode_vscode/run.sh`, ligne 683) couvre les agents sans règle propre ;
+  `coder` portait déjà la sienne. Avec `builtin_agents: read_only`, c'est une
+  seconde ligne de défense, pas la protection principale. ADR: 0035.
+- **Nouvelle option `builtin_agents`** (`full` par défaut, `read_only`), dans les
+  deux `config.yaml`, schéma `list(full|read_only)`. La fusion `run.sh` écrit
+  toujours `disabled` sur `build` et `general` : `true` en `read_only` (`build`
+  étend ses outils hors workspace par défaut et ne porte pas le `deny *` global
+  des agents de l'app ; `general` est un sous-agent à large accès), `false` en
+  `full`, ce qui efface un `true` résiduel d'un démarrage précédent. `plan` et
+  `explore` restent disponibles (lecture seule), ainsi que `compaction`, `title`
+  et `summary`, dont la documentation ne dit pas qu'ils acceptent `disabled`, et
+  qui ne reçoivent aucune clé. ADR: 0036.
+- `scripts/check-writer-agents.sh` vérifie les deux options, leur schéma et les
+  lignes de `run.sh` qui les appliquent ; `scripts/test-ha-write-permissions.sh`
+  couvre les deux valeurs (`.agents.build` et `.agents.general` à `disabled:
+  true` en `read_only`, à `disabled: false` en `full`, retour `read_only` →
+  `full` effaçant le `true`, `plan` et `explore` sans clé `disabled`).
+- **Correctif de la 0.11.14** : `opencode_vscode/memory-writer.sh` et
+  `scripts/test-memory-writer.sh` n'avaient pas été inclus dans le commit de
+  release. La 0.11.14 embarque donc un contrôle du `§` qui l'accepte dans le
+  seul sujet ; cette version le restreint au corps (après la première ligne) et
+  ajoute les deux cas de test correspondants. ADR: 0034.
+
+## 0.11.14
+
+- **Nouveau wrapper `memory-writer`** : chemin d'écriture git dédié à la
+  mémoire locale (`/share/opencode`), livré avec l'agent `memory-writer` (option
+  `memory_writer_agent_enabled`, `true` en profil standard, `false` en `_ro`) et
+  un seul `shell allow`, la commande **littérale**
+  `/etc/memory-writer.sh --message-file /tmp/opencode/memory-commit-msg.md` :
+  chemin de message fixe, agent sans `--dry-run`, et toute adjonction
+  (`; git push`, `$(id)`) rend la chaîne non correspondante et tombe sur le deny
+  global. ADR: 0034.
+- L'allowlist est fixe dans le script (`PLAN-ADDON.md`, `MEMORY/INDEX.md`,
+  `MEMORY/QUESTIONS.md`, `MEMORY/eval`) : aucune option de fichier, tout autre
+  chemin est refusé. Le wrapper refuse un distant, une branche autre que
+  `master`, un HEAD détaché, un index sale, un `.git` en fichier, un dépôt
+  imbriqué et un message sans `docs(memory):` ni §.
+- **Route `memory-writer`** : l'`orchestrator` peut adresser l'agent
+  (`subagent`, ressource `memory-writer`) ; la route est filtrée par
+  `gate_subagents` et disparaît quand `memory_writer_agent_enabled` est `false`.
+  ADR: 0034.
+- Sans réseau : aucun chemin de push, `git remote` seulement lu (et refusé s'il
+  apparaît) ; hooks neutralisés (`core.hooksPath=/dev/null`, `--no-verify`) et
+  config locale refusée (`filter.*`, `include`, `pager.*`, `credential.*`,
+  `core.*` exécutants, `core.worktree`), en plus de
+  `GIT_CONFIG_GLOBAL=/dev/null` et `GIT_CONFIG_NOSYSTEM=1`.
+- `scripts/test-memory-writer.sh` : 79 assertions (interface, préconditions,
+  allowlist, config locale, réseau absent, dry-run, hooks) ; exécuté par le job
+  `Writer agents gated`. `scripts/check-writer-agents.sh` vérifie l'agent, le
+  wrapper, l'image, l'option et la fusion `run.sh`.
+
+## 0.11.13
+
+- OpenCode: pinned default 2.4.5 → 2.5.0 (MCP connection pooling across
+  directories, stricter `plugin.use` for Git and URL wildcards; no config
+  migration in the upstream 2.5.0 release notes). ADR: 0014, 0018.
+- `run.sh`: the fallback version now equals the pinned default (2.5.0) instead
+  of trailing it at 2.4.4, so an `options.json` without the key no longer
+  installs a server older than the app ships. ADR: 0033.
+- `run.sh`: the comment on the `latest` channel no longer claims that
+  `/releases/latest` still designates the V1 line — measured false on
+  2026-12-09; picking the highest stable `v2.x` from the list is unchanged
+  (ADR-0017).
+- `DOCS.md`, `README.md`: the default is no longer written by hand; they point
+  at the pin in `config.yaml`, so a weekly refresh cannot leave them behind (a
+  version is computed, not written).
+- `.github/workflows/opencode-refresh.yml`: the weekly refresh moves the
+  `run.sh` fallback with the pin and refuses to run when they disagree;
+  `Lint` fails when the pin, the read-only app and the fallback diverge.
+
+## 0.11.12
+
+- **`coder` en `#high`** : essai borné en production, relevé du benchmark du
+  2026-12-09 (+1,7 % de qualité globale, +3,0 points sur les tests complexes,
+  sous la dispersion ; +16 % de raisonnement). La variante est portée par le
+  suffixe du modèle dans le fichier d'agent. Durée, mesure et critère de retour
+  sont dans l'ADR. ADR: 0032.
+
+## 0.11.11
+
+- OpenCode: pinned default 2.4.4 → 2.4.5. ADR: 0014, 0018.
+
+## 0.11.10
+
+- **Gate prompt**: the accepted-risk list leaves the prompt and becomes a
+  `--file`, always the last one (order: full diff, delta if any, risks). The
+  prompt drops to 87 words outside the file-order paragraph and keeps its four
+  rules, "Pas de style." and "N'écris aucun raisonnement sur le verdict." (in
+  the prompt since 0.11.2, unchanged). The test asserts the order, the number
+  of attached files, and the absence of the risk text from the prompt.
+  ADR 0031.
+- ADR: 0031.
+
+## 0.11.9
+
+- **`docs-checker` reads the workspace**: measured on 2026-12-06 — a
+  sub-agent's working directory is `/share/opencode`, so its files are
+  evaluated under the **relative** form, which no absolute allow covers: the
+  relative path, `./path` and the absolute path are all refused, while
+  `/share/ha-opencode` passes (the bare-directory forms added in 0.11.8 miss
+  that form too). `read *` and `glob *` replace the narrow allows, with 34
+  sensitive denies re-declared after them (project config,
+  absolute and relative, `.opencode`, `/config`, `/data`, `/etc`, `/proc`,
+  `/sys`, secrets, `.storage`, `.git`, `.env`) — the last match is a deny in the
+  check's model, and the runtime effect is confirmed after the install.
+  ADR-0025's intent is unchanged;
+  its implementation was wrong.
+- **The check knows its limit**: `scripts/check-writer-agents.sh` asserts the
+  deny order and the expected effect on ten paths, and states in the code that
+  its model compares strings and cannot represent the workspace-relative
+  evaluation — it proves the ordering, not the runtime.
+- ADR: 0025 (implementation corrected).
+
+## 0.11.8
+
+- **Shell rules are anchored**: measured on 2026-12-06 — `bash /etc/github-api.sh …` is refused while the same call unwrapped passes, and a `;`-appended segment refuses the whole line. `scripts/check-writer-agents.sh` models the anchor and asserts it in both directions; the "substring" claim of ADR-0002 and ADR-0005 is superseded. A copy of a wrapper at another path no longer matches; the arguments after the path stay unconstrained, which is what the wrappers' own validation holds. ADR 0030.
+- **`coder` destructive commands**: `git clean`, `restore`, `checkout --`, `reset`, and `git -c … commit/push` are refused and asserted — the class that can erase untracked files or commit around the wrapper.
+- **`docs-checker` reads the workspace**: the bare directory forms join the `/*` ones for `read`, `glob` and `external_directory` on both trees, with assertions on each; a fresh subagent could not read `/share/opencode` before this, and the runtime confirmation comes after the install.
+- ADR: 0030.
+
+## 0.11.7
+
+- **Review gate delta**: the receipt now carries a `blobs` map (path → index
+  blob). In `precommit` mode only, when a previous receipt — read from `HEAD`,
+  so an uncommitted one never counts — has one, the gate joins a second `--file`
+  holding only the paths whose blob changed, and the prompt asks for findings on
+  that delta except a manifest regression in the full diff. Hash, receipt and CI
+  still cover the full diff; `range` keeps a single `--file` and `delta: 0`, and
+  a path that leaves the change set is not in the delta (the previous receipt is
+  its only trace). ADR 0029.
+- **Orchestrator**: `opencode api get /api/config` is refused by a `shell` deny
+  placed after the allow, so the MCP URL and its token no longer reach a session
+  context. The check models the last-match order and asserts both directions.
+- **`github-writer`**: its prompt now states the rule that cost a round on
+  2026-12-06 — the wrapper is called alone, first word, with no `cd`, `env`,
+  `bash` prefix and no redirection. `scripts/check-writer-agents.sh` asserts the
+  sentence.
+- **`retrieval` surface**: the check now asserts its whole surface (no shell,
+  edit or subagent; `webfetch` on `https://*`, `websearch`, the four `*` allows,
+  the `.git` denies), instead of only the two denies.
+- **Session discipline**: one deliverable per turn, a fresh session past a size
+  threshold, `Esc` on a loop — in the `AGENTS.md` seed and in the workspace
+  instructions.
+- ADR: 0029.
+
+## 0.11.6
+
+- **`reviewer` reasoning budget**: pinned to
+  `opencode-go/deepseek-v4.1-flash#low`. On a frozen 0.11.4 diff, two
+  order-inverted pairs: duration 2.2–2.7× and reasoning tokens 2.7–3.2× lower,
+  four findings shared by the second pair, no blocking finding in any run. The
+  measurement proves the cost, not the sensitivity to blocking defects: none
+  occurred. ADR 0028.
+- **`REVIEW_GATE_RETRY` reaches the gate**: the wrapper captures it before the
+  environment sanitisation and passes it on, as it already did for
+  `REVIEW_GATE_TIMEOUT`; `0` disables the retry as documented since 0.11.4, and
+  an invalid value falls back to `1`.
+- **`merge` check narrowed**: `scripts/check-writer-agents.sh` no longer rejects
+  the word anywhere in `github-api.sh`; the assertion reads the usage block and
+  the subcommand dispatch, so a comment may say "merging stays human" while a
+  `merge)` label or a usage line still fails. The two new assertions read a
+  here-string, not a pipe (SC2337).
+- **ShellCheck in the image**: the image ships ShellCheck `v0.12.0`, the version
+  `Lint` pins, verified by SHA-256 per architecture, so a local run and the CI
+  agree. `hadolint` is clean on the added `RUN`.
+- **Agent surface test**: `scripts/check-writer-agents.sh` asserts the reviewer's
+  `model` and refuses `variant` or `request`, and asserts that neither
+  `config.yaml` carries `agent_reasoning_effort`.
+- ADR: 0028.
+
+## 0.11.5
+
+- **`reviewer` and the HA skill**: the reviewer may call `ha_get_skill_guide`,
+  the read-only MCP tool serving the `home-assistant-best-practices` skill; its
+  prompt asks for it only when the diff touches `/config` or a Home Assistant
+  YAML, and a failed call does not stop the review. One MCP action is allowed,
+  every other `ha-mcp_*` action stays denied; no shell, no edit, no subagent,
+  no web.
+- **Review gate timeout**: a timeout is not a missing verdict. A `rc 124`
+  fails closed at once, on a single attempt: the ceiling stays one
+  `REVIEW_GATE_TIMEOUT` (1800 s), not 2 × 1800.
+- **`last.json` records the verdict the gate reached**: the file is written for
+  each verdict outcome — `BLOCK`, `PASS` once the receipt is validated (and, in
+  `precommit` mode, staged), `verdict: null` when no verdict was produced, with
+  `reported` carrying the `PASS` the model announced but the gate refused,
+  including when the receipt could not be staged. Early exits (empty diff, gate
+  not run) write nothing, and so does an outcome where `.review-gate` cannot be
+  created. The rest of the format is unchanged.
+- **`.git` is not documentation**: `docs-checker`, `reviewer` and `retrieval`
+  deny reading `*/.git` and `*/.git/*`; neither `.git/config` nor the history
+  belongs to a documentation corpus. `scripts/check-writer-agents.sh` asserts
+  both denies for the three; `retrieval`'s wider surface is not asserted.
+- **Agent surface test**: `scripts/check-writer-agents.sh` asserts the
+  reviewer's surface — global deny first, exactly one `ha-mcp_` allow
+  (`ha_get_skill_guide`), `read`/`glob`/`skill`/`external_directory` unchanged,
+  no shell/edit/subagent/web.
+- ADR: 0027.
+
+## 0.11.4
+
+- **`docs-checker`**: a read-only subagent, behind `docs_checker_agent_enabled`
+  (default `true` in both apps), checks that every behavioural claim of a
+  modified document is proved by a `fichier:ligne` of code or configuration; a
+  missing proof is reported as `AUCUNE PREUVE`, and the answer ends with
+  `DOC_CHECK: PASS` or `DOC_CHECK: BLOCK`. `read`, `glob` and
+  `external_directory` are limited to `/share/opencode/*` and
+  `/share/ha-opencode/*`, with `/config/*`, `/data/*`, the secrets and
+  `.storage` denied; no shell, edit, MCP, web or subagent. The orchestrator runs
+  it after a documentation change and sends a `BLOCK` back to the `coder`; it
+  writes no receipt, the gate keeps the decision. The `coder` and the seeded
+  `AGENTS.md` carry the same rule: cite the line that proves a claim, or do not
+  write it.
+- **Review gate retry**: a missing verdict (empty output, invalid JSON, no
+  `REVIEW_GATE` line) gets one second attempt (`REVIEW_GATE_RETRY`, default
+  `1`; `0` disables) after 2 s, then fails closed. A present verdict ends the
+  loop: a `BLOCK` is never replayed, and a `PASS` with a non-zero exit code or
+  invalid JSON is refused, with no receipt.
+- **Gate status**: after the last attempt the gate writes
+  `.review-gate/last.json` (`{verdict, hash, session, at, attempts}`), now
+  git-ignored and never committed. The receipt, its hash and its format are
+  unchanged; CI recomputes the diff hash and checks the receipt.
+- **Merge stays human**: `github-api.sh` exposes `read`, `comment` and `pr`
+  only; the agent opens the pull request, merging into `main` stays a human
+  decision. `scripts/check-writer-agents.sh` asserts the absence of a `merge`
+  subcommand.
+- **Wrapper invocation**: the `git-writer` prompt asks for the wrapper to be
+  run from the session directory, without `cd` or `workdir`; the wrapper
+  enters the repository itself.
+- **Gate risks**: the accepted-risk list is now shipped as
+  `/etc/review-gate-risks.txt`, next to the image gate.
+- ADR: 0024, 0025, 0026.
+
+## 0.11.3
+
+- **Review gate prompt**: a finding now requires a line of the diff and a
+  concrete execution path; an unreachable hypothesis is not a finding and files
+  outside the diff are not read. After a full pass over the diff, when no finding
+  meets these conditions, the answer is PASS: the reviewer does not hunt for a
+  defect so that there is one. Unchanged: at most 8 findings, the mechanical
+  verdict rule (BLOCK if and only if at least one finding is `bloquant`, no
+  reasoning about the verdict) and the final `REVIEW_GATE:` line.
+- **Gate timeout**: the default moves from 1200 s to 1800 s
+  (`REVIEW_GATE_TIMEOUT`), aligned with the `git-writer` wrapper; the gate call
+  and its expiry message use the same value.
+- **`lint.yml`**: the bot-author check no longer pipes `printf` into `grep -q`
+  but uses a here-string. Under `set -uo pipefail` a producer killed by
+  `SIGPIPE` turned a match into a failure (the `SC2337` class of the 0.11.2
+  fix); the workflow holds no other `… | grep -q/-m/-L`.
+- **ShellCheck**: `ludeeus/action-shellcheck` now pins ShellCheck `v0.12.0`
+  through the action's `version` input, so CI judges with the same release as
+  the local checks.
+- **`git-writer`**: `check_file` also refuses a **regular file** named
+  `.review-gate`; the `.review-gate/*` pattern only covers a directory.
+- **Receipt-only commit**: after a successful commit, a second call stages
+  nothing (the named files are already committed), the gate runs the reviewer
+  again and adds its receipt. The wrapper now counts the staged entries that
+  belong to the requested files and refuses the commit when there is none
+  (`aucun fichier nomme n'est modifie : pas de commit (recu seul)`), instead of
+  publishing a commit that contains only a receipt.
+- **Tests**: `scripts/test-review-gate-verdict.sh` asserts statically on the
+  gate (perimeter and sufficiency sentences, `Maximum 8 constats`, timeout
+  1800); `scripts/test-git-writer.sh` covers the `.review-gate` file, the
+  push-only option refused as an unknown argument and the receipt-only second
+  call; `scripts/check-writer-agents.sh` checks the same bounds on the sources.
+- **Corrections to 0.11.2**: the push-only refusal is now exercised by the test
+  as that section announced, and the sentence claiming the reviewer prompt
+  states that the gate is the image copy is removed (it did not).
+  ADR: 0024.
+
+## 0.11.2
+
+- **Agents**: the app provisions two writer subagents, each behind its own option
+  (default `true` in the standard app, `false` in the read-only app):
+  **`git-writer`** is wrapper-only: its sole permission is a `shell` allow on
+  `/etc/git-writer.sh` (`/etc/git-writer.sh *`). `shell` rules match by
+  substring (DOCS, Security), so this is a guardrail, not an isolation boundary
+  (ADR-0020): the wrapper's validation is what counts, not the invocation path.
+  The agent has no `read`, `glob`,
+  `external_directory`, `skill` or `edit`, and no direct git. The wrapper
+  requires the repository to be **already** on the working branch — it creates
+  and switches no branch — and the requested branch to be the current branch; a
+  `main` or detached HEAD stops with an explicit message asking for
+  `git switch -c <name>` first. It refuses `main`
+  exactly (not `main-fix` or `domain-fix`), `HEAD`, `refs/...`, a leading `-`
+  and `..`, resolves each file under `/share/ha-opencode` and refuses `.git/`,
+  `.review-gate/`, `secrets.yaml`, `.git-credentials` and `.storage`; it stages
+  with `git --literal-pathspecs add --` (so `*`, `:` and `:(glob)*` are literal
+  paths, not pathspecs), runs the image gate `/etc/review-gate.sh precommit`
+  with `REVIEW_GATE_NO_REUSE=1` (timeout 1800; the repository
+  `scripts/review-gate.sh` only relays to the repository copy
+  `opencode_vscode/review-gate.sh` for the hook and CI, and the wrapper's image
+  constant is immutable only inside the container), and stops without a commit
+  unless the gate prints `review-gate: PASS`. It extracts the receipt **from this
+  run's gate output** (`review-gate: PASS (…) — .review-gate/<64 hex>.json`, by
+  `sed -n`) and stops if there is none; after the PASS it checks the whole staged
+  index with `git diff --cached --name-only -z`: only the named files plus
+  **that exact** receipt may be staged, otherwise it stops without a commit (a
+  pre-written `.review-gate/<other hash>.json` is refused). It then commits and
+  pushes `git push -u origin <branch>`; si `git push` échoue après le commit, le
+  commit reste local et le push se fait à la main ; le wrapper n'offre pas de
+  chemin de push seul, pour qu'aucun commit non gaté ne soit publié par l'agent.
+  It never builds
+  force, amend, reset, clean, remote, fetch, checkout, switch or a push to
+  `main`; `--dry-run` prints the commands. Both wrappers pin `#!/bin/bash -p` (never
+  `env`) and an absolute `PATH` including `/data/bin`: the `shell` allow matches
+  by substring, so `PATH=/tmp/x:$PATH /etc/git-writer.sh …` is accepted, and
+  `env` would otherwise resolve a fake `bash` (fake PASS) or a fake `curl`
+  (PAT copied). Just after the `PATH` pin, both wrappers **sanitise the
+  environment**: every exported variable except `PATH`/`PWD`/`SHLVL`/`OLDPWD`/`_`
+  is removed by enumeration (`compgen -e`), exported functions are dropped
+  (`compgen -A function`), `IFS` is reset, and `HOME` is fixed to `/data/home`
+  (the value `run.sh` exports), never read from the environment or from
+  `/etc/passwd`. This closes
+  `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_0`/`GIT_CONFIG_VALUE_0` (a
+  `credential.helper` played by `git credential fill`), `GIT_SSH_COMMAND`,
+  `XDG_CONFIG_HOME`, `GIT_DIR` and `GIT_WORK_TREE`; the `bash -p` shebang closes
+  `BASH_ENV`, `ENV` and the inherited functions before the first line, and
+  `LD_PRELOAD` stays out of a script's reach (ADR-0024).
+  `REVIEW_GATE_TIMEOUT` is captured before the sanitation (which erases it), so
+  the gate call and its dry-run print the timeout actually used.
+  The wanted variables are then set: `GIT_TERMINAL_PROMPT=0`,
+  `GIT_ASKPASS=/bin/false`, `SSH_ASKPASS=/bin/false`,
+  `SSH_ASKPASS_REQUIRE=never` and `GIT_CONFIG_NOSYSTEM=1`. The wrappers do not set
+  `GIT_CONFIG_GLOBAL`; if it is inherited, it is removed, so git uses
+  `$HOME/.gitconfig` and `~/.git-credentials`. `github-writer` has no `skill`. **`github-writer`** calls only
+  `/etc/github-api.sh` (`/etc/github-api.sh *`) to read, comment or
+  open a pull request; the repository allowlist is `Edenglish92/ha-opencode`,
+  `--dry-run` is the default and `--apply` explicit, a read path containing `%`
+  is refused (encoded traversal), the body must live under `/share/opencode` or
+  `/tmp/opencode` and is refused as a secret if named `secrets.yaml`,
+  `.git-credentials` or under `.storage`. Its `read` covers
+  `/share/opencode/*` and `/tmp/opencode/*` because the comment/PR body path is
+  free (no `read *`, no `glob`); explicit
+  denies follow the allows (`/config/*`, `/data/*`, `*secrets.yaml`,
+  `*/.storage`, `*/.storage/*`, `*/.git-credentials`,
+  `/data/home/.git-credentials`), so `/etc` and `/proc` are refused too — not
+  an isolation boundary. The
+  orchestrator routes commit/push to `git-writer` and
+  GitHub operations to `github-writer`; the `coder` no longer commits.
+  ADR: 0024.
+- **Writer bounds**: the index check runs with `git diff --cached --no-renames`
+  (a staged rename cannot hide a refused path); `.git` is refused as a file or
+  as a directory; the repository and body roots are resolved with `realpath`
+  before comparison; API calls are bounded to `--connect-timeout 10 --max-time
+  60` and the push to `timeout 120`.
+- **Wrappers**: `/etc/git-writer.sh`, `/etc/github-api.sh` and the review gate
+  `/etc/review-gate.sh` ship in the image (not in the workspace). Both wrappers
+  pin `#!/bin/bash -p` and export
+  `PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/data/bin`
+  (`opencode` lives in `/data/bin`), so a `PATH=` prefix accepted by the
+  substring `shell` rule cannot resolve a fake `bash`, `git` or `curl`. Both
+  neutralise askpass with `GIT_ASKPASS=/bin/false`, `SSH_ASKPASS=/bin/false` and
+  `SSH_ASKPASS_REQUIRE=never`: `GIT_TERMINAL_PROMPT=0` alone does not block a
+  configured askpass. The GitHub
+  wrapper reads the PAT with `git credential fill` and sends it to `curl` on
+  stdin (`-H @-`), never in `argv`, a file, a log or the model context; a missing
+  credential is a clear error, not a prompt. It
+  is the only authenticated **GitHub API** path; the git wrapper lets `git` use
+  the credential helper for `git push` (the gate does its own fetch), and
+  `retrieval` keeps `webfetch` for public content. Residual: the PAT still lives
+  in the app credential store and the wrappers run as the app user;
+  `~/.git-credentials` stays denied to the agent shell and to `github-writer`'s
+  read. Accepted risk: `LD_PRELOAD` and any code run as the app user are out of
+  scope (ADR-0020, ADR-0024) — `bash -p` closes `BASH_ENV`/`ENV`/inherited
+  functions, not a loader.
+- Disabling `git_writer_agent_enabled` or `github_writer_agent_enabled` removes
+  the agent key at the next start; the wrappers stay unused. The read-only app
+  ships both at `false`.
+- **Tests**: `scripts/check-writer-agents.sh` checks the wrapper-only bounds, the
+  documented `shell` substring semantics (a same-named copy elsewhere is
+  accepted, ADR-0020), the shebang/PATH pinning and the askpass neutralisation of
+  both wrappers, `REVIEW_GATE_NO_REUSE` and the receipt extraction, the `read`
+  allowlists of `github-writer` and the denied paths (`/etc/passwd`,
+  `/proc/self/environ`, `/data/x`, `/config/secrets.yaml`), the `COPY`/`chmod`
+  lines of the image gate and wrappers and the
+  option defaults; `scripts/test-git-writer.sh` exercises the dry-run
+  (`--literal-pathspecs`), the branch refusals (`main`, `HEAD`, `refs/...`,
+  `feat/../x`), the branch prerequisite (current `main` or detached HEAD) and
+  acceptances (`main-fix`, `domain-fix`), the file refusals
+  in a temporary repository so `secrets.yaml`, `.git-credentials`, `.storage/x`
+  and `.review-gate/x` fail with `fichier interdit` rather than `hors depot`,
+  the removed push-only option refused as an unknown argument, a nominal gate
+  whose receipt is bound to the output (the wrapper commits and pushes to a
+  local `origin`), a hostile `PATH` where a fake `bash`/`git`/`curl` is never
+  called and where a gate that prints a PASS without a receipt stops the wrapper
+  (`PASS sans recu identifiable`), and a
+  pre-written `.review-gate/<hash>.json` that `check_index` refuses;
+  `scripts/test-github-api.sh` covers the dry-run, the repository/path/body
+  allowlists, the encoded-path refusal, a `.git-credentials` body refused as a
+  secret, the missing-credential error with no askpass in its environment, a
+  hostile askpass that must stay uncalled, a hostile `PATH` where a fake
+  `bash`/`git`/`curl` is never called, an environment-sanitation case
+  (`GIT_CONFIG_*`, `GIT_SSH_COMMAND`, `HOME`, `XDG_CONFIG_HOME`, `GIT_DIR`,
+  `GIT_WORK_TREE`, `BASH_ENV` injected: a fake `git` records its environment, no
+  hostile variable reaches it and `HOME` is exactly `/data/home`, and a real
+  `BASH_ENV` file that would write a marker is ignored because the wrapper is
+  run directly under `bash -p`; `LD_PRELOAD` is out of scope, ADR-0024), and a
+  nominal `--apply` where the fake token is on curl's stdin but absent from its
+  argv and from stdout/stderr. The `reviewer` accepted-risks prompt lists the
+  wrappers as filters, not an isolation boundary (ADR-0020). `main` branch
+  protection
+  remains the final barrier; the wrapper's branch checks and `push -u origin`
+  are the second.
+  Verify after install: `/api/agent` shows both agents; `git-writer` refuses a
+  branch that is not current, `main`, `HEAD`, `refs/...`, `..` and a file outside
+  the repository; a failed push leaves the commit local and the human pushes by
+  hand (no push-only path);
+  `github-writer` dry-runs a check-runs read and comments only
+  after `--apply`; the PAT appears in neither the session, a file nor `ps`.
+- **Review gate**: the `reviewer` verdict is mechanical. The agent defines the
+  three severities (`bloquant` = a written guarantee is violated *and* the path
+  is reachable without already holding write access or code execution in the
+  container; `à corriger` = a real gap with no demonstrable exploit in this
+  model; `mineur` = documentation, test or wording), runs a single pass (classify
+  once, apply the rule, stop — no re-evaluation of the verdict, no reasoning
+  about what the user expects) and is capped at 8 findings, 3 lines each. The
+  gate prompt keeps a short opening and at most six one-line accepted risks that
+  point to the ADRs instead of describing the mechanisms, then states the rule:
+  BLOCK if and only if at least one finding is `bloquant`, otherwise PASS. The
+  gate now prints `revue expiree (timeout Ns)` on exit 124 and, on a BLOCK whose
+  text contains no `bloquant`, `BLOCK sans constat bloquant (regle de verdict non
+  respectee)`; both stay fail-closed. `scripts/test-review-gate-verdict.sh`
+  covers the parser hermetically (fake `opencode` on `PATH`, temporary
+  repository): PASS writes a receipt, BLOCK with and without a `bloquant`
+  finding, and a timeout.
+- **ShellCheck**: un `PASS` de la gate pouvait être lu comme un échec (`SC2337`,
+  `pipefail` + `grep -q`) : les pipelines `grep -q`/`-Fq`/`-Fxq` de
+  `git-writer.sh`, `scripts/check-writer-agents.sh` et
+  `scripts/test-git-writer.sh` lisent maintenant une here-string, donc un
+  producteur tué par `SIGPIPE` ne transforme plus une correspondance en erreur.
+
+## 0.11.1
+
+- **Security**: every `ha-mcp` write tool is denied globally. `plan`, `build` and
+  user agents keep the reads (`ha_get_*`, `ha_config_get_*`, `ha_config_list_*`,
+  `ha_list_*`, `ha_search`, `ha_eval_template`) but can no longer call a service,
+  set an integration or reload the core by default, directly or through Code
+  Mode; an agent that explicitly re-allows `ha_call_service` overrides it; the
+  25 named write tools are held by non-overridable policies; a future write
+  tool is refused by default by the global permission, but an agent `allow` can
+  reopen it until it is added to the policies. `ha-writer` re-allows
+  `ha_call_service` and remains the shipped HA write path. ADR: 0023.
+  Verify after install: `plan` refuses `ha_call_service`; `ha-writer` still
+  performs an approved service call (the CI checks the emitted rules, not the
+  runtime order); an agent that explicitly allows `ha_set_integration` is still
+  refused (policy layer). In the read-only app, `ha-writer` is disabled by
+  default; enable `ha_writer_agent_enabled` to restore the service-call path.
+- Disabling `hardening_deny_secrets`, `hardening_ask_shell` or
+  `hardening_ask_config_edit` stops writing its rules; the rules already
+  written stay in `opencode.json` and must be removed manually (an identical
+  user rule cannot be told apart). For `hardening_ask_shell`, the root
+  `shell * ask` stays; the `orchestrator`/`coder` conversion is re-evaluated at
+  each start and disappears with the option (their definitions are rewritten
+  from the image).
+
+## 0.11.0
+
+- The app provisions an optional **`orchestrator`** primary and two execution
+  subagents: **`coder`** (edits code, scripts and YAML; `/config` edits ask;
+  shell allowed) and **`ha-writer`** (one approved `ha_call_service`, no edit).
+  The orchestrator routes search to `retrieval`, review to `reviewer`, writes to
+  `coder` and HA actions to `ha-writer`; it does not use edit or a service call
+  (its diagnostic shell is a filter), asks before an action, and verifies a
+  subagent claim by reading. Each has its own option
+  (default `true` in the standard app; the read-only app ships `coder` and
+  `ha-writer` disabled); the app default agent remains `plan` — set
+  `default_agent: orchestrator` to use it. The seeded `AGENTS.md` mentions the
+  three. The orchestrator reads integration entries (`ha_get_integration`) but
+  not their configuration: an entry reload goes through `ha-writer` and
+  `homeassistant.reload_config_entry`, and changing an integration's debug log
+  level stays a user click. ADR: 0020.
+- Repository: a **review gate**. A local pre-commit hook runs `reviewer` on the
+  branch diff against its merge-base and fails closed: it blocks on a
+  `REVIEW_GATE: BLOCK` verdict, a missing marker, an unavailable reviewer or an
+  invalid receipt, and only a `PASS` carrying a reviewer session writes a
+  receipt under `.review-gate/`. The `Review gate` CI job requires a receipt
+  whose hash matches the pull request diff; `--no-verify` bypasses the hook
+  locally but not CI. Automated pull requests (Dependabot, refresh workflows)
+  are excluded; their review remains the maintainer's. ADR: 0021.
+- The **`retrieval`** helper reads the public web through `webfetch` (`https://`
+  only) and `websearch`: it can open a public PR, an issue or a documentation URL
+  and cite it. Web content is untrusted; private GitHub content needs the
+  authenticated wrapper (planned, separate). ADR: 0022.
+- With **`hardening_ask_shell`**, the app poses a **global** `shell *` ask rule,
+  which covers `plan`, `build` and any agent without a shell rule. The shell
+  `allow` rules of `orchestrator` and `coder` are turned into `ask`; their `deny`
+  rules stay after and win, so an orchestrator command outside its whitelist
+  stays denied. User agents are not modified, and nothing persists when the
+  option is turned off.
+
+## 0.10.0
+
+- Two read-only helper agents are now provisioned with the app, like `assist`:
+  **`retrieval`** (documentary and configuration search: `read`, `glob`,
+  `skill`, `external_directory`; no shell, edit, MCP or subagents) and
+  **`reviewer`** (adversarial review on a fixed corpus, `steps: 12`, reads only
+  the named files). They are controlled by `retrieval_agent_enabled` and
+  `reviewer_agent_enabled` (default `true`); disabling removes only the matching
+  key. A subagent report is a claim, verified by the parent, and the seeded
+  `AGENTS.md` carries the delegation and review rules. ADR: 0019.
+
+## 0.9.12
+
+- New weekly workflow **OpenCode refresh**: it resolves the highest stable
+  `v2.x` release, and when it differs from the pinned default it opens a pull
+  request that moves `opencode_version`, bumps the app patch version and adds
+  the CHANGELOG section — merged once Lint is green, like the monthly refresh.
+  The app stays pinned: only the pull request is automatic. It refuses a
+  release without an asset digest, never downgrades on its own, and an explicit
+  `workflow_dispatch` version is the rollback path. ADR: 0018.
+
+## 0.9.11
+
+- OpenCode: the pinned default moves from 2.3.0 to **2.4.4** (published
+  2026-12-03); 2.3.1, 2.3.2 and the 2.4.0 → 2.4.3 releases were never installed.
+  ADR: 0014.
+- Fix `opencode_version: latest`: it queried `/releases/latest`, which still
+  points at the V1 line (v1.19.6), so `latest` would have **downgraded** the
+  install instead of updating it. It now takes the highest stable `v2.x`
+  release from the release list and keeps that release's asset digest, so the
+  version and the checksum can no longer come from two different releases.
+  ADR: 0017.
+
+## 0.9.10
+
+- Monthly refresh: image rebuilt from the Debian base and current packages. ADR: 0016.
+
+## 0.9.9
+
+- Docs: fifteen **architecture decision records** now live in `docs/adr/`.
+  Each one states the context, the decision, its consequences and how to roll
+  it back — from the hardening rules to the release chain.
+- Docs: `DOCS.md` for both apps, and the store descriptions, are now in
+  English.
+
+## 0.9.8
+
+- Fix `opencode-pair` and `opencode-client` failing with "Server at
+  http://127.0.0.1:4096 requires a password; set OPENCODE_PASSWORD". Both
+  wrappers sourced the client env file but did not export
+  `OPENCODE_PASSWORD`, so the CLI could not authenticate when connecting
+  with `--server`. They now export it, falling back to
+  `OPENCODE_SERVER_PASSWORD` for older env files.
+
+## 0.9.7
+
+- Each architecture now publishes a signed **SPDX SBOM** and a build
+  **provenance** attestation (repository, commit, workflow, base image), using
+  cosign keyless like the image signatures.
+- CI verifies both attestation types before creating the release.
+- Docs: verify or download the SBOM and the provenance.
+
+## 0.9.6
+
+- Every image is now signed with **cosign keyless** (Sigstore): each
+  architecture and the multi-arch index. CI verifies the signatures before
+  publishing the release, so an unsigned tag cannot be released.
+- The base image reference and digest are recorded as OCI labels
+  (`org.opencontainers.image.base.name` and `.digest`) for traceability.
+- Docs: how to verify an image, and what the signature guarantees (and does
+  not: the Supervisor does not check it at install time).
+
+## 0.9.5
+
+- Fix the timeout path of `opencode_assist`: a timed-out turn left the OpenCode
+  session cached and busy, so the next question could hit a 409. The session is
+  now forgotten and deleted best-effort, and a 409 on prompt creates a fresh
+  session and retries once.
+
+## 0.9.4
+
+- New Home Assistant integration **`opencode_assist`**: a `conversation` agent
+  that forwards Assist turns to the dedicated OpenCode `assist` agent. One
+  OpenCode session per HA conversation (6 h TTL), Basic auth, response timeout,
+  administrators only by default, configurable directory and allowed user IDs.
+- Deployed with `deploy/install-assist.sh` (`--check`, `--uninstall`). The app
+  does not install it: it writes to `/config`, and Home Assistant must be
+  restarted. The read-only app cannot deploy it from inside the container.
+- The component version is checked against the app version in CI, and its Python
+  syntax and JSON files are validated.
+- Docs: install, options, failure modes.
+
+## 0.9.3
+
+- The `assist` agent now runs on **Claude Haiku 5.5**. Assist answers are short
+  and tool loops are few, so a fast, concise model fits better; Haiku is no
+  longer overridden by `default_model`, which stays the coding agent's model.
+- Docs: the Assist model is independent from `default_model`.
+
+## 0.9.2
+
+- Fix: the workspace shell patterns are broadened to `*.opencode*`, so
+  `ls .opencode` — the directory itself, with no child path — is refused. The
+  0.9.1 pattern required a slash after the name, which still let the agent list
+  the folder's entries.
+- The former pattern stays in the managed list for pruning only, so it is
+  removed from the configuration instead of lingering.
+- Rule count unchanged; read/edit rules untouched.
+
+## 0.9.1
+
+- Fix: the workspace rules (`opencode.json`, `opencode.jsonc`, `.opencode/`) are
+  now also emitted in **relative** form. A session opened in `/share/opencode`
+  matches an internal file against its location-relative path, so the absolute
+  rules introduced in 0.8.7/0.8.8 never applied: the agent could still read and
+  rewrite its own instructions. Measured on a fresh session, which read
+  `.opencode/skills/.../SKILL.md` without being stopped.
+- The shell patterns follow (`*opencode.json*`, `*.opencode/*`), since shell
+  matching works on the raw command text.
+- Both forms are kept, so the rule also holds for a session opened outside the
+  workspace: relative matches internal paths, absolute matches external ones.
+
+## 0.9.0
+
+- New **`assist` agent**, provisioned by `run.sh` from `config/assist-agent.json`
+  (copied into the image): a read-only Home Assistant assistant with a global
+  `deny`, an allowlist of 13 read-only `ha-mcp` tools, and a short French prompt.
+  It can be selected in OpenCode and driven with `opencode run --agent assist`.
+- New option `assist_agent_enabled` (default `true`). The app owns the
+  `agents.assist` key: rewritten at every start, removed when disabled; other
+  agents are preserved.
+- The agent model follows `default_model` when it is set.
+- CI validates `config/assist-agent.json`.
+- Docs: the agent, its scope, and the fact that the Home Assistant conversation
+  integration is delivered separately.
+
+## 0.8.10
+
+- New `/app.version` written at build time from the Home Assistant builder's
+  `BUILD_VERSION`, and copied to `~/.app-version` at start. It tells the version
+  actually running apart from the one in the repository — reading
+  `config.yaml` was not enough, and a version file is one line instead of an
+  exported variable inherited by every process.
+- The seeded `AGENTS.md` now opens with "before acting": read `PLAN-ADDON.md`
+  §1/§5 for the project state, `ROTATION-SECRETS.md` §2/§3 before touching a
+  secret, and the CHANGELOG before publishing. Same rule in the workspace copy.
+- New `scripts/etat.sh` (workspace): one-shot snapshot of the installed and
+  repository versions, CHANGELOG consistency, repository state, rule counts and
+  the workspace shell-rule duplicate guard.
+- CI: the first CHANGELOG section must match `config.yaml`, so a release can no
+  longer be born without notes.
+
+## 0.8.9
+
+- Fix: the two workspace shell rules (`*/share/opencode/opencode.json*` and
+  `*/share/opencode/.opencode/*`) are now declared in the managed list, so they
+  are pruned before being rewritten. They were emitted in the deny block only,
+  which meant **one extra copy at every start** — two copies after two
+  restarts, four after four. An existing duplicate is removed at the next start,
+  since the rule is now recognised.
+- Nothing changes functionally: the same paths stay refused.
+
+## 0.8.8
+
+- Security: `/share/opencode/.opencode/` is refused in read and write, in
+  `permissions` and in the non-overridable `policies`. That directory holds the
+  project's skills — instructions injected into the agent's own context at the
+  next start — so writing there was a way to modify its instruction surface. The
+  runtime still loads them: the deny only covers the tools.
+- Docs: the reason, and what it costs (the agent can no longer author a skill in
+  the workspace; you still can).
+
+## 0.8.7
+
+- Security: the workspace project configuration (`/share/opencode/opencode.json`
+  and `opencode.jsonc`) is refused in read and write, through `permissions` and
+  the non-overridable `policies`. That was the only path by which the assistant
+  could author the configuration loader's input, where a `{file:…}` substitution
+  loads a file — a secret — into the system prompt, bypassing every tool rule.
+- Security: the app no longer exports `OPENCODE_PASSWORD`. The variable was
+  inherited by the managed service and then by the tools' shell, where it could
+  be read; nothing else in `run.sh` used it. This reduces the surface rather
+  than closing it: `opencode service get password` still returns the stored
+  value, so a shell that shares the server's identity can always recover it.
+- Security: log redaction no longer carries the password or the MCP URL in the
+  arguments of a long-lived `sed`. The substitution script goes to a mode-600
+  file, is read with `sed -f`, then deleted.
+- Downloads require a published checksum: an archive without one is refused
+  instead of installed unverified. Consequence: if the vendor metadata cannot be
+  fetched at first start, the binary is not installed and the app stops with an
+  explicit message.
+- Docs: the three behaviours above, and why they narrow the shared-root exposure
+  without pretending to remove it.
+
+## 0.8.6
+
+- New option `hardening_deny_paths`: a list of absolute paths refused in read
+  and write, for secrets that live outside `secrets.yaml` — a Zigbee2MQTT
+  `configuration.yaml`, an ESPHome `secrets.yaml`. Each path gets `read`/`edit`
+  denies in `permissions`, the matching non-overridable `tool.use` policies, and
+  a shell pattern on the literal path. Non-absolute entries are reported and
+  ignored.
+- The app records the paths it applied in `.ha-opencode-extra-paths.json`
+  (mode `600`, under `/data`), so removing a path from the option also removes
+  its rules at the next start. Without that memory the old denies would stay
+  active and invisible, silently blocking a file the option no longer mentions.
+- Docs: the option, why it complements moving a secret out of `/config` rather
+  than replacing it, and its limits (a shell path relative to `cd`, a glob, or a
+  symlink still bypasses the literal shell pattern).
+
+## 0.8.5
+
+- Security: the downloaded binaries are verified before extraction. OpenCode is
+  checked against the `sha256` digest GitHub publishes for its release asset,
+  and the VS Code CLI against the `sha256hash` of the VS Code update API. A
+  mismatch rejects the archive and keeps the installed binary; on a first
+  install it stops the app. Archives are no longer extracted unverified as
+  root.
+- CI: every GitHub Action is pinned by commit SHA instead of a mutable tag
+  (Dependabot still updates them).
+- Startup: the service is probed for up to 30 seconds instead of a fixed 3, so
+  a slow start no longer races with the `serve` fallback on the same port.
+- Logs: the app log mirror starts at `tail -n 0`, so a restart no longer
+  replays the whole `opencode.log` history into the app log. The full history
+  stays in the file.
+- Docs: integrity checks, the new log behaviour, and troubleshooting rows.
+
+## 0.8.4
+
+- Security: the critical denies are now written twice — as `permissions` for the
+  interactive `ask`, and as **`policies`** (`tool.use`) for the hard `deny`.
+  Policies are evaluated after every other rule and after saved approvals, and
+  they can never grant, so a project-level `opencode.json` written by the
+  assistant can no longer widen them.
+- Security: `grep` is denied under `hardening_deny_secrets`. Its permission
+  resource is the search pattern, not the path, so a path-based rule never
+  applied and the tool could pull `secrets.yaml` values into the model context.
+- Security: an invalid `opencode.json` is no longer ignored. It is kept as
+  `opencode.json.invalide.<date>` and replaced by a clean file; a failed rewrite
+  now stops the app instead of running without rules.
+- Security: the app log mirror is filtered on the fly (API password and MCP
+  URL), not only cleaned at start; `jq` receives the password and the MCP URL
+  through a mode-600 file instead of the process command line; a malformed
+  `ha_mcp_url` is rejected before it can reach the logs; a failed
+  `service start` is reported instead of being swallowed.
+- Docs: **new "What these rules do not protect" section**. Permissions are a
+  guardrail against accidents, not a confidentiality boundary: a symlink in the
+  workspace reads through a `deny`, `glob` lists names, `shell` rules are
+  substring filters, and the read-only app protects integrity only. A secret
+  that reached the model must be rotated.
+
+## 0.8.3
+
+- CI: the monthly refresh now triggers the release chain explicitly. A commit
+  pushed with `GITHUB_TOKEN` does not start workflows, so the version bump used
+  to leave the Supervisor offering a version whose image was never published.
+  The chain is now bump → Lint → Build on the same commit; a manual Build run
+  is accepted only for a commit that already has a successful Lint run, and a
+  final job fails if the version tag is missing from the registry.
+- Security: `opencode_password` must now be at least 16 characters long; the
+  app refuses to start otherwise. **Breaking** for an existing shorter value.
+- Security: `hardening_deny_secrets` now denies **reading** `secrets.yaml` and
+  `.storage/*` (it only asked for confirmation before) and denies reading
+  `/data`, which holds the API password, the MCP token and the tunnel
+  authentication. Shell commands aimed at the app's credential files
+  (`~/.config/opencode`, `~/.local/share/opencode`, `~/.vscode/cli`,
+  `~/.copilot`, `~/.git-credentials`, `~/.opencode-client.env`,
+  `~/.bash_history`, `/data/options.json`) are denied too. `~/.opencode/plan`
+  stays readable so the Plan agent can reload its own plan.
+- Docs: pairing window of the VS Code tunnel device code, updated permission
+  list, and the real release chain.
+
+## 0.8.2
+
+- Security: the API password is no longer passed as a CLI argument, so it is
+  no longer written to `opencode.log`. The service configuration is written
+  directly to `service.json` (mode `600`), and historical occurrences of the
+  password in the service log are redacted at start.
+- New option `install_opencode_extension` (default `true`): install the OpenCode
+  V2 VS Code extension into the server on first start if missing.
+- Docs: password handling, extension installation and troubleshooting.
+
+## 0.8.1
+
+- `hardening_deny_secrets` also denies shell commands that mention
+  `secrets.yaml` or `.storage` (targeted and best-effort; `/data` stays
+  covered by the `edit` tool only, since the OpenCode binary lives there).
+- Docs: permissions are per tool; what the shell rules do and do not cover.
+- App icons (`icon.png`, `logo.png`).
+
+## 0.8.0
+
+- Second app `opencode_vscode_ro`: same image and version, `/config` mounted
+  read-only. Both apps can be installed side by side.
+- New options: `default_agent`, `default_model`, `hardening_deny_secrets`,
+  `hardening_ask_config_edit`, `hardening_ask_shell`, `seed_agents_md`.
+- `run.sh`: managed OpenCode permission rules rewritten at every start
+  (rules targeting other actions or paths are preserved), optional `AGENTS.md`
+  seeding when the file is missing, default agent/model merged without
+  overwriting other keys.
+- Docs: four-layer hardening model, profiles table, managed permissions,
+  HA-MCP pointer, explicit note that `AGENTS.md` is advisory.
+- CI: lint both apps and check that versions match; the monthly refresh bumps
+  both `config.yaml` files.
+
+## 0.6.1
+
+- README, LICENSE (MIT) and CI workflows.
+- `DOCS.md`: managed service wording (no more `opencode serve`).
+
+## 0.6.0
+
+- Name without the "POC" suffix.
+- Managed OpenCode service (`0.0.0.0:4096`) with watchdog and log mirroring.
+- `opencode-pair` helper (API-based pairing) and hardened client wrapper.
+- UTF-8 locale, `OPENCODE_PASSWORD` exported for CLI commands.
+- VS Code machine settings created on first start (no automatic port forwarding).
+
+## 0.5.0
+
+- `/config` mounted read-write.
+
+## 0.4.0
+
+- Optional `ha_mcp_url` (remote MCP) with targeted merge into the OpenCode config.
+- `public_url` option for pairing links.
+
+## 0.3.0
+
+- `opencode_password` option (required), `DOCS.md`.
+
+## 0.2.0
+
+- OpenCode server added alongside the VS Code tunnel.
+
+## 0.1.0
+
+- Initial POC: VS Code tunnel only.

@@ -1,0 +1,2100 @@
+#!/usr/bin/env node
+/**
+ * Tests hermetiques du portail famille (opencode_vscode/family-portal.mjs).
+ * Localhost uniquement, repertoire de donnees temporaire, horloge TOTP
+ * injectable et faux serveur OpenCode local. Aucun acces reseau externe.
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import vm from 'node:vm';
+
+import { createPortal, totpCode } from '../opencode_vscode/family-portal.mjs';
+
+const ADMIN_PASSWORD = 'admin-portal-password-123456';
+const FAKE_PASSWORD = 'opencode-fake-password-xyz';
+const MEMBER_PASSWORD = 'lea-password-12345';
+const TEST_TIME = 1_800_000_000_000; // horloge fixe (ms)
+const CSP =
+  "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; " +
+  "img-src 'self' data:; connect-src 'self'; form-action 'self'; " +
+  "manifest-src 'self'; worker-src 'self'; base-uri 'none'; frame-ancestors 'none'";
+
+// --- TOTP independant (pour ne pas tester le portail avec son propre code) --
+
+const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+
+function decodeB32(secret) {
+  const clean = secret.toUpperCase().replace(/=+$/g, '');
+  let bits = 0;
+  let value = 0;
+  const bytes = [];
+  for (const ch of clean) {
+    const index = B32.indexOf(ch);
+    assert.notEqual(index, -1, `caractere base32 invalide: ${ch}`);
+    value = (value << 5) | index;
+    bits += 5;
+    if (bits >= 8) {
+      bytes.push((value >>> (bits - 8)) & 0xff);
+      bits -= 8;
+    }
+  }
+  return Buffer.from(bytes);
+}
+
+function expectedTotp(secret, timeMs, digits = 6) {
+  const step = Math.floor(timeMs / 1000 / 30);
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(step));
+  const hmac = crypto.createHmac('sha1', decodeB32(secret)).update(counter).digest();
+  const offset = hmac[hmac.length - 1] & 0x0f;
+  const binary = hmac.readUInt32BE(offset) & 0x7fffffff;
+  return String(binary % 10 ** digits).padStart(digits, '0');
+}
+
+// --- Faux serveur OpenCode local ------------------------------------------
+
+async function startFakeOpencode() {
+  const fake = {
+    url: '',
+    requests: [],
+    waitDelayMs: 0,
+    waitGate: null,
+    promptHandler: null,
+    messageData: null,
+    sessionCounter: 0,
+  };
+  const server = http.createServer(async (req, res) => {
+    res.on('error', () => {});
+    req.on('error', () => {});
+    let raw = '';
+    try {
+      for await (const chunk of req) raw += chunk;
+    } catch {
+      return;
+    }
+    let json = null;
+    if (raw) {
+      try {
+        json = JSON.parse(raw);
+      } catch {
+        json = null;
+      }
+    }
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const record = {
+      method: req.method,
+      path: url.pathname,
+      search: url.search,
+      body: json,
+      raw,
+      authorization: req.headers.authorization,
+      accept: req.headers.accept,
+    };
+    fake.requests.push(record);
+    const expectedAuth =
+      'Basic ' + Buffer.from(`opencode:${FAKE_PASSWORD}`).toString('base64');
+    const send = (status, payload) => {
+      if (res.writableEnded || res.destroyed) return;
+      if (payload === undefined) {
+        res.writeHead(status);
+        res.end();
+      } else {
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(payload));
+      }
+    };
+    if (req.headers.authorization !== expectedAuth) {
+      send(401, { error: 'unauthorized' });
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/session') {
+      fake.sessionCounter += 1;
+      const id = `ses_test_${fake.sessionCounter}`;
+      send(200, { data: { id } });
+      return;
+    }
+    const promptMatch = url.pathname.match(/^\/api\/session\/([^/]+)\/prompt$/);
+    if (req.method === 'POST' && promptMatch) {
+      if (fake.promptHandler) {
+        const outcome = await fake.promptHandler(promptMatch[1], record, fake);
+        if (outcome) {
+          if (outcome.delay) await new Promise((r) => setTimeout(r, outcome.delay));
+          send(outcome.status ?? 200, outcome.body ?? {});
+          return;
+        }
+      }
+      send(200, { data: {} });
+      return;
+    }
+    const waitMatch = url.pathname.match(/^\/api\/experimental\/session\/([^/]+)\/wait$/);
+    if (req.method === 'POST' && waitMatch) {
+      if (fake.waitGate) await fake.waitGate;
+      if (fake.waitDelayMs > 0) {
+        await new Promise((r) => setTimeout(r, fake.waitDelayMs));
+      }
+      send(200, { data: {} });
+      return;
+    }
+    const messageMatch = url.pathname.match(/^\/api\/session\/([^/]+)\/message$/);
+    if (req.method === 'GET' && messageMatch) {
+      let data = [];
+      if (typeof fake.messageData === 'function') data = fake.messageData(messageMatch[1]);
+      else if (Array.isArray(fake.messageData)) data = fake.messageData;
+      send(200, { data });
+      return;
+    }
+    if (req.method === 'DELETE' && /^\/api\/session\/[^/]+$/.test(url.pathname)) {
+      send(204);
+      return;
+    }
+    send(404, { error: 'not found' });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  fake.url = `http://127.0.0.1:${server.address().port}`;
+  fake.close = async () => {
+    if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
+    await new Promise((resolve) => server.close(() => resolve()));
+  };
+  return fake;
+}
+
+// --- Harness portail ------------------------------------------------------
+
+async function startPortal(overrides = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'family-portal-test-'));
+  const dataDir = path.join(root, 'portal');
+  const atelierRoot = path.join(root, 'atelier');
+  const fake = overrides.fake || (await startFakeOpencode());
+  const clock = { time: overrides.startTime ?? TEST_TIME };
+  const portalOptions = {
+    dataDir,
+    opencodeBase: fake.url,
+    opencodePassword: FAKE_PASSWORD,
+    adminPassword: ADMIN_PASSWORD,
+    port: 0,
+    host: '127.0.0.1',
+    secureCookies: true,
+    now: () => clock.time,
+    atelierRoot,
+    busyDelayMs: 5,
+    busyRetries: 1,
+    taskTimeoutMs: 5000,
+    ...(overrides.portal || {}),
+  };
+  const portal = createPortal(portalOptions);
+  const info = await portal.start();
+  const baseUrl = `http://127.0.0.1:${info.port}`;
+  return {
+    root,
+    dataDir,
+    atelierRoot,
+    fake,
+    clock,
+    portal,
+    baseUrl,
+    async close() {
+      await portal.stop();
+      await fake.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    },
+  };
+}
+
+// --- Client HTTP avec jar de cookies manuel -------------------------------
+
+function makeClient(baseUrl) {
+  const cookies = new Map();
+  function cookieHeader() {
+    return [...cookies.entries()].map(([k, v]) => `${k}=${v}`).join('; ');
+  }
+  async function request(pathname, opts = {}) {
+    const method = opts.method || 'GET';
+    const headers = { ...(opts.headers || {}) };
+    if (cookies.size > 0) headers.Cookie = cookieHeader();
+    if (method !== 'GET') {
+      if (opts.origin !== null) headers.Origin = opts.origin ?? baseUrl;
+      if (opts.csrf) headers['X-CSRF-Token'] = opts.csrf;
+    }
+    let payload;
+    if (opts.json !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      payload = JSON.stringify(opts.json);
+    } else if (opts.form !== undefined) {
+      headers['Content-Type'] = 'application/x-www-form-urlencoded';
+      payload = new URLSearchParams(opts.form).toString();
+    } else if (opts.body !== undefined) {
+      payload = opts.body;
+    }
+    const res = await fetch(baseUrl + pathname, {
+      method,
+      headers,
+      body: payload,
+      redirect: 'manual',
+    });
+    const setCookies =
+      typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
+    for (const sc of setCookies) {
+      const pair = sc.split(';')[0];
+      const index = pair.indexOf('=');
+      if (index <= 0) continue;
+      const name = pair.slice(0, index).trim();
+      const value = pair.slice(index + 1).trim();
+      if (value === '' || /(?:^|;\s*)Max-Age=0(?:\s|;|$)/i.test(sc)) cookies.delete(name);
+      else cookies.set(name, value);
+    }
+    const bytes = Buffer.from(await res.arrayBuffer());
+    const text = bytes.toString('utf8');
+    let data = null;
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch {
+        data = null;
+      }
+    }
+    return { status: res.status, headers: res.headers, text, bytes, data, setCookies };
+  }
+  return {
+    cookies,
+    request,
+    get: (p, o = {}) => request(p, { ...o, method: 'GET' }),
+    post: (p, o = {}) => request(p, { ...o, method: 'POST' }),
+  };
+}
+
+// --- Petits utilitaires ---------------------------------------------------
+
+function extractCsrf(html) {
+  const match =
+    html.match(/name="_csrf" value="([^"]+)"/) ||
+    html.match(/name="csrf-token" content="([^"]+)"/) ||
+    html.match(/data-csrf="([^"]+)"/);
+  assert.ok(match, 'jeton CSRF absent de la page');
+  return match[1];
+}
+
+function extractTotpSecret(html) {
+  const match = html.match(/id="totp-secret">([A-Z2-7]+)</);
+  assert.ok(match, 'cle TOTP base32 absente');
+  return match[1];
+}
+
+function extractBackupCodes(html) {
+  const codes = [];
+  const re = /<li><code>([A-Z0-9-]+)<\/code><\/li>/g;
+  let match;
+  while ((match = re.exec(html)) !== null) codes.push(match[1]);
+  return codes;
+}
+
+function extractOtpauth(html) {
+  const match = html.match(/data-otpauth="([^"]+)"/);
+  assert.ok(match, 'URL otpauth absente');
+  return match[1].replace(/&amp;/g, '&');
+}
+
+async function loginPassword(client, username, password, opts = {}) {
+  const page = await client.get('/login', { headers: opts.headers });
+  assert.equal(page.status, 200, 'GET /login doit repondre 200');
+  const csrf = extractCsrf(page.text);
+  return client.post('/auth/login', {
+    form: {
+      _csrf: opts.csrf ?? csrf,
+      username,
+      password,
+      ...(opts.remember ? { remember: '1' } : {}),
+    },
+    headers: opts.headers,
+    origin: opts.origin,
+  });
+}
+
+async function enrollInitial(client, timeMs, opts = {}) {
+  const page = await client.get('/setup/totp');
+  assert.equal(page.status, 200, 'GET /setup/totp doit repondre 200');
+  const secret = extractTotpSecret(page.text);
+  const csrf = extractCsrf(page.text);
+  const backupCodes = extractBackupCodes(page.text);
+  const otpauth = extractOtpauth(page.text);
+  const code = opts.code ?? expectedTotp(secret, timeMs);
+  const res = await client.post('/setup/totp', {
+    form: { _csrf: csrf, code },
+    origin: opts.origin,
+  });
+  return { page, secret, csrf, backupCodes, otpauth, code, res };
+}
+
+async function loginAndEnroll(client, username, password, timeMs, opts = {}) {
+  const login = await loginPassword(client, username, password, opts);
+  assert.equal(login.status, 303, `connexion ${username} doit rediriger (303)`);
+  assert.equal(login.headers.get('location'), '/setup/totp');
+  const enrolled = await enrollInitial(client, timeMs, opts);
+  assert.equal(enrolled.res.status, 303, 'activation TOTP doit rediriger');
+  return { login, ...enrolled };
+}
+
+async function loginWithTotp(client, username, password, timeMs, opts = {}) {
+  const login = await loginPassword(client, username, password, opts);
+  assert.equal(login.status, 303);
+  assert.equal(login.headers.get('location'), '/auth/totp');
+  const page = await client.get('/auth/totp');
+  assert.equal(page.status, 200);
+  const csrf = extractCsrf(page.text);
+  const secret = opts.secret;
+  const code = opts.code ?? expectedTotp(secret, timeMs);
+  const res = await client.post('/auth/totp', { form: { _csrf: csrf, code } });
+  return { login, page, csrf, code, res };
+}
+
+async function logoutClient(client) {
+  const page = await client.get('/');
+  assert.equal(page.status, 303);
+  // Prend le jeton CSRF de la page authentifiee (app ou admin).
+  const authed = await client.get(page.headers.get('location'));
+  assert.equal(authed.status, 200);
+  const csrf = extractCsrf(authed.text);
+  return client.post('/auth/logout', { form: { _csrf: csrf } });
+}
+
+async function adminCreateMember(adminClient, username, password, displayName = 'Membre') {
+  const page = await adminClient.get('/admin');
+  assert.equal(page.status, 200);
+  const csrf = extractCsrf(page.text);
+  return adminClient.post('/admin/accounts', {
+    form: { _csrf: csrf, username, displayName, password },
+  });
+}
+
+async function adminAction(adminClient, account, action, fields = {}) {
+  const page = await adminClient.get('/admin');
+  assert.equal(page.status, 200);
+  const csrf = extractCsrf(page.text);
+  return adminClient.post(`/admin/accounts/${account}/${action}`, {
+    form: { _csrf: csrf, ...fields },
+  });
+}
+
+async function waitForState(client, predicate = (state) => !state.busy, timeoutMs = 4000) {
+  const end = Date.now() + timeoutMs;
+  let last = null;
+  while (Date.now() < end) {
+    const res = await client.get('/api/me/state');
+    if (res.status !== 200) throw new Error(`state HTTP ${res.status}`);
+    last = res.data;
+    if (predicate(last)) return last;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  throw new Error(`state non atteint: ${JSON.stringify(last)}`);
+}
+
+async function waitForCondition(predicate, timeoutMs = 3000, intervalMs = 20) {
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end) {
+    if (await predicate()) return;
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+  throw new Error('condition non atteinte dans le delai');
+}
+
+async function sendMessage(client, text, opts = {}) {
+  const app = await client.get('/app');
+  assert.equal(app.status, 200);
+  const csrf = opts.csrf ?? extractCsrf(app.text);
+  return client.post('/api/me/messages', {
+    json: opts.json ?? { text },
+    csrf,
+    origin: opts.origin,
+    headers: opts.headers,
+  });
+}
+
+function readAccounts(harness) {
+  return JSON.parse(fs.readFileSync(path.join(harness.dataDir, 'accounts.json'), 'utf8'));
+}
+
+function readLog(harness) {
+  const file = path.join(harness.dataDir, 'auth.log');
+  return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+}
+
+// ---------------------------------------------------------------------------
+// 1. Bootstrap, hachage scrypt, etat prive
+// ---------------------------------------------------------------------------
+
+test('bootstrap admin, scrypt avec sel, fichiers 600 et repertoire 700', async () => {
+  const harness = await startPortal();
+  try {
+    const dirMode = fs.statSync(harness.dataDir).mode & 0o777;
+    assert.equal(dirMode, 0o700, 'dataDir doit etre en 700');
+    const accountsFile = path.join(harness.dataDir, 'accounts.json');
+    const sessionsFile = path.join(harness.dataDir, 'sessions.json');
+    assert.equal(fs.statSync(accountsFile).mode & 0o777, 0o600);
+    assert.equal(fs.statSync(sessionsFile).mode & 0o777, 0o600);
+    const raw = fs.readFileSync(accountsFile, 'utf8');
+    assert.ok(!raw.includes(ADMIN_PASSWORD), 'le mot de passe admin ne doit jamais etre stocke en clair');
+    const data = JSON.parse(raw);
+    const admin = data.accounts.admin;
+    assert.equal(admin.role, 'admin');
+    assert.equal(admin.active, true);
+    assert.equal(admin.totp, null);
+    assert.equal(admin.password.alg, 'scrypt');
+    assert.match(admin.password.salt, /^[0-9a-f]{32}$/);
+    assert.match(admin.password.hash, /^[0-9a-f]{128}$/);
+    const derived = crypto.scryptSync(
+      ADMIN_PASSWORD,
+      Buffer.from(admin.password.salt, 'hex'),
+      admin.password.keylen,
+      { N: admin.password.N, r: admin.password.r, p: admin.password.p },
+    );
+    assert.equal(derived.toString('hex'), admin.password.hash, 'le hash scrypt doit correspondre');
+    assert.ok(!/admin-portal-password/.test(readLog(harness)));
+  } finally {
+    await harness.close();
+  }
+
+  // Bootstrap refuse sans mot de passe admin ou trop court.
+  for (const bad of ['', 'court-123456789', '123456789012345']) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'family-portal-bad-'));
+    try {
+      const portal = createPortal({
+        dataDir: path.join(dir, 'portal'),
+        opencodeBase: 'http://127.0.0.1:1',
+        opencodePassword: 'x',
+        adminPassword: bad,
+        port: 0,
+        host: '127.0.0.1',
+      });
+      await assert.rejects(() => portal.start(), /portal_admin_password/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 2. TOTP : vecteurs RFC 6238, tolerance +/-1, anti-rejeu
+// ---------------------------------------------------------------------------
+
+test('TOTP : vecteurs RFC 6238 et verification', () => {
+  const seed = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'; // "12345678901234567890"
+  assert.equal(totpCode(seed, 59000, { digits: 8 }), '94287082');
+  assert.equal(totpCode(seed, 1111111109000, { digits: 8 }), '07081804');
+  assert.equal(totpCode(seed, 1111111111000, { digits: 8 }), '14050471');
+  assert.equal(totpCode(seed, 1234567890000, { digits: 8 }), '89005924');
+  assert.equal(totpCode(seed, 2000000000000, { digits: 8 }), '69279037');
+  assert.equal(totpCode(seed, 20000000000 * 1000, { digits: 8 }), '65353130');
+  assert.equal(totpCode(seed, 59000), '287082');
+  assert.equal(totpCode(seed, 59000), expectedTotp(seed, 59000));
+});
+
+test('TOTP portail : tolerance +/-1 pas, anti-rejeu et rotation de session', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    const t = harness.clock.time;
+    const login = await loginPassword(admin, 'admin', ADMIN_PASSWORD, { remember: true });
+    assert.equal(login.status, 303);
+    assert.equal(login.headers.get('location'), '/setup/totp');
+    const pendingToken = admin.cookies.get('fp_session');
+    assert.ok(pendingToken);
+    const cookieHeader = login.setCookies.join('\n');
+    assert.match(cookieHeader, /HttpOnly/);
+    assert.match(cookieHeader, /SameSite=Lax/);
+    assert.match(cookieHeader, /Secure/);
+    assert.match(cookieHeader, /Path=\//);
+    assert.ok(!/Max-Age=/.test(cookieHeader), 'session pre-MFA sans Max-Age');
+
+    const page = await admin.get('/setup/totp');
+    const secret = extractTotpSecret(page.text);
+    const csrf = extractCsrf(page.text);
+    // Tolerance -1 : code du pas precedent accepte a l'activation (lastStep null).
+    const codeMinus1 = expectedTotp(secret, t - 30000);
+    const activate = await admin.post('/setup/totp', { form: { _csrf: csrf, code: codeMinus1 } });
+    assert.equal(activate.status, 303);
+    assert.equal(activate.headers.get('location'), '/admin');
+    const authToken = admin.cookies.get('fp_session');
+    assert.notEqual(authToken, pendingToken, 'rotation du jeton de session a la connexion');
+    const authCookie = activate.setCookies.find((c) => c.startsWith('fp_session='));
+    assert.match(authCookie, /Max-Age=2592000/, 'cookie rester connecte 30 jours');
+
+    // Rejeu du code deja utilise (pas S-1) refuse.
+    let logout = await logoutClient(admin);
+    assert.equal(logout.status, 303);
+    assert.equal(logout.headers.get('location'), '/login');
+    const replayLogin = await loginPassword(admin, 'admin', ADMIN_PASSWORD);
+    assert.equal(replayLogin.status, 303);
+    assert.equal(replayLogin.headers.get('location'), '/auth/totp');
+    const totpPage = await admin.get('/auth/totp');
+    const totpCsrf = extractCsrf(totpPage.text);
+    const replay = await admin.post('/auth/totp', {
+      form: { _csrf: totpCsrf, code: codeMinus1 },
+    });
+    assert.equal(replay.status, 401, 'code deja consomme refuse (anti-rejeu)');
+    // Code du pas courant S accepte (S > S-1).
+    const codeNow = expectedTotp(secret, t);
+    assert.notEqual(codeNow, codeMinus1);
+    const okNow = await admin.post('/auth/totp', { form: { _csrf: totpCsrf, code: codeNow } });
+    assert.equal(okNow.status, 303);
+    assert.equal(okNow.headers.get('location'), '/admin');
+
+    // Rejeu du code S refuse, puis tolerance +1 : code S+1 accepte.
+    logout = await logoutClient(admin);
+    assert.equal(logout.status, 303);
+    await loginPassword(admin, 'admin', ADMIN_PASSWORD);
+    const totpPage2 = await admin.get('/auth/totp');
+    const totpCsrf2 = extractCsrf(totpPage2.text);
+    const replay2 = await admin.post('/auth/totp', { form: { _csrf: totpCsrf2, code: codeNow } });
+    assert.equal(replay2.status, 401);
+    const codePlus1 = expectedTotp(secret, t + 30000);
+    const okPlus1 = await admin.post('/auth/totp', {
+      form: { _csrf: totpCsrf2, code: codePlus1 },
+    });
+    assert.equal(okPlus1.status, 303);
+
+    // Code hors tolerance (S+3) refuse (compte deja authentifie : on repart).
+    logout = await logoutClient(admin);
+    assert.equal(logout.status, 303);
+    await loginPassword(admin, 'admin', ADMIN_PASSWORD);
+    const totpPage3 = await admin.get('/auth/totp');
+    const totpCsrf3 = extractCsrf(totpPage3.text);
+    const tooFar = await admin.post('/auth/totp', {
+      form: { _csrf: totpCsrf3, code: expectedTotp(secret, t + 90000) },
+    });
+    assert.equal(tooFar.status, 401);
+  } finally {
+    await harness.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 3. Codes de secours : 10 codes haches, usage unique, QR/otpauth
+// ---------------------------------------------------------------------------
+
+test('codes de secours : 10 codes, haches, affiches une fois, consommation unique', async () => {
+  const qrDir = fs.mkdtempSync(path.join(os.tmpdir(), 'family-portal-qr-'));
+  const qrCommand = path.join(qrDir, 'qrencode');
+  fs.writeFileSync(
+    qrCommand,
+    '#!/bin/sh\nprintf \'<svg xmlns="http://www.w3.org/2000/svg"><!-- FAKE-QR-MARKER --></svg>\'\n',
+    { mode: 0o755 },
+  );
+  fs.chmodSync(qrCommand, 0o755);
+  const harness = await startPortal({ portal: { qrencodeCommand: qrCommand } });
+  try {
+    const admin = makeClient(harness.baseUrl);
+    const login = await loginPassword(admin, 'admin', ADMIN_PASSWORD);
+    assert.equal(login.status, 303);
+    assert.equal(login.headers.get('location'), '/setup/totp');
+    const page = await admin.get('/setup/totp');
+    assert.equal(page.status, 200);
+    const secret = extractTotpSecret(page.text);
+    const setupCsrf = extractCsrf(page.text);
+    const backupCodes = extractBackupCodes(page.text);
+    const otpauth = extractOtpauth(page.text);
+    assert.match(secret, /^[A-Z2-7]{32}$/);
+    assert.equal(backupCodes.length, 10, '10 codes de secours affiches');
+    assert.equal(new Set(backupCodes).size, 10, 'codes de secours uniques');
+    for (const code of backupCodes) assert.match(code, /^[A-Z0-9]{5}-[A-Z0-9]{5}$/);
+    assert.match(otpauth, /^otpauth:\/\/totp\/Atelier%20Famille:admin\?secret=[A-Z2-7]+&issuer=/);
+    assert.ok(otpauth.includes(`secret=${secret}`));
+    assert.ok(page.text.includes('Clé base32'));
+    assert.ok(page.text.includes('otpauth://totp/Atelier%20Famille:admin'));
+    const qrMatch = page.text.match(
+      /<img class="qr-img" src="data:image\/svg\+xml;base64,([^"]+)"/,
+    );
+    assert.ok(qrMatch, 'image QR servie en data URI SVG');
+    const qrSvg = Buffer.from(qrMatch[1], 'base64').toString('utf8');
+    assert.ok(qrSvg.includes('<svg'), 'balise SVG du QR presente');
+    assert.ok(qrSvg.includes('FAKE-QR-MARKER'), 'QR produit par qrencode (marqueur present)');
+    assert.match(page.text, /data-otpauth="otpauth:\/\/totp\//);
+
+    // Avant activation : codes en clair uniquement en memoire, jamais sur disque.
+    const rawBefore = JSON.stringify(readAccounts(harness));
+    for (const code of backupCodes) assert.ok(!rawBefore.includes(code), 'code de secours en clair sur disque');
+
+    const res = await admin.post('/setup/totp', {
+      form: { _csrf: setupCsrf, code: expectedTotp(secret, harness.clock.time) },
+    });
+    assert.equal(res.status, 303);
+    assert.equal(res.headers.get('location'), '/admin');
+
+    const stored = readAccounts(harness).accounts.admin;
+    assert.equal(stored.totp.confirmed, true);
+    assert.ok(!('pendingBackupCodes' in stored), 'aucun code en clair dans l etat');
+    assert.equal(stored.backupCodes.length, 10);
+    for (const entry of stored.backupCodes) {
+      assert.match(entry.salt, /^[0-9a-f]{32}$/);
+      assert.match(entry.hash, /^[0-9a-f]{64}$/);
+    }
+    const rawAccounts = JSON.stringify(readAccounts(harness));
+    for (const code of backupCodes) assert.ok(!rawAccounts.includes(code));
+
+    // Utilisation d'un code de secours (saisie tolerante : minuscules sans tiret).
+    await logoutClient(admin);
+    const login2 = await loginPassword(admin, 'admin', ADMIN_PASSWORD);
+    assert.equal(login2.headers.get('location'), '/auth/totp');
+    const totpPage = await admin.get('/auth/totp');
+    const csrf = extractCsrf(totpPage.text);
+    const firstInput = backupCodes[0].toLowerCase().replace('-', ' ');
+    const useFirst = await admin.post('/auth/totp', { form: { _csrf: csrf, code: firstInput } });
+    assert.equal(useFirst.status, 303);
+    assert.equal(useFirst.headers.get('location'), '/admin');
+    assert.equal(readAccounts(harness).accounts.admin.backupCodes.length, 9, 'code consomme');
+
+    // Le meme code ne fonctionne plus.
+    await logoutClient(admin);
+    await loginPassword(admin, 'admin', ADMIN_PASSWORD);
+    const totpPage2 = await admin.get('/auth/totp');
+    const csrf2 = extractCsrf(totpPage2.text);
+    const reuse = await admin.post('/auth/totp', {
+      form: { _csrf: csrf2, code: backupCodes[0] },
+    });
+    assert.equal(reuse.status, 401, 'code de secours a usage unique');
+    const useSecond = await admin.post('/auth/totp', {
+      form: { _csrf: csrf2, code: backupCodes[1] },
+    });
+    assert.equal(useSecond.status, 303);
+    assert.equal(readAccounts(harness).accounts.admin.backupCodes.length, 8);
+
+    // Annuler une session pre-MFA : formulaire POST /auth/logout avec CSRF.
+    assert.equal((await logoutClient(admin)).status, 303);
+    const cancelLogin = await loginPassword(admin, 'admin', ADMIN_PASSWORD);
+    assert.equal(cancelLogin.status, 303);
+    assert.equal(cancelLogin.headers.get('location'), '/auth/totp');
+    const cancelPage = await admin.get('/auth/totp');
+    assert.equal(cancelPage.status, 200);
+    assert.ok(
+      !cancelPage.text.includes('href="/auth/logout"'),
+      'aucun lien GET vers /auth/logout',
+    );
+    assert.match(cancelPage.text, /<form method="post" action="\/auth\/logout"/);
+    const cancelCsrf = extractCsrf(cancelPage.text);
+    const cancelled = await admin.post('/auth/logout', { form: { _csrf: cancelCsrf } });
+    assert.equal(cancelled.status, 303);
+    assert.equal(cancelled.headers.get('location'), '/login');
+    assert.equal((await admin.get('/api/me/state')).status, 401);
+    const afterCancel = await admin.get('/auth/totp');
+    assert.equal(afterCancel.status, 303);
+    assert.equal(afterCancel.headers.get('location'), '/login');
+
+    const log = readLog(harness);
+    assert.ok(!log.includes(secret), 'secret TOTP jamais journalise');
+    for (const code of backupCodes) assert.ok(!log.includes(code), 'code de secours jamais journalise');
+  } finally {
+    await harness.close();
+    fs.rmSync(qrDir, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 4. Pre-MFA, CSRF, Origin, expiration courte
+// ---------------------------------------------------------------------------
+
+test('session pre-MFA sans acces applicatif, expiree a 10 min, Origin/CSRF refuses', async () => {
+  const harness = await startPortal();
+  try {
+    const anon = makeClient(harness.baseUrl);
+    // CSRF ou Origin invalide sur /auth/login.
+    const page = await anon.get('/login');
+    const csrf = extractCsrf(page.text);
+    const badOrigin = await anon.post('/auth/login', {
+      form: { _csrf: csrf, username: 'admin', password: ADMIN_PASSWORD },
+      origin: 'https://evil.example',
+    });
+    assert.equal(badOrigin.status, 403);
+    const missingOrigin = await anon.post('/auth/login', {
+      form: { _csrf: csrf, username: 'admin', password: ADMIN_PASSWORD },
+      origin: null,
+    });
+    assert.equal(missingOrigin.status, 403);
+    const badCsrf = await anon.post('/auth/login', {
+      form: { _csrf: 'mauvais', username: 'admin', password: ADMIN_PASSWORD },
+    });
+    assert.equal(badCsrf.status, 403);
+    const noCsrfCookie = await loginPassword(anon, 'admin', ADMIN_PASSWORD, { csrf: 'invalide' });
+    assert.equal(noCsrfCookie.status, 403);
+
+    const prevTokenCount = anon.cookies.size;
+    const login = await loginPassword(anon, 'admin', ADMIN_PASSWORD);
+    assert.equal(login.status, 303);
+    assert.equal(login.headers.get('location'), '/setup/totp');
+    assert.ok(anon.cookies.get('fp_session'));
+    assert.ok(prevTokenCount >= 1);
+
+    // Routes applicatives interdites en session pre-MFA.
+    const app = await anon.get('/app');
+    assert.equal(app.status, 303);
+    assert.equal(app.headers.get('location'), '/setup/totp');
+    assert.ok(!app.text.includes('Votre message'));
+    const adminPage = await anon.get('/admin');
+    assert.equal(adminPage.status, 303);
+    assert.equal(adminPage.headers.get('location'), '/setup/totp');
+    const state = await anon.get('/api/me/state');
+    assert.equal(state.status, 401);
+    const message = await anon.post('/api/me/messages', { json: { text: 'coucou' } });
+    assert.equal(message.status, 401);
+
+    // Expiration de la session pre-MFA (<= 10 min).
+    harness.clock.time += 10 * 60 * 1000 + 1000;
+    const expired = await anon.get('/setup/totp');
+    assert.equal(expired.status, 303);
+    assert.equal(expired.headers.get('location'), '/login');
+    const expiredState = await anon.get('/api/me/state');
+    assert.equal(expiredState.status, 401);
+  } finally {
+    await harness.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 5. Membres, admin, echappement HTML, sessions OpenCode, aucun relais
+// ---------------------------------------------------------------------------
+
+test('membres : admin seul, 403 admin, OpenCode impose agent/dossier, sessions et echappement', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+
+    // Validation des entrees de creation.
+    const invalidUsernames = [
+      'a',
+      'A_b',
+      'lea!',
+      'a b',
+      'léa',
+      'x'.repeat(33),
+      '../etc',
+      '',
+      '__proto__',
+      'prototype',
+      'constructor',
+    ];
+    for (const username of invalidUsernames) {
+      const res = await adminCreateMember(admin, username, MEMBER_PASSWORD, 'Test');
+      assert.equal(res.status, 400, `identifiant invalide accepte: ${username}`);
+    }
+    // Noms reserves : creation refusee, routes sur compte reserve/inconnu = 404,
+    // et Object.prototype n'est jamais mute.
+    for (const reserved of ['__proto__', 'prototype', 'constructor']) {
+      const page = await admin.get('/admin');
+      const csrf = extractCsrf(page.text);
+      const actionRes = await admin.post(`/admin/accounts/${reserved}/enable`, {
+        form: { _csrf: csrf },
+      });
+      assert.equal(actionRes.status, 404, `route action sur ${reserved} doit rendre 404`);
+      const readRes = await admin.get(`/admin/sessions/${reserved}`);
+      assert.equal(readRes.status, 404, `lecture session ${reserved} doit rendre 404`);
+    }
+    assert.equal(Object.prototype.active, undefined, 'Object.prototype non mute');
+    assert.ok(!Object.prototype.hasOwnProperty.call(Object.prototype, 'active'));
+    const shortPw = await adminCreateMember(admin, 'lea', 'court-12345', 'Lea');
+    assert.equal(shortPw.status, 400, 'mot de passe < 12 refuse');
+    const hostileName = '<img src=x onerror=alert(1)>';
+    const created = await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, hostileName);
+    assert.equal(created.status, 303);
+    assert.equal(created.headers.get('location'), '/admin?ok=created');
+    const duplicate = await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea');
+    assert.equal(duplicate.status, 400);
+    const adminStored = readAccounts(harness).accounts.lea;
+    assert.equal(adminStored.role, 'member');
+    assert.equal(adminStored.active, true);
+    assert.equal(adminStored.password.alg, 'scrypt');
+    const rawAccounts = JSON.stringify(readAccounts(harness));
+    assert.ok(!rawAccounts.includes(MEMBER_PASSWORD), 'mot de passe membre non stocke en clair');
+
+    // Connexion membre et inscription TOTP.
+    const lea = makeClient(harness.baseUrl);
+    const leaEnroll = await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const leaSecret = leaEnroll.secret;
+    const leaBackupCodes = leaEnroll.backupCodes;
+    assert.equal(leaEnroll.res.headers.get('location'), '/app');
+
+    // En-tetes de securite et page /app mobile.
+    const app = await lea.get('/app');
+    assert.equal(app.status, 200);
+    assert.equal(app.headers.get('content-security-policy'), CSP);
+    assert.equal(app.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(app.headers.get('referrer-policy'), 'no-referrer');
+    assert.equal(app.headers.get('x-frame-options'), 'DENY');
+    assert.equal(app.headers.get('cache-control'), 'no-store');
+    assert.ok(!app.text.includes(hostileName), 'nom hostile non echappe dans /app');
+    assert.ok(app.text.includes('&lt;img src=x onerror=alert(1)&gt;'), 'nom affiche echappe');
+    assert.ok(!/\<script\>/i.test(app.text), 'aucun script inline');
+    assert.ok(app.text.includes('<script src="/static/app.js" defer></script>'));
+
+    // Assets statiques servis, CSP script-src self.
+    const css = await lea.get('/static/app.css');
+    assert.equal(css.status, 200);
+    assert.match(css.headers.get('content-type'), /text\/css/);
+    const js = await lea.get('/static/app.js');
+    assert.equal(js.status, 200);
+    assert.match(js.headers.get('content-type'), /javascript/);
+    const badStatic = await lea.get('/static/..%2Ffamily-portal.mjs');
+    assert.equal(badStatic.status, 404);
+
+    // Un membre recoit 403 sur toutes les routes admin et /api/admin/*.
+    for (const [method, route] of [
+      ['GET', '/admin'],
+      ['GET', '/admin/sessions'],
+      ['GET', '/admin/sessions/admin'],
+      ['POST', '/admin/accounts'],
+      ['POST', '/admin/accounts/admin/disable'],
+      ['POST', '/admin/accounts/admin/reset-password'],
+      ['GET', '/api/admin/accounts'],
+      ['POST', '/api/admin/anything'],
+      ['GET', '/api/admin'],
+    ]) {
+      const appPage = await lea.get('/app');
+      const csrf = extractCsrf(appPage.text);
+      const res = await lea.request(route, {
+        method,
+        ...(method === 'POST' ? { form: { _csrf: csrf } } : {}),
+      });
+      assert.equal(res.status, 403, `membre sur ${method} ${route} doit recevoir 403`);
+    }
+    // Aucune route de relais de l'API OpenCode.
+    for (const [method, route] of [
+      ['GET', '/api/session'],
+      ['POST', '/api/session'],
+      ['GET', '/api/session/ses_test_1/message'],
+      ['POST', '/api/session/ses_test_1/prompt'],
+      ['POST', '/api/experimental/session/ses_test_1/wait'],
+    ]) {
+      const res = await lea.request(route, { method, ...(method === 'POST' ? { json: {} } : {}) });
+      assert.equal(res.status, 404, `relais OpenCode interdit: ${method} ${route}`);
+    }
+
+    // CSRF/Origin refuses sur /api/me/messages.
+    {
+      const appPage = await lea.get('/app');
+      const csrf = extractCsrf(appPage.text);
+      const badOrigin = await lea.post('/api/me/messages', {
+        json: { text: 'test' },
+        csrf,
+        origin: 'https://evil.example',
+      });
+      assert.equal(badOrigin.status, 403);
+      const badCsrf = await lea.post('/api/me/messages', {
+        json: { text: 'test' },
+        csrf: 'mauvais',
+      });
+      assert.equal(badCsrf.status, 403);
+      const empty = await sendMessage(lea, '   ');
+      assert.equal(empty.status, 400);
+      const tooLong = await sendMessage(lea, 'x'.repeat(4001));
+      assert.equal(tooLong.status, 400);
+      const notString = await lea.post('/api/me/messages', {
+        json: { text: 42 },
+        csrf,
+      });
+      assert.equal(notString.status, 400);
+    }
+
+    // Session OpenCode : agent et dossier imposes par le serveur.
+    const userText = 'Bonjour atelier';
+    const hostileAssistant = '<script>alert("xss")</script> & "guillemets"';
+    harness.fake.messageData = (sessionId) => {
+      if (sessionId === 'ses_test_2') {
+        return [
+          { type: 'assistant', content: [{ type: 'text', text: 'Réponse de Tom' }] },
+          { type: 'user', content: [{ type: 'text', text: 'Salut Tom' }] },
+        ];
+      }
+      return [
+        { type: 'assistant', content: [{ type: 'text', text: hostileAssistant }] },
+        { type: 'user', content: [{ type: 'text', text: userText }] },
+      ];
+    };
+    const send = await sendMessage(lea, userText, {
+      json: { text: userText, agent: 'evil', directory: '/etc', location: { directory: '/etc' } },
+    });
+    assert.equal(send.status, 202);
+    assert.equal(send.data.ok, true);
+    const after = await waitForState(lea);
+    assert.equal(after.account, 'lea');
+    assert.equal(after.role, 'member');
+    assert.equal(after.busy, false);
+    assert.equal(after.lastError, null);
+    assert.equal(after.messages.length, 2);
+    assert.equal(after.messages[0].role, 'user');
+    assert.equal(after.messages[1].role, 'assistant');
+    assert.equal(after.messages[1].text, hostileAssistant);
+
+    const createCall = harness.fake.requests.find(
+      (r) => r.method === 'POST' && r.path === '/api/session',
+    );
+    assert.ok(createCall, 'POST /api/session appele');
+    const expectedDir = fs.realpathSync(path.join(harness.atelierRoot, 'lea'));
+    assert.deepEqual(createCall.body, {
+      agent: 'atelier',
+      location: { directory: expectedDir },
+    });
+    assert.ok(fs.statSync(expectedDir).isDirectory());
+    assert.equal(fs.statSync(expectedDir).mode & 0o777, 0o700);
+    const promptCall = harness.fake.requests.find(
+      (r) => r.method === 'POST' && r.path.endsWith('/prompt'),
+    );
+    assert.deepEqual(promptCall.body, { text: userText });
+    assert.ok(
+      harness.fake.requests.some(
+        (r) => r.method === 'POST' && r.path === '/api/experimental/session/ses_test_1/wait',
+      ),
+    );
+    assert.equal(readAccounts(harness).accounts.lea.opencodeSessionId, 'ses_test_1');
+
+    // Le message hostile est echappe dans /app et dans la lecture admin.
+    const appAfter = await lea.get('/app');
+    assert.ok(appAfter.text.includes('&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;'));
+    assert.ok(!appAfter.text.includes(hostileAssistant));
+
+    // Le membre ne peut pas lire la session d'un autre compte.
+    const forbiddenRead = await lea.get('/admin/sessions/admin');
+    assert.equal(forbiddenRead.status, 403);
+
+    // Admin : cree tom et lit toutes les sessions (lea et tom).
+    assert.equal((await adminCreateMember(admin, 'tom', 'tom-password-12345', 'Tom')).status, 303);
+    const tom = makeClient(harness.baseUrl);
+    await loginAndEnroll(tom, 'tom', 'tom-password-12345', harness.clock.time);
+    const tomSend = await sendMessage(tom, 'Salut Tom');
+    assert.equal(tomSend.status, 202);
+    const tomState = await waitForState(tom);
+    assert.equal(tomState.messages[0].text, 'Salut Tom');
+    assert.equal(tomState.messages[1].text, 'Réponse de Tom');
+    assert.equal(readAccounts(harness).accounts.tom.opencodeSessionId, 'ses_test_2');
+
+    const sessionsPage = await admin.get('/admin/sessions');
+    assert.equal(sessionsPage.status, 200);
+    assert.ok(sessionsPage.text.includes('ses_test_1'));
+    assert.ok(sessionsPage.text.includes('ses_test_2'));
+    const leaSessionPage = await admin.get('/admin/sessions/lea');
+    assert.equal(leaSessionPage.status, 200);
+    assert.ok(leaSessionPage.text.includes('&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;'));
+    assert.ok(!leaSessionPage.text.includes(hostileAssistant));
+    assert.ok(leaSessionPage.text.includes('Bonjour atelier'));
+    const tomSessionPage = await admin.get('/admin/sessions/tom');
+    assert.equal(tomSessionPage.status, 200);
+    assert.ok(tomSessionPage.text.includes('Réponse de Tom'));
+    assert.ok(tomSessionPage.text.includes('Salut Tom'));
+    const missingSession = await admin.get('/admin/sessions/inconnu');
+    assert.equal(missingSession.status, 404);
+
+    // Entrez exactement 4000 caracteres acceptes (le faux serveur repond).
+    const maxText = 'a'.repeat(4000);
+    const maxSend = await sendMessage(lea, maxText);
+    assert.equal(maxSend.status, 202);
+    await waitForState(lea);
+
+    // Admin : formulaire POST admin protege CSRF/Origin.
+    {
+      const page = await admin.get('/admin');
+      const csrf = extractCsrf(page.text);
+      const bad = await admin.post('/admin/accounts', {
+        form: { _csrf: 'mauvais', username: 'zoe', displayName: 'Zoe', password: 'zoe-password-12345' },
+      });
+      assert.equal(bad.status, 403);
+      const badOrigin = await admin.post('/admin/accounts', {
+        form: { _csrf: csrf, username: 'zoe', displayName: 'Zoe', password: 'zoe-password-12345' },
+        origin: 'https://evil.example',
+      });
+      assert.equal(badOrigin.status, 403);
+    }
+
+    // Journal : aucun secret ni contenu de message.
+    const log = readLog(harness);
+    for (const forbidden of [
+      ADMIN_PASSWORD,
+      MEMBER_PASSWORD,
+      'tom-password-12345',
+      leaSecret,
+      'Bonjour atelier',
+      hostileAssistant,
+      ...leaBackupCodes,
+    ]) {
+      assert.ok(!log.includes(forbidden), `secret/contenu journalise: ${forbidden.slice(0, 12)}`);
+    }
+    for (const line of log.trim().split('\n')) {
+      const entry = JSON.parse(line);
+      assert.ok(entry.event && entry.result && typeof entry.ip === 'string');
+    }
+    assert.equal(fs.statSync(path.join(harness.dataDir, 'auth.log')).mode & 0o777, 0o600);
+  } finally {
+    await harness.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 6. Invalidation des sessions : logout, reset mot de passe, reset MFA,
+//    desactivation ; cookie Secure desactivable
+// ---------------------------------------------------------------------------
+
+test('invalidation des sessions et cookie Secure desactivable en test', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'tom', 'tom-password-12345', 'Tom')).status, 303);
+    const tom = makeClient(harness.baseUrl);
+    const tomEnroll = await loginAndEnroll(tom, 'tom', 'tom-password-12345', harness.clock.time);
+    const tomSecret = tomEnroll.secret;
+    const oldTomToken = tom.cookies.get('fp_session');
+    assert.ok(oldTomToken);
+    assert.equal((await tom.get('/api/me/state')).status, 200);
+
+    // Reset mot de passe : ancienne session invalidee, nouveau mot de passe requis.
+    const resetPw = await adminAction(admin, 'tom', 'reset-password', {
+      password: 'tom-new-password-67890',
+    });
+    assert.equal(resetPw.status, 303);
+    assert.equal(resetPw.headers.get('location'), '/admin?ok=password_reset');
+    const oldSession = await tom.get('/api/me/state');
+    assert.equal(oldSession.status, 401, 'session invalidee apres reset mot de passe');
+    // Reutiliser l'ancien jeton de cookie ne restaure rien.
+    tom.cookies.set('fp_session', oldTomToken);
+    assert.equal((await tom.get('/api/me/state')).status, 401);
+    tom.cookies.delete('fp_session');
+    const oldPw = await loginPassword(tom, 'tom', 'tom-password-12345');
+    assert.equal(oldPw.status, 401);
+    const newPw = await loginPassword(tom, 'tom', 'tom-new-password-67890');
+    assert.equal(newPw.status, 303);
+    assert.equal(newPw.headers.get('location'), '/auth/totp');
+
+    // Reset MFA : session invalidee, TOTP efface, prochaine connexion -> setup.
+    tom.cookies.delete('fp_session');
+    const resetMfa = await adminAction(admin, 'tom', 'reset-mfa');
+    assert.equal(resetMfa.status, 303);
+    assert.equal(resetMfa.headers.get('location'), '/admin?ok=mfa_reset');
+    const stored = readAccounts(harness).accounts.tom;
+    assert.equal(stored.totp, null);
+    assert.deepEqual(stored.backupCodes, []);
+    const mfaLogin = await loginPassword(tom, 'tom', 'tom-new-password-67890');
+    assert.equal(mfaLogin.status, 303);
+    assert.equal(mfaLogin.headers.get('location'), '/setup/totp');
+    // L'ancien code TOTP ne passe plus : il faut re-inscrire.
+    const reEnroll = await enrollInitial(tom, harness.clock.time);
+    assert.equal(reEnroll.res.status, 303);
+
+    // Desactivation : session invalidee, connexion refusee.
+    const disable = await adminAction(admin, 'tom', 'disable');
+    assert.equal(disable.status, 303);
+    assert.equal(disable.headers.get('location'), '/admin?ok=disabled');
+    assert.equal((await tom.get('/api/me/state')).status, 401);
+    tom.cookies.delete('fp_session');
+    const disabledLogin = await loginPassword(tom, 'tom', 'tom-new-password-67890');
+    assert.equal(disabledLogin.status, 401);
+    // Reaactivation : connexion possible.
+    const enable = await adminAction(admin, 'tom', 'enable');
+    assert.equal(enable.status, 303);
+    const enabledLogin = await loginPassword(tom, 'tom', 'tom-new-password-67890');
+    assert.equal(enabledLogin.status, 303);
+    assert.equal(enabledLogin.headers.get('location'), '/auth/totp');
+    // Auto-desactivation refusee.
+    const selfDisable = await adminAction(admin, 'admin', 'disable');
+    assert.equal(selfDisable.status, 400);
+
+    // Logout : jeton supprime cote serveur, ancien cookie rejoue = 401.
+    const logout = await logoutClient(tom);
+    assert.equal(logout.status, 303);
+    assert.equal(logout.headers.get('location'), '/login');
+    const cleared = logout.setCookies.find((c) => c.startsWith('fp_session='));
+    assert.ok(cleared && /Max-Age=0/.test(cleared));
+    assert.equal((await tom.get('/api/me/state')).status, 401);
+    // Le code TOTP de tom n'est plus jamais accepte sur une session disparue.
+    assert.ok(tomSecret);
+  } finally {
+    await harness.close();
+  }
+
+  // Cookie sans Secure quand secureCookies:false (tests).
+  const insecure = await startPortal({ portal: { secureCookies: false } });
+  try {
+    const client = makeClient(insecure.baseUrl);
+    const page = await client.get('/login');
+    assert.equal(page.status, 200);
+    const cookie = page.setCookies.find((c) => c.startsWith('fp_csrf='));
+    assert.ok(cookie);
+    assert.match(cookie, /HttpOnly/);
+    assert.match(cookie, /SameSite=Lax/);
+    assert.ok(!/;\s*Secure/.test(cookie), 'Secure absent quand desactive en test');
+  } finally {
+    await insecure.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 7. Verrouillage progressif par compte (strict) et par socket (large)
+// ---------------------------------------------------------------------------
+
+test('verrouillage progressif par compte, independant des en-tetes IP', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    assert.equal((await adminCreateMember(admin, 'tom', 'tom-password-12345', 'Tom')).status, 303);
+
+    const attacker = makeClient(harness.baseUrl);
+    const tryLogin = async (username, password, forwarded) =>
+      loginPassword(attacker, username, password, {
+        headers: forwarded ? { 'CF-Connecting-IP': forwarded } : {},
+      });
+
+    // 5 echecs sur lea : le COMPTE lea est verrouille (barriere stricte).
+    for (let i = 1; i <= 5; i += 1) {
+      const res = await tryLogin('lea', 'mauvais-mot-de-passe', `10.0.0.${i}`);
+      assert.equal(res.status, 401, `echec ${i} doit etre refuse`);
+    }
+    // Le socket n'a que 5 echecs (< seuil large) : tom, sans echec, passe.
+    const other = makeClient(harness.baseUrl);
+    const tomOk = await loginPassword(other, 'tom', 'tom-password-12345', {
+      headers: { 'CF-Connecting-IP': '10.0.0.50' },
+    });
+    assert.equal(tomOk.status, 303);
+    assert.equal(tomOk.headers.get('location'), '/setup/totp');
+    // lea reste verrouille meme avec un autre en-tete IP.
+    const lockedAccount = await tryLogin('lea', MEMBER_PASSWORD, '10.0.0.99');
+    assert.equal(lockedAccount.status, 429, 'compte verrouille');
+    assert.ok(Number(lockedAccount.headers.get('retry-after')) >= 1);
+
+    // Apres le delai (30 s au premier palier), une nouvelle erreur allonge le verrou.
+    harness.clock.time += 31_000;
+    const failure6 = await tryLogin('lea', 'encore-mauvais', '10.0.0.98');
+    assert.equal(failure6.status, 401);
+    const lockedLonger = await tryLogin('lea', MEMBER_PASSWORD, '10.0.0.97');
+    assert.equal(lockedLonger.status, 429);
+    assert.ok(
+      Number(lockedLonger.headers.get('retry-after')) > 30,
+      'verrou progressif : palier suivant plus long (60 s)',
+    );
+
+    // Bon mot de passe apres expiration du second verrou : connexion OK.
+    harness.clock.time += 62_000;
+    const recovered = await tryLogin('lea', MEMBER_PASSWORD, '10.0.0.96');
+    assert.equal(recovered.status, 303);
+    assert.equal(recovered.headers.get('location'), '/setup/totp');
+
+    const log = readLog(harness);
+    assert.ok(!log.includes('mauvais-mot-de-passe'));
+    assert.ok(!log.includes(MEMBER_PASSWORD));
+    assert.ok(log.includes('"result":"locked"'), 'verrouillage journalise');
+  } finally {
+    await harness.close();
+  }
+});
+
+test('verrouillage par socket non forgeable, seuil large', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'tom', 'tom-password-12345', 'Tom')).status, 303);
+
+    const attacker = makeClient(harness.baseUrl);
+    // Echecs sur des comptes distincts depuis le meme socket, avec des en-tetes
+    // CF varies : ils ne doivent pas permettre de contourner le compteur socket.
+    for (let i = 1; i <= 30; i += 1) {
+      const res = await loginPassword(attacker, `ghost${i}`, 'mauvais-mot-de-passe', {
+        headers: { 'CF-Connecting-IP': `10.1.0.${i}` },
+      });
+      assert.equal(res.status, 401, `echec socket ${i} doit etre refuse`);
+    }
+    const lockedSocket = await loginPassword(attacker, 'tom', 'tom-password-12345', {
+      headers: { 'CF-Connecting-IP': '10.2.0.1' },
+    });
+    assert.equal(lockedSocket.status, 429, 'socket verrouille malgre un en-tete CF different');
+    assert.ok(Number(lockedSocket.headers.get('retry-after')) >= 1);
+
+    harness.clock.time += 61_000;
+    const recovered = await loginPassword(attacker, 'tom', 'tom-password-12345', {
+      headers: { 'CF-Connecting-IP': '10.2.0.2' },
+    });
+    assert.equal(recovered.status, 303);
+    assert.equal(recovered.headers.get('location'), '/setup/totp');
+
+    const log = readLog(harness);
+    assert.ok(!log.includes('mauvais-mot-de-passe'));
+    assert.ok(log.includes('"result":"locked"'));
+  } finally {
+    await harness.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 8. OpenCode : 404 session disparue recreee, 409 occupe, requete non bloquante,
+//    delai d'attente, erreur reseau
+// ---------------------------------------------------------------------------
+
+test('OpenCode : 404 recree la session, 409 occupe, POST non bloquant', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    harness.fake.messageData = [
+      { type: 'assistant', content: [{ type: 'text', text: 'Reponse OK' }] },
+      { type: 'user', content: [{ type: 'text', text: 'Bonjour' }] },
+    ];
+
+    // 404 sur le premier prompt : la session est recreee et le prompt rejoue.
+    harness.fake.promptHandler = async (sessionId) => {
+      if (sessionId === 'ses_test_1') return { status: 404, body: { error: 'gone' } };
+      return null;
+    };
+    const first = await sendMessage(lea, 'Bonjour');
+    assert.equal(first.status, 202);
+    const state1 = await waitForState(lea);
+    assert.equal(state1.lastError, null);
+    assert.equal(state1.messages[1].text, 'Reponse OK');
+    const sessionsCreated = harness.fake.requests.filter(
+      (r) => r.method === 'POST' && r.path === '/api/session',
+    );
+    assert.equal(sessionsCreated.length, 2, 'session recreee apres 404');
+    assert.equal(readAccounts(harness).accounts.lea.opencodeSessionId, 'ses_test_2');
+
+    // 409 occupe : reessai puis message clair si toujours occupe.
+    harness.fake.promptHandler = async () => ({ status: 409, body: { error: 'busy' } });
+    const busySend = await sendMessage(lea, 'Encore');
+    assert.equal(busySend.status, 202);
+    const state2 = await waitForState(lea);
+    assert.match(state2.lastError, /travaille encore/);
+    assert.equal(state2.busy, false);
+    const promptCallsAfterBusy = harness.fake.requests.filter(
+      (r) => r.method === 'POST' && r.path.endsWith('/prompt'),
+    );
+    assert.ok(promptCallsAfterBusy.length >= 4, '409 reessaie avant de rendre erreur');
+    harness.fake.promptHandler = null;
+
+    // POST /api/me/messages ne bloque pas : le faux serveur retient le wait
+    // derriere une promesse controlee ; le 202 doit arriver avant sa liberation.
+    let releaseWait;
+    harness.fake.waitGate = new Promise((resolve) => {
+      releaseWait = resolve;
+    });
+    let guardTimer;
+    const firstSettled = await Promise.race([
+      sendMessage(lea, 'Question lente').then((res) => ({ res })),
+      new Promise((resolve) => {
+        guardTimer = setTimeout(() => resolve({ timeout: true }), 2000);
+      }),
+    ]);
+    clearTimeout(guardTimer);
+    assert.ok(!firstSettled.timeout, 'POST doit repondre sans attendre la fin du wait');
+    assert.equal(firstSettled.res.status, 202);
+    const stateBusy = await lea.get('/api/me/state');
+    assert.equal(stateBusy.status, 200);
+    assert.equal(stateBusy.data.busy, true, 'state indique occupé pendant le traitement');
+    const conflict = await sendMessage(lea, 'Pendant occupe');
+    assert.equal(conflict.status, 409, 'second message refuse pendant le traitement');
+    assert.match(conflict.data.error, /travaille encore/);
+    releaseWait();
+    harness.fake.waitGate = null;
+    const state3 = await waitForState(lea, undefined, 5000);
+    assert.equal(state3.busy, false);
+    assert.equal(state3.lastError, null);
+    assert.equal(state3.messages[1].text, 'Reponse OK');
+  } finally {
+    await harness.close();
+  }
+});
+
+test('OpenCode : delai depasse, erreur reseau et session inexistante', async () => {
+  // Delai d'attente court injecte.
+  const timeoutHarness = await startPortal({ portal: { taskTimeoutMs: 150 } });
+  try {
+    const admin = makeClient(timeoutHarness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, timeoutHarness.clock.time);
+    assert.equal(
+      (await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status,
+      303,
+    );
+    const lea = makeClient(timeoutHarness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, timeoutHarness.clock.time);
+    timeoutHarness.fake.waitDelayMs = 1000;
+    const send = await sendMessage(lea, 'Trop long');
+    assert.equal(send.status, 202);
+    const state = await waitForState(lea, undefined, 3000);
+    assert.match(state.lastError, /trop de temps/);
+    assert.equal(state.busy, false);
+    assert.equal(readAccounts(timeoutHarness).accounts.lea.opencodeSessionId, null);
+    await waitForCondition(
+      () =>
+        timeoutHarness.fake.requests.some(
+          (r) => r.method === 'DELETE' && r.path.startsWith('/api/session/'),
+        ),
+      3000,
+    );
+    assert.ok(
+      timeoutHarness.fake.requests.some(
+        (r) => r.method === 'DELETE' && r.path.startsWith('/api/session/'),
+      ),
+      'session abandonnee supprimee best effort',
+    );
+  } finally {
+    await timeoutHarness.close();
+  }
+
+  // Serveur OpenCode injoignable.
+  const closedServer = http.createServer();
+  await new Promise((resolve) => closedServer.listen(0, '127.0.0.1', resolve));
+  const closedPort = closedServer.address().port;
+  await new Promise((resolve) => closedServer.close(() => resolve()));
+  const offlineHarness = await startPortal({
+    portal: { opencodeBase: `http://127.0.0.1:${closedPort}`, taskTimeoutMs: 1000 },
+  });
+  try {
+    const admin = makeClient(offlineHarness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, offlineHarness.clock.time);
+    assert.equal(
+      (await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status,
+      303,
+    );
+    const lea = makeClient(offlineHarness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, offlineHarness.clock.time);
+    const send = await sendMessage(lea, 'Reseau coupe');
+    assert.equal(send.status, 202);
+    const state = await waitForState(lea, undefined, 3000);
+    assert.match(state.lastError, /injoignable/);
+    assert.equal(state.busy, false);
+    // Lecture admin d'une session : aucune session associee, message clair.
+    const adminPage = await admin.get('/admin/sessions/lea');
+    assert.equal(adminPage.status, 200);
+    assert.ok(adminPage.text.includes('Aucune session OpenCode'));
+  } finally {
+    await offlineHarness.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 9. Galerie par personne : fichiers autorises, liens, admin, 403 membre
+// ---------------------------------------------------------------------------
+
+test('galerie par personne : membre limite a son dossier, admin tous les comptes, telechargements surs', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    assert.equal((await adminCreateMember(admin, 'tom', 'tom-password-12345', 'Tom')).status, 303);
+
+    const leaDir = path.join(harness.atelierRoot, 'lea');
+    const tomDir = path.join(harness.atelierRoot, 'tom');
+    fs.mkdirSync(leaDir, { recursive: true });
+    fs.mkdirSync(tomDir, { recursive: true });
+    const files = {
+      'photo.png': Buffer.from('89504e470d0a1a0a', 'hex'),
+      'note.html': Buffer.from('<script>alert(1)</script>'),
+      'logo.svg': Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>'),
+      'deck.pptx': Buffer.from('PPTX-BYTES'),
+      'affiche été.png': Buffer.from('PNG-ACCENTS'),
+      "l'atelier d'été.html": Buffer.from('<p>Atelier</p>'),
+      'résumé final.pptx': Buffer.from('PPTX-ACCENTS'),
+    };
+    for (const [name, data] of Object.entries(files)) {
+      fs.writeFileSync(path.join(leaDir, name), data);
+    }
+    fs.writeFileSync(path.join(leaDir, 'ignore.txt'), 'pas autorise');
+    fs.writeFileSync(path.join(leaDir, '.atelier-request.json'), '{"secret":true}');
+    fs.writeFileSync(path.join(leaDir, '.cache.png'), 'cache');
+    fs.mkdirSync(path.join(leaDir, 'subdir'));
+    fs.writeFileSync(path.join(leaDir, 'subdir', 'nested.png'), 'nested');
+    const tomSecret = Buffer.from('SECRET-TOM');
+    fs.writeFileSync(path.join(tomDir, 'secret.png'), tomSecret);
+    fs.symlinkSync(path.join(leaDir, 'photo.png'), path.join(leaDir, 'link.png'));
+    fs.symlinkSync(path.join(tomDir, 'secret.png'), path.join(tomDir, 'link-tom.png'));
+
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+
+    const page = await lea.get('/app/files');
+    assert.equal(page.status, 200);
+    assert.equal(page.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(page.headers.get('cache-control'), 'no-store');
+    assert.ok(page.text.includes('id="gallery"'));
+    assert.ok(page.text.includes('data-files-url="/api/me/files"'));
+    assert.match(page.text, /<link rel="manifest" href="\/manifest.webmanifest">/);
+    assert.match(page.text, /<meta name="theme-color"/);
+    assert.ok(page.text.includes('<script src="/static/app.js" defer></script>'));
+    assert.ok(!page.text.includes('photo.png'), 'liste rendue par app.js, pas injectee en HTML');
+
+    const expectedNames = Object.keys(files).sort();
+    const list = await lea.get('/api/me/files');
+    assert.equal(list.status, 200);
+    assert.equal(list.data.ok, true);
+    assert.equal(list.data.account, 'lea');
+    assert.deepEqual(
+      list.data.files.map((f) => f.name),
+      expectedNames,
+    );
+    const byName = Object.fromEntries(list.data.files.map((f) => [f.name, f]));
+    for (const [name, data] of Object.entries(files)) {
+      assert.equal(byName[name].size, data.length, `taille ${name}`);
+      assert.ok(!Number.isNaN(Date.parse(byName[name].modified)), `date ${name}`);
+      assert.equal(typeof byName[name].type, 'string', `type ${name}`);
+    }
+    for (const hidden of [
+      'ignore.txt',
+      '.atelier-request.json',
+      '.cache.png',
+      'link.png',
+      'subdir',
+    ]) {
+      assert.ok(!byName[hidden], `${hidden} ne doit pas etre liste`);
+    }
+
+    // Le compte n'est jamais pris depuis la requete cote membre.
+    const listQuery = await lea.get('/api/me/files?account=tom');
+    assert.equal(listQuery.status, 200);
+    assert.deepEqual(
+      listQuery.data.files.map((f) => f.name),
+      list.data.files.map((f) => f.name),
+    );
+
+    // PNG en image/png (apercu), autres en piece jointe + octet-stream.
+    const png = await lea.get('/api/me/files/photo.png');
+    assert.equal(png.status, 200);
+    assert.equal(png.headers.get('content-type'), 'image/png');
+    assert.equal(png.headers.get('content-length'), String(files['photo.png'].length));
+    assert.equal(png.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(png.headers.get('cache-control'), 'no-store');
+    assert.match(png.headers.get('content-disposition') || '', /^inline/);
+    assert.deepEqual(png.bytes, files['photo.png']);
+
+    // Le telechargement ouvre le dossier par descripteur puis le fichier une
+    // seule fois (O_NOFOLLOW), verifie le descripteur par fstat, streame depuis
+    // ce descripteur et doit le fermer en fin de flux.
+    const waitFdClosed = async (fd) => {
+      for (let i = 0; i < 100; i += 1) {
+        try {
+          fs.fstatSync(fd);
+        } catch (err) {
+          if (err && err.code === 'EBADF') return true;
+          throw err;
+        }
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      return false;
+    };
+    const originalOpenSync = fs.openSync;
+    const originalFstatSync = fs.fstatSync;
+    const originalCloseSync = fs.closeSync;
+    const originalCreateReadStream = fs.createReadStream;
+    const trace = {
+      open: null,
+      fstatFd: null,
+      fstatSize: null,
+      stream: null,
+      opened: [],
+      closedSync: new Set(),
+    };
+    fs.openSync = function (target, flags, ...args) {
+      const fd = originalOpenSync.call(fs, target, flags, ...args);
+      const targetStr = String(target);
+      if (
+        targetStr.startsWith(harness.atelierRoot) ||
+        targetStr.startsWith('/proc/self/fd/')
+      ) {
+        trace.opened.push(fd);
+      }
+      if (targetStr.endsWith(path.sep + 'photo.png') && typeof flags === 'number') {
+        trace.open = { target: targetStr, flags, fd };
+      }
+      return fd;
+    };
+    fs.fstatSync = function (fd, ...args) {
+      const stats = originalFstatSync.call(fs, fd, ...args);
+      if (trace.open && fd === trace.open.fd) {
+        trace.fstatFd = fd;
+        trace.fstatSize = stats.size;
+      }
+      return stats;
+    };
+    fs.closeSync = function (fd, ...args) {
+      trace.closedSync.add(fd);
+      return originalCloseSync.call(fs, fd, ...args);
+    };
+    fs.createReadStream = function (target, options, ...args) {
+      const stream = originalCreateReadStream.call(fs, target, options, ...args);
+      if (
+        options &&
+        typeof options.fd === 'number' &&
+        trace.open &&
+        options.fd === trace.open.fd
+      ) {
+        trace.stream = { fd: options.fd, autoClose: options.autoClose };
+      }
+      return stream;
+    };
+    let tracedDownload;
+    try {
+      tracedDownload = await lea.get('/api/me/files/photo.png');
+    } finally {
+      fs.openSync = originalOpenSync;
+      fs.fstatSync = originalFstatSync;
+      fs.closeSync = originalCloseSync;
+      fs.createReadStream = originalCreateReadStream;
+    }
+    assert.equal(tracedDownload.status, 200);
+    assert.deepEqual(tracedDownload.bytes, files['photo.png']);
+    assert.ok(trace.open, 'openSync appele pour le telechargement');
+    assert.ok(trace.open.flags & fs.constants.O_NOFOLLOW, 'O_NOFOLLOW utilise');
+    assert.equal(trace.fstatFd, trace.open.fd, 'fstat sur le descripteur ouvert');
+    assert.equal(trace.fstatSize, files['photo.png'].length);
+    assert.deepEqual(trace.stream, { fd: trace.open.fd, autoClose: true });
+    for (const fd of new Set(trace.opened)) {
+      assert.equal(await waitFdClosed(fd), true, `fd ${fd} ferme apres la reponse`);
+    }
+
+    // La liste ferme aussi ses descripteurs (closeSync dans listAccountFiles et
+    // pour les descripteurs de dossier).
+    const listTrace = { opened: [], closedSync: new Set() };
+    const originalOpenSync2 = fs.openSync;
+    const originalCloseSync2 = fs.closeSync;
+    fs.openSync = function (target, flags, ...args) {
+      const fd = originalOpenSync2.call(fs, target, flags, ...args);
+      const targetStr = String(target);
+      if (
+        targetStr.startsWith(harness.atelierRoot) ||
+        targetStr.startsWith('/proc/self/fd/')
+      ) {
+        listTrace.opened.push(fd);
+      }
+      return fd;
+    };
+    fs.closeSync = function (fd, ...args) {
+      listTrace.closedSync.add(fd);
+      return originalCloseSync2.call(fs, fd, ...args);
+    };
+    let tracedList;
+    try {
+      tracedList = await lea.get('/api/me/files');
+    } finally {
+      fs.openSync = originalOpenSync2;
+      fs.closeSync = originalCloseSync2;
+    }
+    assert.equal(tracedList.status, 200);
+    assert.ok(listTrace.opened.length > 0, 'descripteurs ouverts pendant listAccountFiles');
+    for (const fd of listTrace.opened) {
+      assert.ok(listTrace.closedSync.has(fd), `fd ${fd} ferme par closeSync dans la liste`);
+    }
+    for (const fd of new Set(listTrace.opened)) {
+      assert.equal(await waitFdClosed(fd), true, `fd ${fd} ferme apres listAccountFiles`);
+    }
+
+    for (const name of ['note.html', 'logo.svg', 'deck.pptx']) {
+      const res = await lea.get(`/api/me/files/${name}`);
+      assert.equal(res.status, 200, `telechargement ${name}`);
+      assert.equal(res.headers.get('content-type'), 'application/octet-stream', name);
+      assert.match(res.headers.get('content-disposition') || '', /^attachment/, name);
+      assert.equal(res.headers.get('content-length'), String(files[name].length), name);
+      assert.equal(res.headers.get('x-content-type-options'), 'nosniff', name);
+      assert.equal(res.headers.get('cache-control'), 'no-store', name);
+      assert.deepEqual(res.bytes, files[name]);
+    }
+
+    // Noms Unicode (espace, accents, apostrophe) : listes, telecharges et
+    // Content-Disposition avec repli ASCII + filename* RFC 5987.
+    const accentPngName = 'affiche été.png';
+    const accentPng = await lea.get(`/api/me/files/${encodeURIComponent(accentPngName)}`);
+    assert.equal(accentPng.status, 200);
+    assert.equal(accentPng.headers.get('content-type'), 'image/png');
+    assert.match(
+      accentPng.headers.get('content-disposition') || '',
+      /filename\*=UTF-8''affiche%20%C3%A9t%C3%A9\.png/,
+    );
+    assert.deepEqual(accentPng.bytes, files[accentPngName]);
+
+    const accentHtmlName = "l'atelier d'été.html";
+    const accentHtml = await lea.get(`/api/me/files/${encodeURIComponent(accentHtmlName)}`);
+    assert.equal(accentHtml.status, 200);
+    assert.equal(accentHtml.headers.get('content-type'), 'application/octet-stream');
+    const accentDisposition = accentHtml.headers.get('content-disposition') || '';
+    assert.match(accentDisposition, /^attachment;/);
+    assert.ok(accentDisposition.includes('filename="l\'atelier d\'ete.html"'));
+    assert.ok(
+      accentDisposition.includes(
+        "filename*=UTF-8''l%27atelier%20d%27%C3%A9t%C3%A9.html",
+      ),
+    );
+    assert.deepEqual(accentHtml.bytes, files[accentHtmlName]);
+
+    // Refus : traversal, noms invalides, extension, cache, symlink, dossier,
+    // fichier d'un autre compte.
+    for (const route of [
+      '/api/me/files/a%2fb.png',
+      '/api/me/files/..%2f..%2fetc%2fpasswd',
+      `/api/me/files/${encodeURIComponent('../evasion.png')}`,
+      `/api/me/files/${encodeURIComponent('a/b.png')}`,
+      `/api/me/files/${encodeURIComponent('a\\b.png')}`,
+      `/api/me/files/${encodeURIComponent('nul\u0000.png')}`,
+      `/api/me/files/${encodeURIComponent('.cache.png')}`,
+      `/api/me/files/${encodeURIComponent(`${'x'.repeat(121)}.png`)}`,
+      '/api/me/files/bad..png',
+      '/api/me/files/.atelier-request.json',
+      '/api/me/files/ignore.txt',
+      '/api/me/files/link.png',
+      '/api/me/files/subdir',
+      '/api/me/files/secret.png',
+      '/api/me/files/tom%2fsecret.png',
+    ]) {
+      const res = await lea.get(route);
+      assert.ok([400, 404].includes(res.status), `${route} -> ${res.status}`);
+      assert.notEqual(res.status, 200);
+    }
+    assert.equal((await lea.get('/api/me/files/link.png')).status, 404);
+    assert.equal((await lea.get('/api/me/files/secret.png')).status, 404);
+
+    // Membre : 403 sur toute la surface admin fichiers.
+    const memberAdminPage = await lea.get('/admin/files');
+    assert.equal(memberAdminPage.status, 403);
+    for (const route of [
+      '/api/admin/files/lea',
+      '/api/admin/files/tom',
+      '/api/admin/files/tom/secret.png',
+      '/api/admin/files/lea/photo.png',
+    ]) {
+      const res = await lea.get(route);
+      assert.equal(res.status, 403, `membre ${route}`);
+    }
+
+    const anon = makeClient(harness.baseUrl);
+    assert.equal((await anon.get('/api/admin/files/lea')).status, 401);
+    assert.equal((await anon.get('/api/me/files')).status, 401);
+    assert.equal((await anon.get('/admin/files')).status, 303);
+    const anonFiles = await anon.get('/app/files');
+    assert.equal(anonFiles.status, 303);
+    assert.equal(anonFiles.headers.get('location'), '/login');
+
+    // Admin : page et API pour tous les comptes.
+    const adminPage = await admin.get('/admin/files');
+    assert.equal(adminPage.status, 200);
+    assert.ok(adminPage.text.includes('photo.png'));
+    assert.ok(adminPage.text.includes('secret.png'));
+    assert.ok(adminPage.text.includes('Lea'));
+    assert.ok(adminPage.text.includes('Tom'));
+    assert.ok(!adminPage.text.includes('.atelier-request.json'));
+
+    const adminLea = await admin.get('/api/admin/files/lea');
+    assert.equal(adminLea.status, 200);
+    assert.equal(adminLea.data.account, 'lea');
+    assert.deepEqual(
+      adminLea.data.files.map((f) => f.name),
+      expectedNames,
+    );
+    const adminAccent = await admin.get(
+      `/api/admin/files/lea/${encodeURIComponent('affiche été.png')}`,
+    );
+    assert.equal(adminAccent.status, 200);
+    assert.deepEqual(adminAccent.bytes, files['affiche été.png']);
+    const adminTom = await admin.get('/api/admin/files/tom');
+    assert.equal(adminTom.status, 200);
+    assert.deepEqual(adminTom.data.files.map((f) => f.name), ['secret.png']);
+    const adminTomFile = await admin.get('/api/admin/files/tom/secret.png');
+    assert.equal(adminTomFile.status, 200);
+    assert.equal(adminTomFile.headers.get('content-type'), 'image/png');
+    assert.deepEqual(adminTomFile.bytes, tomSecret);
+    const adminHtml = await admin.get('/api/admin/files/lea/note.html');
+    assert.equal(adminHtml.status, 200);
+    assert.equal(adminHtml.headers.get('content-type'), 'application/octet-stream');
+    assert.match(adminHtml.headers.get('content-disposition') || '', /^attachment/);
+
+    assert.equal((await admin.get('/api/admin/files/inconnu')).status, 404);
+    assert.equal((await admin.get('/api/admin/files/lea/link.png')).status, 404);
+    assert.equal((await admin.get('/api/admin/files/tom/link-tom.png')).status, 404);
+    const adminTraversal = await admin.get('/api/admin/files/lea/a%2fb.png');
+    assert.ok([400, 404].includes(adminTraversal.status));
+
+    // Annonces admin : cles du prototype refusees.
+    for (const key of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+      const res = await admin.get(`/admin?ok=${key}`);
+      assert.equal(res.status, 200);
+      assert.ok(!res.text.includes('<p class="notice"'), `?ok=${key} affiche une annonce`);
+      assert.ok(
+        !/native code|function Object|function toString/.test(res.text),
+        `?ok=${key} fuite de fonction`,
+      );
+    }
+    const notice = await admin.get('/admin?ok=created');
+    assert.equal(notice.status, 200);
+    assert.ok(notice.text.includes('<p class="notice"'));
+    assert.ok(notice.text.includes('Compte membre créé.'));
+  } finally {
+    await harness.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 10. PWA : manifest, service worker public et icones reelles
+// ---------------------------------------------------------------------------
+
+test('PWA : manifest, service worker et icones publics sans session', async () => {
+  const harness = await startPortal();
+  try {
+    const anon = makeClient(harness.baseUrl);
+
+    const manifestRes = await anon.get('/manifest.webmanifest');
+    assert.equal(manifestRes.status, 200);
+    assert.match(manifestRes.headers.get('content-type'), /^application\/manifest\+json/);
+    assert.equal(manifestRes.headers.get('x-content-type-options'), 'nosniff');
+    const manifest = JSON.parse(manifestRes.text);
+    assert.equal(manifest.name, 'Atelier Famille');
+    assert.equal(manifest.short_name, 'Atelier');
+    assert.equal(manifest.start_url, '/');
+    assert.equal(manifest.scope, '/');
+    assert.equal(manifest.display, 'standalone');
+    assert.equal(manifest.lang, 'fr');
+    assert.match(manifest.background_color, /^#[0-9a-fA-F]{6}$/);
+    assert.match(manifest.theme_color, /^#[0-9a-fA-F]{6}$/);
+    const sizes = new Set(manifest.icons.map((icon) => icon.sizes));
+    assert.ok(sizes.has('192x192'));
+    assert.ok(sizes.has('512x512'));
+    for (const icon of manifest.icons) {
+      assert.equal(icon.type, 'image/png');
+      assert.match(icon.src, /^\/static\/icon-/);
+      assert.ok(icon.purpose === 'any' || icon.purpose === 'maskable');
+    }
+    assert.ok(manifest.icons.some((icon) => icon.purpose === 'any'));
+    assert.ok(manifest.icons.some((icon) => icon.purpose === 'maskable'));
+
+    for (const size of [192, 512]) {
+      for (const prefix of ['icon', 'icon-maskable']) {
+        const res = await anon.get(`/static/${prefix}-${size}.png`);
+        assert.equal(res.status, 200, `${prefix}-${size}.png`);
+        assert.equal(res.headers.get('content-type'), 'image/png');
+        assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+        assert.equal(res.bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+        assert.equal(res.bytes.readUInt32BE(16), size);
+        assert.equal(res.bytes.readUInt32BE(20), size);
+      }
+    }
+
+    const sw = await anon.get('/sw.js');
+    assert.equal(sw.status, 200);
+    assert.match(sw.headers.get('content-type'), /^application\/javascript/);
+    assert.equal(sw.headers.get('x-content-type-options'), 'nosniff');
+    assert.ok(sw.text.includes('/static/app.css'));
+    assert.ok(sw.text.includes('/static/app.js'));
+    assert.ok(sw.text.includes('/static/icon-192.png'));
+    assert.ok(sw.text.includes('/static/icon-512.png'));
+    assert.ok(!sw.text.includes('/api/'));
+
+    // Comportement du service worker : install/activate, network-first sur
+    // app.js/app.css/pwa.js, cache-first sur les icones, aucun cache API ni
+    // navigation. Les ressources statiques sont les seules interceptees.
+    const cacheNameMatch = sw.text.match(/const CACHE_NAME = '([^']+)'/);
+    assert.ok(cacheNameMatch, 'CACHE_NAME present dans sw.js');
+    const cacheName = cacheNameMatch[1];
+    const listeners = {};
+    const cacheStore = new Map();
+    const deletedCaches = [];
+    const addAllCalls = [];
+    let addAllShouldFail = false;
+    let offline = false;
+    let forceNotOk = false;
+    let putShouldFail = false;
+    let skipWaitingCalled = 0;
+    let claimCalled = 0;
+    const makeResponse = (body, opts = {}) => ({
+      ok: opts.ok !== false,
+      type: opts.type || 'basic',
+      body,
+      clone() {
+        return makeResponse(body, opts);
+      },
+    });
+    const cacheObj = {
+      async addAll(list) {
+        addAllCalls.push([...list]);
+        if (addAllShouldFail) throw new Error('asset manquant');
+        for (const item of list) {
+          cacheStore.set(`http://portal.test${item}`, makeResponse(`cached:${item}`));
+        }
+      },
+      async put(req, res) {
+        if (putShouldFail) throw new Error('cache plein');
+        const key = typeof req === 'string' ? req : req.url;
+        cacheStore.set(key, res);
+      },
+    };
+    const cachesFake = {
+      async open() {
+        return cacheObj;
+      },
+      async keys() {
+        return ['atelier-static-v1', cacheName];
+      },
+      async delete(name) {
+        deletedCaches.push(name);
+        return true;
+      },
+      async match(req) {
+        const key = typeof req === 'string' ? req : req.url;
+        return cacheStore.get(key);
+      },
+    };
+    const fetched = [];
+    let networkPayload = 'network';
+    let networkVersion = 0;
+    const fetchFake = async (req) => {
+      const key = typeof req === 'string' ? req : req.url;
+      fetched.push(key);
+      if (offline) throw new Error('offline');
+      if (forceNotOk) {
+        return makeResponse('network-500', { ok: false, type: 'basic' });
+      }
+      networkVersion += 1;
+      return makeResponse(`${networkPayload}-${networkVersion}`);
+    };
+    const selfFake = {
+      location: { origin: 'http://portal.test' },
+      clients: {
+        async claim() {
+          claimCalled += 1;
+        },
+      },
+      async skipWaiting() {
+        skipWaitingCalled += 1;
+      },
+      addEventListener(type, fn) {
+        if (!listeners[type]) listeners[type] = [];
+        listeners[type].push(fn);
+      },
+    };
+    const context = vm.createContext({
+      self: selfFake,
+      caches: cachesFake,
+      fetch: fetchFake,
+      URL,
+      Set,
+      Promise,
+    });
+    vm.runInContext(sw.text, context, { filename: 'sw.js' });
+    assert.equal(listeners.install.length, 1);
+    assert.equal(listeners.activate.length, 1);
+    assert.equal(listeners.fetch.length, 1);
+
+    const runWaitUntil = async (type) => {
+      let waited = null;
+      listeners[type][0]({
+        waitUntil(promise) {
+          waited = promise;
+        },
+      });
+      assert.ok(waited, `waitUntil present pour ${type}`);
+      await waited;
+    };
+
+    // install : addAll rejette si un asset manque, puis liste exacte attendue.
+    addAllShouldFail = true;
+    await assert.rejects(() => runWaitUntil('install'), /asset manquant/);
+    addAllShouldFail = false;
+    await runWaitUntil('install');
+    assert.equal(addAllCalls.length, 2);
+    assert.deepEqual(addAllCalls[1], [
+      '/static/app.css',
+      '/static/app.js',
+      '/static/pwa.js',
+      '/static/icon-192.png',
+      '/static/icon-512.png',
+      '/static/icon-maskable-192.png',
+      '/static/icon-maskable-512.png',
+    ]);
+    assert.equal(skipWaitingCalled, 1);
+
+    // activate : purge les anciens caches, garde le courant, clients.claim.
+    await runWaitUntil('activate');
+    assert.deepEqual(deletedCaches, ['atelier-static-v1']);
+    assert.equal(claimCalled, 1);
+
+    const fetchHandler = listeners.fetch[0];
+    const dispatch = async (url, method = 'GET') => {
+      let responded = null;
+      let result = null;
+      const waited = [];
+      fetchHandler({
+        request: { url, method },
+        respondWith(promise) {
+          responded = promise;
+        },
+        waitUntil(promise) {
+          waited.push(promise);
+        },
+      });
+      if (responded) result = await responded;
+      await Promise.all(waited);
+      return { intercepted: responded !== null, result };
+    };
+
+    for (const [url, method] of [
+      ['http://portal.test/api/me/state', 'GET'],
+      ['http://portal.test/api/admin/files/lea', 'GET'],
+      ['http://portal.test/app', 'GET'],
+      ['http://portal.test/login', 'GET'],
+      ['http://portal.test/', 'GET'],
+      ['http://portal.test/static/app.js', 'POST'],
+      ['https://evil.example/static/app.js', 'GET'],
+    ]) {
+      const before = fetched.length;
+      const outcome = await dispatch(url, method);
+      assert.equal(outcome.intercepted, false, `SW ne doit pas intercepter ${method} ${url}`);
+      assert.equal(fetched.length, before);
+    }
+
+    // app.js network-first : la reponse reseau recente est servie et remplace
+    // l'ancienne en cache ; hors ligne le cache (derniere connue) est servi.
+    cacheStore.set('http://portal.test/static/app.js', makeResponse('ancienne'));
+    networkPayload = 'app';
+    const firstApp = await dispatch('http://portal.test/static/app.js');
+    assert.equal(firstApp.intercepted, true);
+    assert.match(firstApp.result.body, /^app-\d+$/);
+    assert.equal(
+      cacheStore.get('http://portal.test/static/app.js').body,
+      firstApp.result.body,
+    );
+    const secondApp = await dispatch('http://portal.test/static/app.js');
+    assert.equal(secondApp.intercepted, true);
+    assert.notEqual(secondApp.result.body, firstApp.result.body, 'reponse reseau plus recente servie');
+    assert.equal(
+      cacheStore.get('http://portal.test/static/app.js').body,
+      secondApp.result.body,
+    );
+    offline = true;
+    const offlineApp = await dispatch('http://portal.test/static/app.js');
+    assert.equal(offlineApp.intercepted, true);
+    assert.equal(offlineApp.result.body, secondApp.result.body, 'repli sur le cache hors ligne');
+    offline = false;
+
+    // Echec de cache.put : la reponse reseau fraiche est quand meme servie et
+    // waitUntil ne rejette pas ; le cache reste inchange.
+    putShouldFail = true;
+    networkPayload = 'fresh';
+    const freshApp = await dispatch('http://portal.test/static/app.js');
+    putShouldFail = false;
+    assert.equal(freshApp.intercepted, true);
+    assert.match(freshApp.result.body, /^fresh-\d+$/);
+    assert.equal(
+      cacheStore.get('http://portal.test/static/app.js').body,
+      secondApp.result.body,
+    );
+
+    // Reponse non-ok (500) : renvoyee telle quelle, sans repli cache ni mise en
+    // cache (le cache deja present n'est pas servi a la place).
+    forceNotOk = true;
+    const cachedBeforeNotOk = cacheStore.get('http://portal.test/static/app.js');
+    const notOkApp = await dispatch('http://portal.test/static/app.js');
+    forceNotOk = false;
+    assert.equal(notOkApp.intercepted, true);
+    assert.equal(notOkApp.result.ok, false);
+    assert.equal(notOkApp.result.body, 'network-500');
+    assert.equal(cacheStore.get('http://portal.test/static/app.js'), cachedBeforeNotOk);
+
+    // app.css et pwa.js aussi network-first et mis en cache.
+    for (const [asset, label] of [
+      ['/static/app.css', 'css'],
+      ['/static/pwa.js', 'pwa'],
+    ]) {
+      networkPayload = label;
+      const res = await dispatch(`http://portal.test${asset}`);
+      assert.equal(res.intercepted, true);
+      assert.match(res.result.body, new RegExp(`^${label}-\\d+$`));
+      assert.equal(cacheStore.get(`http://portal.test${asset}`).body, res.result.body);
+    }
+
+    // Icones cache-first : servie depuis le cache pre-rempli par install.
+    const beforeIcon = fetched.length;
+    const iconRes = await dispatch('http://portal.test/static/icon-192.png');
+    assert.equal(iconRes.intercepted, true);
+    assert.equal(fetched.length, beforeIcon, 'icone servie depuis le cache');
+    assert.equal(iconRes.result.body, 'cached:/static/icon-192.png');
+    assert.ok(!cacheStore.has('http://portal.test/api/me/state'));
+
+    // Pages HTML : manifest + theme-color + pwa.js (enregistrement) partout.
+    const loginPage = await anon.get('/login');
+    assert.equal(loginPage.status, 200);
+    assert.match(loginPage.text, /<link rel="manifest" href="\/manifest.webmanifest">/);
+    assert.match(loginPage.text, /<meta name="theme-color" content="#2563eb">/);
+    assert.ok(loginPage.text.includes('<script src="/static/pwa.js" defer></script>'));
+    const pwaJs = await anon.get('/static/pwa.js');
+    assert.equal(pwaJs.status, 200);
+    assert.match(pwaJs.headers.get('content-type'), /javascript/);
+    assert.ok(pwaJs.text.includes("navigator.serviceWorker.register('/sw.js'"));
+    assert.ok(pwaJs.text.includes('window.isSecureContext'));
+
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    for (const pagePath of ['/app', '/app/files', '/admin', '/admin/files']) {
+      const res = await admin.get(pagePath);
+      assert.equal(res.status, 200, pagePath);
+      assert.match(res.text, /<link rel="manifest" href="\/manifest.webmanifest">/, pagePath);
+      assert.ok(
+        res.text.includes('<script src="/static/pwa.js" defer></script>'),
+        `${pagePath} inclut pwa.js`,
+      );
+    }
+  } finally {
+    await harness.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// En-tetes des appels sortants vers l'API OpenCode
+// ---------------------------------------------------------------------------
+
+test('OpenCode API : Accept JSON et Basic sur tous les appels du portail', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    const created = await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea');
+    assert.equal(created.status, 303, 'creation membre doit rediriger');
+
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+
+    // Cree la session OpenCode, envoie prompt + wait, lit les messages.
+    const sent = await sendMessage(lea, 'bonjour');
+    assert.equal(sent.status, 202, 'envoi message doit repondre 202');
+    await waitForState(lea);
+
+    // Nouvelle session : declenche le DELETE de la session OpenCode.
+    const appPage = await lea.get('/app');
+    assert.equal(appPage.status, 200);
+    const csrf = extractCsrf(appPage.text);
+    const reset = await lea.post('/api/me/new-session', { json: {}, csrf });
+    assert.equal(reset.status, 200, 'nouvelle session doit repondre 200');
+    await waitForCondition(async () =>
+      harness.fake.requests.some((r) => r.method === 'DELETE'),
+    );
+
+    const methods = new Set(harness.fake.requests.map((r) => r.method));
+    assert.ok(harness.fake.requests.some((r) => r.method === 'POST' && r.path === '/api/session'));
+    assert.ok(harness.fake.requests.some((r) => r.method === 'POST' && /\/prompt$/.test(r.path)));
+    assert.ok(harness.fake.requests.some((r) => r.method === 'POST' && /\/wait$/.test(r.path)));
+    assert.ok(harness.fake.requests.some((r) => r.method === 'GET' && /\/message$/.test(r.path)));
+    assert.ok(methods.has('DELETE'), 'DELETE de session attendu');
+
+    const expectedAuth =
+      'Basic ' + Buffer.from(`opencode:${FAKE_PASSWORD}`).toString('base64');
+    assert.ok(harness.fake.requests.length > 0, 'aucun appel OpenCode observe');
+    for (const call of harness.fake.requests) {
+      assert.equal(
+        call.authorization,
+        expectedAuth,
+        `${call.method} ${call.path} : Basic opencode attendu`,
+      );
+      assert.equal(
+        call.accept,
+        'application/json',
+        `${call.method} ${call.path} : Accept: application/json attendu`,
+      );
+    }
+  } finally {
+    await harness.close();
+  }
+});

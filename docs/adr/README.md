@@ -83,3 +83,7 @@ Four digits, assigned at creation, never reused. No file is deleted.
 | [0045](0045-orchestrator-reads-screenshot.md) | The orchestrator may render a dashboard screenshot | accepted | 2026-12-16 |
 | [0046](0046-playwright-agent-and-image.md) | A bounded `playwright` agent and Node/Playwright in the image | accepted | 2026-12-17 |
 | [0047](0047-playwright-broader-scope.md) | The `playwright` agent also renders local HTML/SVG/images, PDF and PPTX/ODP into the workspace `captures/` | accepted | 2026-12-18 |
+| [0048](0048-family-profile.md) | A third profile from the same image: the family workshop, no `/config`, no `/share`, no tunnel or MCP, `atelier` only | accepted | 2026-12-18 |
+| [0049](0049-atelier-wrappers.md) | Argument-free creation and filtered-web wrappers for the `atelier` agent | accepted | 2026-12-18 |
+| [0050](0050-family-portal.md) | Family portal: per-account sessions, mandatory TOTP, admin views and a per-person gallery | accepted | 2026-12-18 |
+| [0051](0051-opencode-2.6-prerequisites.md) | OpenCode 2.6.x prerequisites: `run.sh` writes `username: "opencode"`; clients send `Accept: application/json` | accepted | 2026-12-18 |

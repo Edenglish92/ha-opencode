@@ -1,0 +1,58 @@
+# OpenCode Atelier Famille
+
+Same image as **OpenCode VS Code Tunnel**, with a third profile: a family
+workshop with **no Home Assistant access** — no `/config`, no `/share`, no VS
+Code tunnel, no HA-MCP. The container has no `map:` at all
+(`config.yaml:1-10`), the OpenCode service listens on `127.0.0.1:4096`
+(`opencode_vscode/run.sh:1019-1021`), and the only entry point is the family
+portal on port `4097` (browser access HTTPS only, through the Cloudflare route).
+
+- **Accounts and MFA** — `admin` (bootstrapped from `portal_admin_password`)
+  plus member accounts created from `/admin` (in practice `lea`, `tom`,
+  `maman`). Passwords are hashed with scrypt; TOTP is mandatory at first login
+  and comes with 10 one-time backup codes
+  (`opencode_vscode/family-portal.mjs:1132-1158,2126-2153,164-214`).
+- **One conversation per person** — one OpenCode session per account, agent
+  `atelier` and directory `/data/atelier/<compte>` imposed by the portal
+  (`opencode_vscode/family-portal.mjs:55,1791-1800`).
+- **Per-person gallery** — `/app/files` lists the account's `.pptx`, `.png`,
+  `.svg` and `.html` files; the admin sees every account's files
+  (`opencode_vscode/family-portal.mjs:85,1628-1660,1737-1812`).
+- **Creation and filtered web** — the agent calls only two argument-free
+  wrappers: `/etc/atelier-create.sh` (PPTX, charts, images, HTML) and
+  `/etc/atelier-web.sh` (HTTPS fetch and search through Cloudflare for
+  Families DNS, SafeSearch forced) (`opencode_vscode/config/atelier-agent.json:184-187`,
+  `opencode_vscode/atelier-create.sh:164-166`, `opencode_vscode/atelier-web.sh:117-119`,
+  `opencode_vscode/atelier-web.mjs:45,754`).
+- **Installable PWA** — manifest, icons and a static-only service worker
+  (`opencode_vscode/family-portal/manifest.webmanifest`,
+  `opencode_vscode/family-portal/sw.js`).
+
+## Install
+
+[![Open your Home Assistant instance and show the add app repository dialog with a specific repository URL pre-filled.](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2FEdenglish92%2Fha-opencode)
+
+1. Add the repository with the button above, or in Home Assistant: *Settings → Apps → App store → ⋮ → Repositories* → `https://github.com/Edenglish92/ha-opencode`.
+2. Install **OpenCode Atelier Famille**.
+3. Set **`opencode_password`** and **`portal_admin_password`** — at least 16
+   characters each; the app refuses to start otherwise
+   (`opencode_vscode/run.sh:106-134`).
+4. Start the app, open the **HTTPS** Cloudflare route you created for the
+   container on port `4097`, e.g. `https://famille.orcel.org` (browser access
+   is HTTPS only: cookies are `Secure`, `secureCookies: true` at
+   `opencode_vscode/family-portal.mjs:3177`; direct HTTP is not supported),
+   log in as `admin`, enrol TOTP and store the 10 backup codes, then create the
+   member accounts (password ≥ 12 characters).
+5. Members log in, enrol TOTP once and land on `/app`.
+
+Options, portal routes, wrappers, network exposure and limits:
+**[DOCS.md](DOCS.md)**.
+
+## Security
+
+No Home Assistant access: `/config` and `/share` are not mounted, no tunnel and
+no MCP server. All accounts share the same `atelier` agent inside the container
+and are separated by directory under `/data/atelier` and by the portal, not by
+OS users (`docs/adr/0048-family-profile.md`, `docs/adr/0050-family-portal.md`).
+The web filter is a domain/resolver filter, not a content filter
+(`docs/adr/0049-atelier-wrappers.md`).

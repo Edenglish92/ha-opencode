@@ -32,7 +32,7 @@
 | 🚫 **HA writes gated** | Every HA-MCP write tool is refused by the emitted rules; an agent-level `allow` can override (only `ha-writer` does, for `ha_call_service` and `ha_config_set_dashboard`). The 27 named write tools are held by non-overridable policies (the three other dashboard write siblings `ha_config_delete_dashboard`, `ha_config_set_dashboard_resource` and `ha_config_delete_dashboard_resource` included since 0.11.24, ADR-0044); a future write tool is refused by default by the global permission, but an agent `allow` can reopen it until it is added to the policies. The CI test models the last-match order on the emitted rules; the runtime order is verified after installation (`plan` refuses `ha_call_service`, `ha_get_state` works, `ha-writer` performs an approved service). |
 | 🔌 **Extension included** | The OpenCode V2 extension is installed into the VS Code server on first start (disable with `install_opencode_extension`). |
 | 📱 **Companion app ready** | Pair the OpenCode mobile app with `opencode-pair` (link + QR code). |
-| 🛠️ **Config access** | Two profiles from one image: `/config` read-write (recommended, with hardening) or **read-only** for API-only use. |
+| 🛠️ **Config access** | Three profiles from one image: `/config` read-write (recommended, with hardening), **read-only** for API-only use, or **no Home Assistant access** for the family workshop. |
 
 ## 📸 What it looks like
 
@@ -45,7 +45,7 @@ Assist answers with real entity states through the read-only agent — something
 ## 🚀 Quick start
 
 1. **Add this repository** with [one click](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2FEdenglish92%2Fha-opencode), or in Home Assistant: *Settings → Apps → App store → ⋮ → Repositories* and paste `https://github.com/Edenglish92/ha-opencode`.
-2. **Install** `OpenCode VS Code Tunnel` (read-write) or `OpenCode VS Code Tunnel (read-only)` — see [Two profiles](#-two-profiles).
+2. **Install** `OpenCode VS Code Tunnel` (read-write), `OpenCode VS Code Tunnel (read-only)` or `OpenCode Atelier Famille` — see [Three profiles](#-three-profiles).
 3. Set **`opencode_password`** — a long random value. The app will not start without it.
 4. **Start** the app and open the **Log** tab.
 5. On first start, the log shows a `https://github.com/login/device` link and a code: enter it with your GitHub account.
@@ -53,20 +53,43 @@ Assist answers with real entity states through the read-only agent — something
 
 > 💡 The VS Code tunnel is account-bound: keep MFA enabled on the GitHub account that owns it.
 
-## 🧩 Two profiles
+## 🧩 Three profiles
 
-The repository ships **two apps built from the same image** — same features, different `/config` access:
+The repository ships **three apps built from the same image** — same features,
+different access and entry points:
 
-| App | `/config` | What it means |
+| App | Access | What it means |
 |---|---|---|
-| **[OpenCode VS Code Tunnel](opencode_vscode/README.md)** | read-write | You (VS Code, terminal) **and** the assistant can edit Home Assistant files. **Recommended, together with the hardening options.** |
-| **[OpenCode VS Code Tunnel (read-only)](opencode_vscode_ro/README.md)** | **read-only** | No file edits at all. Everything goes through the Home Assistant API and HA-MCP. |
+| **[OpenCode VS Code Tunnel](opencode_vscode/README.md)** | `/config` read-write | You (VS Code, terminal) **and** the assistant can edit Home Assistant files. **Recommended, together with the hardening options.** |
+| **[OpenCode VS Code Tunnel (read-only)](opencode_vscode_ro/README.md)** | `/config` **read-only** | No file edits at all. Everything goes through the Home Assistant API and HA-MCP. |
+| **[OpenCode Atelier Famille](opencode_vscode_famille/README.md)** | **no HA access** | Family workshop: no `/config`, no `/share`, no VS Code tunnel, no HA-MCP. A portal with per-person accounts and mandatory TOTP, one OpenCode session per account on the `atelier` agent, a per-person gallery, filtered web, and an installable PWA. |
 
 The read-only mount applies to the **whole container**: VS Code, its terminal and every script see the same read-only `/config`. The read-only app is therefore not "the same app with guardrails for the AI" — it also prevents *you* from editing YAML from VS Code. Use it to consult and act through the API only, and edit files from outside (Samba, File Editor, Studio Code Server). It protects the **integrity** of your configuration, not its confidentiality: the assistant can still read `/config`, including through the permission gaps listed under [What these rules do not protect](#what-these-rules-do-not-protect).
 
-Both can be installed side by side: each has its own `/data` (and therefore its own session history) and a different default tunnel name (`opencode` and `opencode-ro`). The read-only app does not require a rebuild or a fork — it pulls the exact same image and version.
+The family app has **no Home Assistant access at all**: the profile declares no mounts, the OpenCode service listens on `127.0.0.1:4096` and the only entry point is the portal on port `4097`. Browser access is **HTTPS only** (the portal sets `Secure` cookies): create a Cloudflare route such as `famille.orcel.org` → `http://<conteneur>:4097` (the HTTP target is internal; direct HTTP/LAN access is not supported). Details, accounts/TOTP/backup codes, gallery, wrappers and limits: [opencode_vscode_famille/DOCS.md](opencode_vscode_famille/DOCS.md).
+
+All three can be installed side by side: each has its own `/data` (and therefore its own session history) and its own entry point (tunnels `opencode` / `opencode-ro`, HTTPS portal route for the family). The apps do not require a rebuild or a fork — they pull the exact same image and version.
 
 What the agent may change **through HA-MCP** is configured in HA-MCP; since 0.11.1 the app also refuses the HA-MCP write tools globally — among the shipped agents, only `ha-writer` keeps `ha_call_service` and `ha_config_set_dashboard` (six tools); an agent-level `allow` can override it (ADR-0023, ADR-0044). See [Security](#-security).
+
+### Family profile options
+
+Defaults from `opencode_vscode_famille/config.yaml` (full reference:
+[opencode_vscode_famille/DOCS.md](opencode_vscode_famille/DOCS.md)):
+
+| Option | Default | Role |
+|---|---|---|
+| `opencode_password` | — | **Required**, ≥ 16 characters: Basic-auth password of the local OpenCode API. |
+| `portal_admin_password` | — | **Required in family mode**, ≥ 16 characters: bootstraps the `admin` portal account on first start. |
+| `portal_port` | `4097` | Portal TCP port (1024–65535); browser access HTTPS only (cookies `Secure`). |
+| `default_model` | empty | Default model id; empty leaves the key unchanged. |
+| `opencode_version` | empty | Empty follows the image pin; `x.y.z` or `latest` explicit. |
+| `family_mode` | `true` | Family profile branch (no tunnel/extension, `/data/atelier`, loopback OpenCode, portal). |
+| `atelier_agent_enabled` | `true` | Must stay `true` in family mode (the app refuses `false`). |
+| `builtin_agents` | `read_only` | Built-ins `build`/`general` disabled; family mode also disables `plan`/`explore`. |
+| `hardening_deny_secrets` | `true` | Secret-path denies and non-overridable policies. |
+| `seed_agents_md`, `install_opencode_extension` | `false` | Not provisioned in family mode. |
+| `assist_agent_enabled`, `retrieval_agent_enabled`, `reviewer_agent_enabled`, `orchestrator_agent_enabled`, `coder_agent_enabled`, `ha_writer_agent_enabled`, `git_writer_agent_enabled`, `github_writer_agent_enabled`, `memory_writer_agent_enabled`, `docs_checker_agent_enabled`, `playwright_agent_enabled` | `false` | All shipped agents except `atelier` are disabled. |
 
 ## 🧠 Assist integration (optional)
 
@@ -122,7 +145,7 @@ Administrators only by default. One OpenCode session per HA conversation (6 h TT
 | `memory_writer_agent_enabled` | `true` | Provision the `memory-writer` subagent (one `shell` allow on the literal `/etc/memory-writer.sh --message-file /tmp/opencode/memory-commit-msg.md`; the allowlist is fixed in the script — `PLAN-ADDON.md`, `MEMORY/INDEX.md`, `MEMORY/QUESTIONS.md`, `EXPLOITATION.md`, `MEMORY/eval/**` — and every other path is refused; the documentation gate judges `EXPLOITATION.md` as it judges the plan (ADR-0042); it commits on `master` with no remote and no push, the agent's literal allow does not include `--dry-run`, and the `orchestrator` may route to it; no `read`, `glob`, `edit`, `skill`, MCP or direct git). `false` in the read-only profile. |
 | `github_writer_agent_enabled` | `true` | Provision the `github-writer` subagent (only `/etc/github-api.sh`: read, comment or PR on `Edenglish92/ha-opencode`; `--dry-run` default, `--apply` explicit; `read` limited to `/share/opencode/*` and `/tmp/opencode/*`, with `/etc`, `/proc`, `/config`, `/data` and the secrets denied; no `glob`; PAT outside the context). Opening a PR is the agent's last step: no `merge`, merging stays human. |
 | `docs_checker_agent_enabled` | `true` | Provision the read-only `docs-checker` subagent: every behavioural claim of a modified document must be proved by a `fichier:ligne` of code or configuration, or `AUCUNE PREUVE`; `read` and `glob` anywhere the external-directory rule reaches, minus the denied paths (among them `/share/opencode/opencode.json`, its `jsonc` variant and `.opencode`, absolute and relative form; `/config/*`, `/data/*`, `/etc/*`, `/proc/*`, `/sys/*`; `*secrets.yaml`, `*/.git` and `*/.git/*`, `*/.storage` and `*/.storage/*`, `*/.git-credentials`, `*.env` and `*.env.*`), the denies placed **after** the `read *`/`glob *` allow because the agent's working directory is `/share/opencode`; `external_directory` on `/share/opencode` and `/share/ha-opencode` only (bare path and contents), `skill`; no shell, edit, MCP, web or subagents; `steps: 40`; ends with `DOC_CHECK: PASS\|BLOCK`. Advisory: the gate keeps the decision. |
-| `playwright_agent_enabled` | `true` | Provision the local-capture `playwright` subagent: one anchored `shell` allow on `/etc/playwright-capture.sh*`, no edit, no MCP. The wrapper accepts `deck` (cyber-2026-12 `shoot.mjs`: `--only`, `--no-mobile`, `--reduced-motion`), `page` (local HTML/SVG/image via Chromium, no network), `pdf` and `office` (PPTX/ODP via LibreOffice/Poppler), all bounded (viewport 200–4096, wait 0–15000 ms, 20 pages max, DPI 72–300), confines files under `/share/opencode` (`realpath -e`, no `.git`), refuses `--deck`/`--out`, writes `/share/opencode/captures/` for `page`/`pdf`/`office` (the deck keeps its `shots/` directory) and refuses a symlinked `captures/`; uses in-image Node 22 / Playwright 1.66.0 / Chromium (`/opt/ms-playwright`, `PLAYWRIGHT_BROWSERS_PATH`), `poppler-utils` and `libreoffice-impress` + `fonts-dejavu-core`; `true` in both profiles (ADR-0046, ADR-0047). |
+| `playwright_agent_enabled` | `true` | Provision the local-capture `playwright` subagent: one anchored `shell` allow on `/etc/playwright-capture.sh*`, no edit, no MCP. The wrapper accepts `deck` (cyber-2026-12 `shoot.mjs`: `--only`, `--no-mobile`, `--reduced-motion`), `page` (local HTML/SVG/image via Chromium, no network), `pdf` and `office` (PPTX/ODP via LibreOffice/Poppler), all bounded (viewport 200–4096, wait 0–15000 ms, 20 pages max, DPI 72–300), confines files under `/share/opencode` (`realpath -e`, no `.git`), refuses `--deck`/`--out`, writes `/share/opencode/captures/` for `page`/`pdf`/`office` (the deck keeps its `shots/` directory) and refuses a symlinked `captures/`; uses in-image Node 22 / Playwright 1.66.0 / Chromium (`/opt/ms-playwright`, `PLAYWRIGHT_BROWSERS_PATH`), `poppler-utils` and `libreoffice-impress` + `fonts-dejavu-core`; `true` in both Home Assistant profiles (`false` in the family profile; ADR-0046, ADR-0047). |
 | `accept_license` | `true` | Accept the VS Code Server license terms. |
 
 📖 Full reference, paths, pairing, MCP and troubleshooting: **[opencode_vscode/DOCS.md](opencode_vscode/DOCS.md)**.
@@ -263,7 +286,7 @@ Client (VS Code)        ──► Microsoft dev tunnel    ──► code tunnel
 - **VS Code CLI**: compared with the current stable commit at every start, replaced automatically when it changes.
 - **Download integrity**: both binaries are verified against the `sha256` published by their vendor (the GitHub release asset digest for OpenCode, the VS Code update API for the CLI) before extraction. A mismatch rejects the archive and keeps the installed binary; a first install with a mismatch stops the app.
 - **App**: `Check for updates` → `Update` after a `config.yaml` change; `Rebuild` for code changes.
-- **Monthly refresh**: a scheduled workflow bumps the patch version of **both apps** on the 1st of each month, then publishes fresh images (Debian base and packages). Dependabot keeps the GitHub Actions up to date, and every action is pinned by commit SHA.
+- **Monthly refresh**: a scheduled workflow bumps the patch version of **all three apps** on the 1st of each month, then publishes fresh images (Debian base and packages). Dependabot keeps the GitHub Actions up to date, and every action is pinned by commit SHA.
 
   The chain is explicit, because a commit pushed with `GITHUB_TOKEN` does **not** trigger workflows: the refresh job dispatches Lint on the new commit, Lint must pass, and only then does Build publish the image for `amd64` and `aarch64`. A manual Build run is accepted only for a commit that already has a successful Lint run, and a final job fails if the version tag is missing from the registry. To re-run after a failure: `gh workflow run lint.yml --ref main` (or re-run the failed Build job from the Actions tab).
 - **Changelog**: `CHANGELOG.md` is mirrored into each app folder, because the Home Assistant update dialog reads it there. CI fails if the copies diverge.

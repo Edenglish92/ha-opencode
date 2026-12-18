@@ -55,7 +55,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          for f in opencode_vscode/config.yaml opencode_vscode_ro/config.yaml; do
+          for f in opencode_vscode/config.yaml opencode_vscode_ro/config.yaml opencode_vscode_famille/config.yaml; do
             if ! grep -qx '  opencode_version: ""' "$f"; then
               echo "::error::$f must declare an empty opencode_version (empty = follow the image pin)"
               exit 1
@@ -133,11 +133,13 @@ jobs:
           set -euo pipefail
           primary="opencode_vscode/config.yaml"
           secondary="opencode_vscode_ro/config.yaml"
+          tertiary="opencode_vscode_famille/config.yaml"
 
           current="$(sed -n 's/^version:[[:space:]]*"\(.*\)"$/\1/p' "$primary" | head -n1)"
           other="$(sed -n 's/^version:[[:space:]]*"\(.*\)"$/\1/p' "$secondary" | head -n1)"
-          if [ -z "$current" ] || [ "$current" != "$other" ]; then
-            echo "::error::Version mismatch: ${primary}=${current:-?}, ${secondary}=${other:-?}"
+          third="$(sed -n 's/^version:[[:space:]]*"\(.*\)"$/\1/p' "$tertiary" | head -n1)"
+          if [ -z "$current" ] || [ "$current" != "$other" ] || [ "$current" != "$third" ]; then
+            echo "::error::Version mismatch: ${primary}=${current:-?}, ${secondary}=${other:-?}, ${tertiary}=${third:-?}"
             exit 1
           fi
 
@@ -147,7 +149,7 @@ jobs:
           patch="${rest#*.}"
           next="${major}.${minor}.$((patch + 1))"
 
-          for file in "$primary" "$secondary"; do
+          for file in "$primary" "$secondary" "$tertiary"; do
             sed -i "s/^version:[[:space:]]*\"${current}\"$/version: \"${next}\"/" "$file"
           done
 
@@ -174,6 +176,7 @@ jobs:
           fi
           cp CHANGELOG.md opencode_vscode/CHANGELOG.md
           cp CHANGELOG.md opencode_vscode_ro/CHANGELOG.md
+          cp CHANGELOG.md opencode_vscode_famille/CHANGELOG.md
 
           echo "next=${next}" >> "$GITHUB_OUTPUT"
 
@@ -206,9 +209,9 @@ jobs:
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add opencode_vscode/config.yaml opencode_vscode_ro/config.yaml \
+          git add opencode_vscode/config.yaml opencode_vscode_ro/config.yaml opencode_vscode_famille/config.yaml \
                   opencode_vscode/run.sh \
-                  CHANGELOG.md opencode_vscode/CHANGELOG.md opencode_vscode_ro/CHANGELOG.md \
+                  CHANGELOG.md opencode_vscode/CHANGELOG.md opencode_vscode_ro/CHANGELOG.md opencode_vscode_famille/CHANGELOG.md \
                   integrations/opencode_assist/manifest.json
           if git diff --cached --quiet; then
             echo "::error::Nothing staged although the pin changed."

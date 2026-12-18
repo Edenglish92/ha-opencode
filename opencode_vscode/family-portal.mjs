@@ -1,0 +1,3202 @@
+#!/usr/bin/env node
+/**
+ * family-portal.mjs — portail familial de l'atelier OpenCode.
+ *
+ * Serveur HTTP Node 22 sans dependance npm externe, copie dans l'image sous
+ * /etc/family-portal.mjs. Il est le seul point d'acces des comptes famille :
+ * authentification mot de passe (scrypt + sel, comparaison en temps constant),
+ * TOTP obligatoire a la premiere connexion (QR qrencode + cle base32 + 10 codes
+ * de secours a usage unique), sessions HttpOnly/SameSite/Secure, CSRF et
+ * verification d'Origine. Aucune route ne relaie l'API OpenCode : l'agent
+ * (`atelier`) et le dossier de session (`<atelierRoot>/<compte>`) sont imposes
+ * par le serveur, jamais lus depuis la requete client.
+ *
+ * Etat prive sous `/data/portal/` (repertoire 700, fichiers 600) :
+ *   accounts.json  comptes (hash scrypt, role, TOTP, codes de secours, epoch,
+ *                  mapping compte -> session OpenCode)
+ *   sessions.json  sessions serveur (jeton hache SHA-256, CSRF, expiration)
+ *   auth.log       journal JSON par ligne (compte, evenement, resultat, IP ;
+ *                  jamais mot de passe, code, secret ni contenu de message).
+ *                  L'IP journalisee (CF-Connecting-IP/X-Forwarded-For) est
+ *                  indicative et non fiable ; le verrouillage par pair porte
+ *                  sur l'adresse du socket (remoteAddress), non forgeable.
+ *
+ * Exporte `createPortal(options)` (tests) et `main()` (lancement reel).
+ */
+import http from 'node:http';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { spawnSync } from 'node:child_process';
+
+const DEFAULT_PORT = 4097;
+const MIN_PORT = 1024;
+const MAX_PORT = 65535;
+const RESERVED_USERNAMES = new Set(['__proto__', 'prototype', 'constructor']);
+const USERNAME_RE = /^[a-z0-9_-]{2,32}$/;
+const MIN_MEMBER_PASSWORD = 12;
+const MIN_ADMIN_PASSWORD = 16;
+const MAX_PASSWORD_CHARS = 256;
+const MAX_DISPLAY_NAME_CHARS = 64;
+const MAX_MESSAGE_CHARS = 4000;
+const MAX_FILE_NAME_CHARS = 120;
+const MAX_FORM_BYTES = 8 * 1024;
+const MAX_API_BYTES = 64 * 1024;
+const PRE_MFA_TTL_MS = 10 * 60 * 1000;
+const AUTH_TTL_MS = 12 * 60 * 60 * 1000;
+const REMEMBER_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const SESSION_COOKIE = 'fp_session';
+const CSRF_COOKIE = 'fp_csrf';
+const TOTP_PERIOD_SEC = 30;
+const TOTP_DIGITS = 6;
+const BACKUP_CODE_COUNT = 10;
+const BACKUP_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const OPENCODE_AGENT = 'atelier';
+const SCRYPT_PARAMS = { N: 16384, r: 8, p: 1, keylen: 64 };
+const CSP =
+  "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; " +
+  "img-src 'self' data:; connect-src 'self'; form-action 'self'; " +
+  "manifest-src 'self'; worker-src 'self'; base-uri 'none'; frame-ancestors 'none'";
+
+const SECURITY_HEADERS = {
+  'Content-Security-Policy': CSP,
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+  'X-Frame-Options': 'DENY',
+  'Cache-Control': 'no-store',
+};
+
+const STATIC_FILES = {
+  'app.css': 'text/css; charset=utf-8',
+  'app.js': 'text/javascript; charset=utf-8',
+  'pwa.js': 'text/javascript; charset=utf-8',
+  'icon-192.png': 'image/png',
+  'icon-512.png': 'image/png',
+  'icon-maskable-192.png': 'image/png',
+  'icon-maskable-512.png': 'image/png',
+};
+
+const PUBLIC_ROOT_FILES = {
+  'manifest.webmanifest': 'application/manifest+json; charset=utf-8',
+  'sw.js': 'application/javascript; charset=utf-8',
+};
+
+const ALLOWED_FILE_EXTS = new Set(['.pptx', '.png', '.svg', '.html']);
+
+const ADMIN_NOTICES = Object.assign(Object.create(null), {
+  created: 'Compte membre créé.',
+  password_reset: 'Mot de passe réinitialisé ; sessions du compte invalidées.',
+  mfa_reset: 'MFA réinitialisée ; le compte devra réinscrire TOTP.',
+  disabled: 'Compte désactivé ; sessions invalidées.',
+  enabled: 'Compte réactivé.',
+  session_reset: 'Session OpenCode réinitialisée.',
+});
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+class OpencodeError extends Error {
+  constructor(kind, message, status = 0) {
+    super(message);
+    this.kind = kind;
+    this.status = status;
+  }
+}
+
+// --- Utilitaires ----------------------------------------------------------
+
+function randomToken(bytes = 32) {
+  return crypto.randomBytes(bytes).toString('base64url');
+}
+
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (ch) => {
+    switch (ch) {
+      case '&':
+        return '&amp;';
+      case '<':
+        return '&lt;';
+      case '>':
+        return '&gt;';
+      case '"':
+        return '&quot;';
+      case "'":
+        return '&#39;';
+      default:
+        return ch;
+    }
+  });
+}
+
+function safeEqualStr(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const ba = Buffer.from(a, 'utf8');
+  const bb = Buffer.from(b, 'utf8');
+  if (ba.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ba, bb);
+}
+
+function isPositiveInt(value, fallback) {
+  return Number.isInteger(value) && value > 0 ? value : fallback;
+}
+
+function charCount(value) {
+  return Array.from(value).length;
+}
+
+function sanitizeField(value, max = 64) {
+  return String(value ?? '')
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .slice(0, max);
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// --- Mots de passe (scrypt + sel, temps constant) -------------------------
+
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16);
+  const hash = crypto.scryptSync(String(password), salt, SCRYPT_PARAMS.keylen, {
+    N: SCRYPT_PARAMS.N,
+    r: SCRYPT_PARAMS.r,
+    p: SCRYPT_PARAMS.p,
+  });
+  return {
+    alg: 'scrypt',
+    N: SCRYPT_PARAMS.N,
+    r: SCRYPT_PARAMS.r,
+    p: SCRYPT_PARAMS.p,
+    keylen: SCRYPT_PARAMS.keylen,
+    salt: salt.toString('hex'),
+    hash: hash.toString('hex'),
+  };
+}
+
+function verifyPassword(password, record) {
+  if (!record || record.alg !== 'scrypt') return false;
+  if (typeof record.salt !== 'string' || typeof record.hash !== 'string') return false;
+  const N = Number(record.N);
+  const r = Number(record.r);
+  const p = Number(record.p);
+  const keylen = Number(record.keylen);
+  if (
+    !Number.isInteger(N) || N < 1024 || N > 1 << 20 ||
+    !Number.isInteger(r) || r < 1 || r > 32 ||
+    !Number.isInteger(p) || p < 1 || p > 16 ||
+    !Number.isInteger(keylen) || keylen < 16 || keylen > 128
+  ) {
+    return false;
+  }
+  let salt;
+  let expected;
+  try {
+    salt = Buffer.from(record.salt, 'hex');
+    expected = Buffer.from(record.hash, 'hex');
+  } catch {
+    return false;
+  }
+  if (salt.length === 0 || expected.length !== keylen) return false;
+  let actual;
+  try {
+    actual = crypto.scryptSync(String(password), salt, keylen, { N, r, p });
+  } catch {
+    return false;
+  }
+  return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+}
+
+let dummyPasswordRecord = null;
+function dummyRecord() {
+  if (!dummyPasswordRecord) dummyPasswordRecord = hashPassword(randomToken(24));
+  return dummyPasswordRecord;
+}
+
+// --- Codes de secours (entropie elevee, haches sel + SHA-256) -------------
+
+function normalizeBackupCode(code) {
+  return String(code ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+function hashBackupCode(normalized) {
+  const salt = crypto.randomBytes(16);
+  const hash = crypto.createHash('sha256').update(salt).update(normalized, 'utf8').digest();
+  return { salt: salt.toString('hex'), hash: hash.toString('hex') };
+}
+
+function verifyBackupCode(normalized, entry) {
+  if (!entry || typeof entry.salt !== 'string' || typeof entry.hash !== 'string') return false;
+  let salt;
+  let expected;
+  try {
+    salt = Buffer.from(entry.salt, 'hex');
+    expected = Buffer.from(entry.hash, 'hex');
+  } catch {
+    return false;
+  }
+  if (expected.length === 0) return false;
+  const actual = crypto.createHash('sha256').update(salt).update(normalized, 'utf8').digest();
+  return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+}
+
+function generateBackupCodes(count = BACKUP_CODE_COUNT) {
+  const codes = new Set();
+  while (codes.size < count) {
+    const bytes = crypto.randomBytes(10);
+    let raw = '';
+    for (let i = 0; i < 10; i += 1) raw += BACKUP_ALPHABET[bytes[i] & 31];
+    codes.add(`${raw.slice(0, 5)}-${raw.slice(5)}`);
+  }
+  return [...codes];
+}
+
+// --- TOTP (RFC 6238, SHA-1, 6 chiffres, pas de 30 s) ----------------------
+
+const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+
+function base32Encode(buffer) {
+  let bits = 0;
+  let value = 0;
+  let out = '';
+  for (const byte of buffer) {
+    value = (value << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      out += BASE32_ALPHABET[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) out += BASE32_ALPHABET[(value << (5 - bits)) & 31];
+  return out;
+}
+
+function base32Decode(secret) {
+  const clean = String(secret ?? '').toUpperCase().replace(/=+$/g, '').replace(/[^A-Z2-7]/g, '');
+  let bits = 0;
+  let value = 0;
+  const bytes = [];
+  for (const ch of clean) {
+    const index = BASE32_ALPHABET.indexOf(ch);
+    if (index === -1) continue;
+    value = (value << 5) | index;
+    bits += 5;
+    if (bits >= 8) {
+      bytes.push((value >>> (bits - 8)) & 0xff);
+      bits -= 8;
+    }
+  }
+  return Buffer.from(bytes);
+}
+
+function totpForStep(secret, step, digits = TOTP_DIGITS) {
+  const key = base32Decode(secret);
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(step));
+  const hmac = crypto.createHmac('sha1', key).update(counter).digest();
+  const offset = hmac[hmac.length - 1] & 0x0f;
+  const binary = hmac.readUInt32BE(offset) & 0x7fffffff;
+  return String(binary % 10 ** digits).padStart(digits, '0');
+}
+
+export function totpCode(secretBase32, timeMs, options = {}) {
+  const digits = options.digits ?? TOTP_DIGITS;
+  const period = options.period ?? TOTP_PERIOD_SEC;
+  const step = Math.floor(timeMs / 1000 / period);
+  return totpForStep(secretBase32, step, digits);
+}
+
+function verifyTotp(secret, code, timeMs, lastStep) {
+  if (!/^\d{6}$/.test(String(code))) return { ok: false };
+  if (!secret) return { ok: false };
+  const current = Math.floor(timeMs / 1000 / TOTP_PERIOD_SEC);
+  let matched = null;
+  for (const delta of [-1, 0, 1]) {
+    const step = current + delta;
+    if (step < 0) continue;
+    const expected = totpForStep(secret, step);
+    if (safeEqualStr(expected, code)) {
+      if (matched === null || step > matched) matched = step;
+    }
+  }
+  if (matched === null) return { ok: false };
+  if (Number.isInteger(lastStep) && matched <= lastStep) return { ok: false, replay: true };
+  return { ok: true, step: matched };
+}
+
+function generateTotpSecret() {
+  return base32Encode(crypto.randomBytes(20));
+}
+
+function buildOtpauthUrl(account, secret) {
+  return `otpauth://totp/Atelier%20Famille:${encodeURIComponent(account)}?secret=${secret}&issuer=Atelier%20Famille&algorithm=SHA1&digits=6&period=30`;
+}
+
+function renderQrDataUri(otpauth, command = 'qrencode') {
+  try {
+    const result = spawnSync(command, ['-t', 'SVG', '-o', '-', '--', otpauth], {
+      encoding: 'utf8',
+      timeout: 5000,
+      maxBuffer: 1024 * 1024,
+    });
+    if (result.error || result.status !== 0) return null;
+    const svg = String(result.stdout || '');
+    if (!svg.includes('<svg')) return null;
+    return `data:image/svg+xml;base64,${Buffer.from(svg, 'utf8').toString('base64')}`;
+  } catch {
+    return null;
+  }
+}
+
+// --- Extraction des messages OpenCode (forme d'opencode_assist) ------------
+
+function extractOpencodeMessages(data) {
+  const raw = Array.isArray(data?.data)
+    ? data.data
+    : Array.isArray(data?.messages)
+      ? data.messages
+      : [];
+  const chronological = raw.slice().reverse();
+  const out = [];
+  for (const message of chronological) {
+    if (!message || typeof message !== 'object') continue;
+    const roleRaw = message.role ?? message.type ?? message.info?.role;
+    const role = roleRaw === 'assistant' ? 'assistant' : roleRaw === 'user' ? 'user' : null;
+    if (!role) continue;
+    const parts = Array.isArray(message.content)
+      ? message.content
+      : Array.isArray(message.parts)
+        ? message.parts
+        : [];
+    const text = parts
+      .filter((part) => part && part.type === 'text' && typeof part.text === 'string')
+      .map((part) => part.text)
+      .join('\n')
+      .trim();
+    if (text) out.push({ role, text });
+  }
+  return out;
+}
+
+// --- Rendu HTML -----------------------------------------------------------
+
+function layout({ title, content, csrf = '', account = null }) {
+  const meta = csrf ? `<meta name="csrf-token" content="${escapeHtml(csrf)}">` : '';
+  let header = '';
+  if (account) {
+    const adminLink =
+      account.role === 'admin'
+        ? '<a href="/admin">Administration</a><a href="/admin/files">Fichiers</a>'
+        : '';
+    header =
+      `<header class="bar">` +
+      `<span class="who">${escapeHtml(account.displayName || account.username)}</span>` +
+      `<nav>${adminLink}<a href="/app">Discussion</a><a href="/app/files">Galerie</a>` +
+      `<form method="post" action="/auth/logout" class="inline">` +
+      `<input type="hidden" name="_csrf" value="${escapeHtml(csrf)}">` +
+      `<button type="submit" class="linklike">Se déconnecter</button>` +
+      `</form></nav></header>`;
+  }
+  return `<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#2563eb">
+<title>${escapeHtml(title)} — Atelier famille</title>
+${meta}
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" type="image/png" href="/static/icon-192.png">
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/pwa.js" defer></script>
+</head>
+<body>
+${header}
+<main>
+${content}
+</main>
+</body>
+</html>`;
+}
+
+function renderLoginPage({ csrf, error = '' }) {
+  const errorHtml = error
+    ? `<p class="error" role="alert">${escapeHtml(error)}</p>`
+    : '';
+  return layout({
+    title: 'Connexion',
+    content: `<h1>Atelier famille</h1>
+<p class="lead">Connectez-vous pour discuter avec l'atelier.</p>
+${errorHtml}
+<form method="post" action="/auth/login" class="card">
+<input type="hidden" name="_csrf" value="${escapeHtml(csrf)}">
+<label>Identifiant
+<input name="username" autocomplete="username" autocapitalize="none" maxlength="32" required>
+</label>
+<label>Mot de passe
+<input type="password" name="password" autocomplete="current-password" maxlength="256" required>
+</label>
+<label class="check"><input type="checkbox" name="remember" value="1"> Rester connecté 30 jours</label>
+<button type="submit">Se connecter</button>
+</form>`,
+  });
+}
+
+function renderTotpPage({ csrf, error = '' }) {
+  const errorHtml = error
+    ? `<p class="error" role="alert">${escapeHtml(error)}</p>`
+    : '';
+  return layout({
+    title: 'Vérification',
+    content: `<h1>Vérification en deux étapes</h1>
+<p class="lead">Saisissez le code à 6 chiffres de votre application d'authentification, ou un code de secours.</p>
+${errorHtml}
+<form method="post" action="/auth/totp" class="card">
+<input type="hidden" name="_csrf" value="${escapeHtml(csrf)}">
+<label>Code
+<input name="code" autocomplete="one-time-code" inputmode="text" maxlength="32" required>
+</label>
+<button type="submit">Valider</button>
+</form>
+<form method="post" action="/auth/logout" class="inline-form">
+<input type="hidden" name="_csrf" value="${escapeHtml(csrf)}">
+<button type="submit" class="linklike">Annuler</button>
+</form>`,
+  });
+}
+
+function renderSetupTotpPage({
+  csrf,
+  accountName,
+  secret,
+  otpauth,
+  qrDataUri,
+  backupCodes = [],
+  error = '',
+}) {
+  const errorHtml = error
+    ? `<p class="error" role="alert">${escapeHtml(error)}</p>`
+    : '';
+  const qrHtml = qrDataUri
+    ? `<img class="qr-img" src="${qrDataUri}" alt="QR code de configuration TOTP" width="220" height="220">`
+    : '<p class="notice">QR code indisponible : saisissez la clé ci-dessous dans votre application.</p>';
+  const codesHtml = backupCodes.length
+    ? `<h2>Codes de secours</h2>
+<p>Conservez ces 10 codes en lieu sûr. Ils sont affichés une seule fois et chacun ne fonctionne qu'une fois.</p>
+<ul class="backup-codes">${backupCodes
+        .map((code) => `<li><code>${escapeHtml(code)}</code></li>`)
+        .join('')}</ul>`
+    : '';
+  return layout({
+    title: 'Configurer la double authentification',
+    content: `<h1>Configurer la double authentification</h1>
+<p class="lead">Compte <strong>${escapeHtml(accountName)}</strong>. La double authentification TOTP est obligatoire.</p>
+${errorHtml}
+<div class="card setup">
+<div class="qr" data-otpauth="${escapeHtml(otpauth)}">${qrHtml}</div>
+<p>Clé base32 : <code id="totp-secret">${escapeHtml(secret)}</code></p>
+<p class="small">Ajoutez ce compte dans votre application d'authentification (Google Authenticator, Aegis, …), puis saisissez le code à 6 chiffres affiché.</p>
+</div>
+${codesHtml}
+<form method="post" action="/setup/totp" class="card">
+<input type="hidden" name="_csrf" value="${escapeHtml(csrf)}">
+<label>Code à 6 chiffres
+<input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required>
+</label>
+<button type="submit">Activer</button>
+</form>`,
+  });
+}
+
+function renderMessagesHtml(messages) {
+  if (!Array.isArray(messages) || messages.length === 0) {
+    return '<p class="empty">Aucun message.</p>';
+  }
+  return messages
+    .map((message) => {
+      const role = message.role === 'assistant' ? 'assistant' : 'user';
+      const label = role === 'assistant' ? 'Atelier' : 'Vous';
+      return `<article class="msg msg-${role}"><span class="role">${label}</span><div class="text">${escapeHtml(
+        message.text,
+      )}</div></article>`;
+    })
+    .join('\n');
+}
+
+function renderAppPage({ account, csrf, messages, busy, lastError }) {
+  return layout({
+    title: 'Discussion',
+    csrf,
+    account,
+    content: `<h1>Atelier famille</h1>
+<p>Bonjour ${escapeHtml(account.displayName || account.username)}.</p>
+<section id="chat" class="chat" data-state-url="/api/me/state" data-messages-url="/api/me/messages" data-csrf="${escapeHtml(
+      csrf,
+    )}">
+<div id="messages" class="messages" aria-live="polite">${renderMessagesHtml(messages)}</div>
+<p id="status" class="status" role="status">${busy ? "L'agent travaille encore…" : 'Prêt.'}</p>
+<p id="error" class="error" role="alert">${lastError ? escapeHtml(lastError) : ''}</p>
+<form id="chat-form" class="composer">
+<label for="text">Votre message</label>
+<textarea id="text" name="text" maxlength="${MAX_MESSAGE_CHARS}" rows="3" required></textarea>
+<button type="submit">Envoyer</button>
+</form>
+</section>
+<form method="post" action="/api/me/new-session" class="card inline-form">
+<input type="hidden" name="_csrf" value="${escapeHtml(csrf)}">
+<button type="submit">Nouvelle conversation</button>
+</form>
+<script src="/static/app.js" defer></script>`,
+  });
+}
+
+function renderFilesPage({ account, csrf }) {
+  return layout({
+    title: 'Galerie',
+    csrf,
+    account,
+    content: `<h1>Galerie</h1>
+<p class="lead">Fichiers produits pour ${escapeHtml(account.displayName || account.username)}.</p>
+<section id="gallery" class="gallery" data-files-url="/api/me/files">
+<p id="gallery-status" class="status" role="status">Chargement…</p>
+<p id="gallery-error" class="error" role="alert"></p>
+<ul id="gallery-list" class="files"></ul>
+</section>
+<script src="/static/app.js" defer></script>`,
+  });
+}
+
+function formatFileSize(bytes) {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) return '';
+  if (bytes < 1024) return `${bytes} o`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} Ko`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} Mo`;
+}
+
+function fileIconGlyph(name) {
+  const lower = String(name || '').toLowerCase();
+  if (lower.endsWith('.png')) return '🖼';
+  if (lower.endsWith('.svg')) return '◆';
+  if (lower.endsWith('.html')) return '🌐';
+  if (lower.endsWith('.pptx')) return '📊';
+  return '📄';
+}
+
+function logicalFileType(name) {
+  const lower = String(name || '').toLowerCase();
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.svg')) return 'image/svg+xml';
+  if (lower.endsWith('.html')) return 'text/html';
+  if (lower.endsWith('.pptx')) {
+    return 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+  }
+  return 'application/octet-stream';
+}
+
+function downloadFileSpec(name) {
+  const lower = String(name || '').toLowerCase();
+  if (lower.endsWith('.png')) return { contentType: 'image/png', disposition: 'inline' };
+  return { contentType: 'application/octet-stream', disposition: 'attachment' };
+}
+
+// Repli ASCII sur pour l'en-tete Content-Disposition (les noms Unicode sont
+// transmis en plus via filename*=UTF-8'').
+function asciiFilenameFallback(name) {
+  const fallback = String(name || '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^\x20-\x7e]/g, '_')
+    .replace(/["\\]/g, '_')
+    .trim();
+  return fallback || 'fichier';
+}
+
+function encodeRfc5987(value) {
+  return encodeURIComponent(String(value)).replace(
+    /['()*]/g,
+    (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+}
+
+function contentDisposition(disposition, name) {
+  return `${disposition}; filename="${asciiFilenameFallback(name)}"; filename*=UTF-8''${encodeRfc5987(
+    name,
+  )}`;
+}
+
+function renderAdminFilesPage({ account, csrf, groups }) {
+  const sections = groups
+    .map(({ item, files }) => {
+      const rows = files.length
+        ? files
+            .map((file) => {
+              const href = `/api/admin/files/${encodeURIComponent(item.username)}/${encodeURIComponent(file.name)}`;
+              const preview = file.name.toLowerCase().endsWith('.png')
+                ? `<img class="file-preview" src="${escapeHtml(href)}" alt="" loading="lazy">`
+                : '';
+              return `<li class="file"><div class="file-head"><span class="file-icon" aria-hidden="true">${escapeHtml(
+                fileIconGlyph(file.name),
+              )}</span><a class="file-name" href="${escapeHtml(href)}" download="${escapeHtml(file.name)}">${escapeHtml(
+                file.name,
+              )}</a></div><div class="file-meta">${escapeHtml(formatFileSize(file.size))} · ${escapeHtml(
+                file.modified,
+              )} · ${escapeHtml(file.type)}</div>${preview}</li>`;
+            })
+            .join('')
+        : '<li class="muted">Aucun fichier.</li>';
+      return `<section class="card"><h2>${escapeHtml(item.displayName || item.username)} <span class="muted">(${escapeHtml(
+        item.username,
+      )})</span></h2><ul class="files">${rows}</ul></section>`;
+    })
+    .join('\n');
+  return layout({
+    title: 'Fichiers',
+    csrf,
+    account,
+    content: `<h1>Fichiers des comptes</h1>
+<p><a href="/admin">Retour à l'administration</a></p>
+${sections || '<p class="muted">Aucun compte.</p>'}`,
+  });
+}
+
+function renderAdminPage({ account, csrf, accounts, notice = '', error = '' }) {
+  const list = Object.values(accounts).sort((a, b) => a.username.localeCompare(b.username));
+  const rows = list
+    .map((item) => {
+      const u = escapeHtml(item.username);
+      const mfa = item.totp && item.totp.confirmed ? 'inscrit' : 'non inscrit';
+      const state = item.active ? 'actif' : 'désactivé';
+      const session = item.opencodeSessionId
+        ? `<code>${escapeHtml(item.opencodeSessionId)}</code>`
+        : '<span class="muted">aucune</span>';
+      return `<tr>
+<td><strong>${u}</strong><br><span class="muted">${escapeHtml(item.displayName || '')}</span></td>
+<td>${escapeHtml(item.role)}</td>
+<td>${state}</td>
+<td>TOTP ${mfa}</td>
+<td>${session}</td>
+<td class="actions">
+<form method="post" action="/admin/accounts/${u}/reset-password" class="action">
+<input type="hidden" name="_csrf" value="${escapeHtml(csrf)}">
+<input type="password" name="password" minlength="${MIN_MEMBER_PASSWORD}" maxlength="${MAX_PASSWORD_CHARS}" placeholder="Nouveau mot de passe (12+)" required aria-label="Nouveau mot de passe pour ${u}">
+<button type="submit">Réinitialiser mot de passe</button>
+</form>
+<form method="post" action="/admin/accounts/${u}/reset-mfa" class="action">
+<input type="hidden" name="_csrf" value="${escapeHtml(csrf)}">
+<button type="submit">Réinitialiser MFA</button>
+</form>
+<form method="post" action="/admin/accounts/${u}/new-session" class="action">
+<input type="hidden" name="_csrf" value="${escapeHtml(csrf)}">
+<button type="submit">Nouvelle session OpenCode</button>
+</form>
+<form method="post" action="/admin/accounts/${u}/${item.active ? 'disable' : 'enable'}" class="action">
+<input type="hidden" name="_csrf" value="${escapeHtml(csrf)}">
+<button type="submit"${item.active ? '' : ' class="primary"'}>${item.active ? 'Désactiver' : 'Réactiver'}</button>
+</form>
+<a href="/admin/sessions/${u}">Lire la session</a>
+</td>
+</tr>`;
+    })
+    .join('\n');
+  const noticeHtml = notice
+    ? `<p class="notice" role="status">${escapeHtml(notice)}</p>`
+    : '';
+  const errorHtml = error
+    ? `<p class="error" role="alert">${escapeHtml(error)}</p>`
+    : '';
+  return layout({
+    title: 'Administration',
+    csrf,
+    account,
+    content: `<h1>Administration</h1>
+${noticeHtml}
+${errorHtml}
+<p><a href="/admin/sessions">Voir les sessions OpenCode</a> · <a href="/admin/files">Voir les fichiers des comptes</a></p>
+<h2>Comptes</h2>
+<div class="table-wrap"><table>
+<thead><tr><th>Compte</th><th>Rôle</th><th>État</th><th>MFA</th><th>Session OpenCode</th><th>Actions</th></tr></thead>
+<tbody>${rows}</tbody>
+</table></div>
+<h2>Créer un compte membre</h2>
+<form method="post" action="/admin/accounts" class="card">
+<input type="hidden" name="_csrf" value="${escapeHtml(csrf)}">
+<label>Identifiant (a-z, 0-9, _ et -, 2 à 32 caractères)
+<input name="username" autocapitalize="none" maxlength="32" required>
+</label>
+<label>Nom d'affichage
+<input name="displayName" maxlength="${MAX_DISPLAY_NAME_CHARS}" required>
+</label>
+<label>Mot de passe initial (12 caractères minimum)
+<input type="password" name="password" minlength="${MIN_MEMBER_PASSWORD}" maxlength="${MAX_PASSWORD_CHARS}" required>
+</label>
+<button type="submit">Créer le compte</button>
+</form>`,
+  });
+}
+
+function renderAdminSessionsPage({ account, csrf, accounts }) {
+  const list = Object.values(accounts).sort((a, b) => a.username.localeCompare(b.username));
+  const rows = list
+    .map((item) => {
+      const u = escapeHtml(item.username);
+      const session = item.opencodeSessionId
+        ? `<code>${escapeHtml(item.opencodeSessionId)}</code>`
+        : '<span class="muted">aucune</span>';
+      return `<tr><td><strong>${u}</strong></td><td>${escapeHtml(item.role)}</td><td>${session}</td><td><a href="/admin/sessions/${u}">Lire</a></td></tr>`;
+    })
+    .join('\n');
+  return layout({
+    title: 'Sessions',
+    csrf,
+    account,
+    content: `<h1>Sessions OpenCode</h1>
+<p><a href="/admin">Retour à l'administration</a></p>
+<div class="table-wrap"><table>
+<thead><tr><th>Compte</th><th>Rôle</th><th>Session OpenCode</th><th>Lecture</th></tr></thead>
+<tbody>${rows}</tbody>
+</table></div>`,
+  });
+}
+
+function renderAdminSessionDetailPage({ account, csrf, target, messages, error = '' }) {
+  const errorHtml = error
+    ? `<p class="error" role="alert">${escapeHtml(error)}</p>`
+    : '';
+  const session = target.opencodeSessionId
+    ? `<code>${escapeHtml(target.opencodeSessionId)}</code>`
+    : '<span class="muted">aucune</span>';
+  return layout({
+    title: `Session de ${target.username}`,
+    csrf,
+    account,
+    content: `<h1>Session de ${escapeHtml(target.username)}</h1>
+<p>Nom : ${escapeHtml(target.displayName || target.username)} — session OpenCode : ${session}</p>
+<p><a href="/admin/sessions">Retour aux sessions</a></p>
+${errorHtml}
+<section class="messages">${renderMessagesHtml(messages)}</section>`,
+  });
+}
+
+function renderStatusPage({ account = null, csrf = '', title, message }) {
+  return layout({
+    title,
+    csrf,
+    account,
+    content: `<h1>${escapeHtml(title)}</h1><p class="error" role="alert">${escapeHtml(message)}</p>`,
+  });
+}
+
+// --- Cookies / requetes ---------------------------------------------------
+
+function cookieString(name, value, options = {}) {
+  const parts = [`${name}=${value}`, 'Path=/', 'SameSite=Lax'];
+  if (options.httpOnly !== false) parts.push('HttpOnly');
+  if (options.secure) parts.push('Secure');
+  if (options.maxAge !== undefined) parts.push(`Max-Age=${options.maxAge}`);
+  return parts.join('; ');
+}
+
+function parseCookies(req) {
+  const header = req.headers.cookie;
+  const out = Object.create(null);
+  if (typeof header !== 'string' || header.length === 0) return out;
+  for (const chunk of header.split(';')) {
+    const index = chunk.indexOf('=');
+    if (index === -1) continue;
+    const name = chunk.slice(0, index).trim();
+    if (!name || Object.prototype.hasOwnProperty.call(out, name)) continue;
+    out[name] = chunk.slice(index + 1).trim();
+  }
+  return out;
+}
+
+function appendSetCookie(res, value) {
+  const previous = res.getHeader('Set-Cookie');
+  if (!previous) res.setHeader('Set-Cookie', [value]);
+  else if (Array.isArray(previous)) res.setHeader('Set-Cookie', [...previous, value]);
+  else res.setHeader('Set-Cookie', [String(previous), value]);
+}
+
+function sendResponse(res, status, { headers = {}, body = '' } = {}) {
+  if (res.headersSent) {
+    res.end();
+    return;
+  }
+  res.writeHead(status, { ...SECURITY_HEADERS, ...headers });
+  res.end(body);
+}
+
+function sendHtml(res, status, html, extraHeaders = {}) {
+  sendResponse(res, status, {
+    headers: { 'Content-Type': 'text/html; charset=utf-8', ...extraHeaders },
+    body: html,
+  });
+}
+
+function sendJson(res, status, data, extraHeaders = {}) {
+  sendResponse(res, status, {
+    headers: { 'Content-Type': 'application/json; charset=utf-8', ...extraHeaders },
+    body: JSON.stringify(data),
+  });
+}
+
+function sendText(res, status, text) {
+  sendResponse(res, status, {
+    headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+    body: text,
+  });
+}
+
+function redirect(res, status, location) {
+  sendResponse(res, status, { headers: { Location: location }, body: '' });
+}
+
+function checkOrigin(req) {
+  const host = String(req.headers.host || '').toLowerCase();
+  const origin = req.headers.origin;
+  if (!host || typeof origin !== 'string' || origin.length === 0) return false;
+  let parsed;
+  try {
+    parsed = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+  return parsed.host.toLowerCase() === host;
+}
+
+function readBody(req, limit) {
+  return new Promise((resolve, reject) => {
+    let total = 0;
+    let settled = false;
+    const chunks = [];
+    const finish = (err, value) => {
+      if (settled) return;
+      settled = true;
+      if (err) reject(err);
+      else resolve(value);
+    };
+    req.on('data', (chunk) => {
+      if (settled) return;
+      total += chunk.length;
+      if (total > limit) {
+        finish(new HttpError(413, 'Requête trop volumineuse.'));
+        req.resume();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (!settled) finish(null, Buffer.concat(chunks).toString('utf8'));
+    });
+    req.on('error', (err) => finish(err));
+  });
+}
+
+function parseForm(raw) {
+  const params = new URLSearchParams(raw);
+  const out = Object.create(null);
+  for (const [key, value] of params) {
+    if (!Object.prototype.hasOwnProperty.call(out, key)) out[key] = value;
+  }
+  return out;
+}
+
+function parseBodyData(raw, contentType) {
+  const type = String(contentType || '').split(';')[0].trim().toLowerCase();
+  if (type === 'application/json') {
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new HttpError(400, 'JSON invalide.');
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new HttpError(400, 'Objet JSON attendu.');
+    }
+    return parsed;
+  }
+  if (type === 'application/x-www-form-urlencoded' || type === '' || type === 'text/plain') {
+    return parseForm(raw);
+  }
+  throw new HttpError(415, 'Type de contenu non accepté.');
+}
+
+// IP affichee dans le journal : en-tetes Cloudflare/proxy NON fiables pour
+// bloquer (un pair qui atteint directement le portail peut les forger). Elle
+// ne sert qu'au journal ; la limitation par pair utilise l'adresse du socket.
+function clientIp(req) {
+  const cf = req.headers['cf-connecting-ip'];
+  const xff = req.headers['x-forwarded-for'];
+  let value = '';
+  if (typeof cf === 'string' && cf.trim()) value = cf.split(',')[0].trim();
+  else if (typeof xff === 'string' && xff.trim()) value = xff.split(',')[0].trim();
+  else value = req.socket?.remoteAddress || '';
+  return sanitizeField(value, 64) || 'inconnue';
+}
+
+// Adresse non forgeable du pair TCP, utilisee pour le verrouillage par socket.
+function socketAddress(req) {
+  let value = req.socket?.remoteAddress || '';
+  if (value.startsWith('::ffff:')) value = value.slice(7);
+  return sanitizeField(value, 64) || 'inconnue';
+}
+
+function isValidDisplayName(value) {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return false;
+  if (charCount(trimmed) > MAX_DISPLAY_NAME_CHARS) return false;
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(trimmed)) return false;
+  return true;
+}
+
+function isValidPassword(value, minLength) {
+  if (typeof value !== 'string') return false;
+  const chars = charCount(value);
+  return chars >= minLength && chars <= MAX_PASSWORD_CHARS;
+}
+
+function isValidUsername(value) {
+  return (
+    typeof value === 'string' &&
+    USERNAME_RE.test(value) &&
+    !RESERVED_USERNAMES.has(value)
+  );
+}
+
+// --- Fabrique du portail --------------------------------------------------
+
+export function createPortal(options = {}) {
+  if (!options || typeof options !== 'object') throw new Error('options requises');
+  if (!options.dataDir) throw new Error('dataDir requis');
+  const dataDir = path.resolve(String(options.dataDir));
+  const opencodeBase = String(options.opencodeBase || 'http://127.0.0.1:4096').replace(/\/+$/, '');
+  const opencodePassword =
+    options.opencodePassword == null ? '' : String(options.opencodePassword);
+  const adminPassword =
+    options.adminPassword == null ? '' : String(options.adminPassword);
+  const host = String(options.host || '0.0.0.0');
+  let configuredPort = options.port == null ? DEFAULT_PORT : Number(options.port);
+  if (
+    !Number.isInteger(configuredPort) ||
+    (configuredPort !== 0 && (configuredPort < MIN_PORT || configuredPort > MAX_PORT))
+  ) {
+    throw new Error(`port invalide: ${options.port}`);
+  }
+  const secureCookies = options.secureCookies !== false;
+  const now = typeof options.now === 'function' ? options.now : () => Date.now();
+  const staticDir =
+    options.staticDir || fileURLToPath(new URL('./family-portal/', import.meta.url));
+  const atelierRoot = path.resolve(String(options.atelierRoot || '/data/atelier'));
+  const taskTimeoutMs = isPositiveInt(options.taskTimeoutMs, 180000);
+  const busyRetries = Number.isInteger(options.busyRetries) && options.busyRetries >= 0
+    ? options.busyRetries
+    : 2;
+  const busyDelayMs = Number.isInteger(options.busyDelayMs) && options.busyDelayMs >= 0
+    ? options.busyDelayMs
+    : 1500;
+  const lockoutThreshold = isPositiveInt(options.lockoutThreshold, 5);
+  const lockoutBaseMs = isPositiveInt(options.lockoutBaseMs, 30000);
+  const lockoutMaxMs = isPositiveInt(options.lockoutMaxMs, 15 * 60 * 1000);
+  // Le socket du pair est partage par tous les utilisateurs derriere le tunnel
+  // Cloudflare : seuil large (plusieurs dizaines d'echecs par minute) pour ne
+  // pas bloquer la famille sur quelques erreurs. Le compte reste la barriere
+  // stricte (lockoutThreshold ci-dessus).
+  const socketFailureThreshold = isPositiveInt(options.socketFailureThreshold, 30);
+  const socketFailureWindowMs = isPositiveInt(options.socketFailureWindowMs, 60000);
+  const socketLockBaseMs = isPositiveInt(options.socketLockBaseMs, 60000);
+  const socketLockMaxMs = isPositiveInt(options.socketLockMaxMs, 15 * 60 * 1000);
+  const opencodeRequestTimeoutMs = isPositiveInt(options.requestTimeoutMs, 15000);
+  const qrencodeCommand =
+    typeof options.qrencodeCommand === 'string' && options.qrencodeCommand
+      ? options.qrencodeCommand
+      : 'qrencode';
+
+  const accountsFile = path.join(dataDir, 'accounts.json');
+  const sessionsFile = path.join(dataDir, 'sessions.json');
+  const logFile = path.join(dataDir, 'auth.log');
+
+  let accounts = Object.create(null);
+  let sessions = Object.create(null);
+  const appStates = new Map();
+  const pendingBackupPlain = new Map();
+  const rateAccounts = new Map();
+  const rateSockets = new Map();
+  let server = null;
+  let actualPort = configuredPort;
+
+  const authHeader =
+    'Basic ' + Buffer.from(`opencode:${opencodePassword}`, 'utf8').toString('base64');
+
+  // --- Etat disque (atomique tmp + rename, 600) ---------------------------
+
+  function initDataDir() {
+    fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    try {
+      fs.chmodSync(dataDir, 0o700);
+    } catch {
+      /* deja restreint */
+    }
+  }
+
+  function atomicWriteJson(file, value) {
+    const dir = path.dirname(file);
+    initDataDir();
+    const tmp = path.join(
+      dir,
+      `.${path.basename(file)}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`,
+    );
+    const payload = JSON.stringify(value, null, 2) + '\n';
+    let fd = null;
+    try {
+      fd = fs.openSync(tmp, 'wx', 0o600);
+      fs.writeFileSync(fd, payload, 'utf8');
+      fs.fchmodSync(fd, 0o600);
+      fs.closeSync(fd);
+      fd = null;
+      fs.renameSync(tmp, file);
+      try {
+        fs.chmodSync(file, 0o600);
+      } catch {
+        /* mode deja pose a la creation */
+      }
+    } catch (err) {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          /* ignore */
+        }
+      }
+      try {
+        fs.unlinkSync(tmp);
+      } catch {
+        /* ignore */
+      }
+      throw err;
+    }
+  }
+
+  function saveAccounts() {
+    atomicWriteJson(accountsFile, { version: 1, accounts });
+  }
+
+  function saveSessions() {
+    atomicWriteJson(sessionsFile, { version: 1, sessions });
+  }
+
+  function logAuth(entry) {
+    try {
+      initDataDir();
+      const record = {
+        ts: new Date(now()).toISOString(),
+        event: sanitizeField(entry.event, 48),
+        account: sanitizeField(entry.account, 64),
+        result: sanitizeField(entry.result, 32),
+        ip: sanitizeField(entry.ip, 64),
+      };
+      if (entry.actor !== undefined) record.actor = sanitizeField(entry.actor, 64);
+      fs.appendFileSync(logFile, JSON.stringify(record) + '\n', { encoding: 'utf8', mode: 0o600 });
+      try {
+        fs.chmodSync(logFile, 0o600);
+      } catch {
+        /* ignore */
+      }
+    } catch {
+      /* journal best effort, jamais de secret */
+    }
+  }
+
+  function loadState() {
+    initDataDir();
+    const loadedAccounts = Object.create(null);
+    if (fs.existsSync(accountsFile)) {
+      let raw;
+      try {
+        raw = JSON.parse(fs.readFileSync(accountsFile, 'utf8'));
+      } catch {
+        throw new Error('fichier des comptes illisible ou invalide');
+      }
+      if (!raw || typeof raw !== 'object' || !raw.accounts || typeof raw.accounts !== 'object' || Array.isArray(raw.accounts)) {
+        throw new Error('fichier des comptes invalide');
+      }
+      for (const [name, record] of Object.entries(raw.accounts)) {
+        if (!isValidUsername(name) || !record || typeof record !== 'object' || Array.isArray(record)) continue;
+        loadedAccounts[name] = record;
+      }
+    }
+    accounts = loadedAccounts;
+    if (Object.keys(accounts).length === 0) {
+      if (charCount(adminPassword) < MIN_ADMIN_PASSWORD) {
+        throw new Error(
+          `portal_admin_password manquant ou trop court (${MIN_ADMIN_PASSWORD} caracteres minimum)`,
+        );
+      }
+      const timestamp = new Date(now()).toISOString();
+      accounts = Object.create(null);
+      accounts.admin = {
+        username: 'admin',
+        displayName: 'Administrateur',
+        role: 'admin',
+        active: true,
+        password: hashPassword(adminPassword),
+        totp: null,
+        backupCodes: [],
+        sessionEpoch: 1,
+        opencodeSessionId: null,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      };
+      saveAccounts();
+      logAuth({ event: 'bootstrap', account: 'admin', result: 'ok', ip: '-' });
+    }
+    let accountsChanged = false;
+    for (const record of Object.values(accounts)) {
+      if (!record || typeof record !== 'object') continue;
+      if (Object.prototype.hasOwnProperty.call(record, 'pendingBackupCodes')) {
+        delete record.pendingBackupCodes;
+        accountsChanged = true;
+      }
+      if (!Array.isArray(record.backupCodes)) {
+        record.backupCodes = [];
+        accountsChanged = true;
+      }
+    }
+    if (accountsChanged) saveAccounts();
+    try {
+      fs.chmodSync(accountsFile, 0o600);
+    } catch {
+      /* ignore */
+    }
+    sessions = Object.create(null);
+    if (fs.existsSync(sessionsFile)) {
+      try {
+        const raw = JSON.parse(fs.readFileSync(sessionsFile, 'utf8'));
+        if (raw && typeof raw === 'object' && raw.sessions && typeof raw.sessions === 'object' && !Array.isArray(raw.sessions)) {
+          for (const [key, value] of Object.entries(raw.sessions)) {
+            if (!value || typeof value !== 'object') continue;
+            if (!value.account || !value.kind || !Number.isFinite(value.expiresAt)) continue;
+            sessions[key] = value;
+          }
+        }
+      } catch {
+        sessions = Object.create(null);
+      }
+    }
+    const pruned = pruneSessions();
+    if (!fs.existsSync(sessionsFile) || pruned) saveSessions();
+    try {
+      fs.chmodSync(sessionsFile, 0o600);
+      if (fs.existsSync(logFile)) fs.chmodSync(logFile, 0o600);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function pruneSessions() {
+    let changed = false;
+    const current = now();
+    for (const [key, record] of Object.entries(sessions)) {
+      if (record.expiresAt <= current) {
+        delete sessions[key];
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  // --- Sessions -----------------------------------------------------------
+
+  function hashToken(token) {
+    return crypto.createHash('sha256').update(String(token)).digest('hex');
+  }
+
+  function makeSessionRecord(account, kind, { ttlMs, remember = false }) {
+    return {
+      account: account.username,
+      kind,
+      csrf: randomToken(24),
+      createdAt: now(),
+      expiresAt: now() + ttlMs,
+      epoch: account.sessionEpoch,
+      remember: Boolean(remember),
+    };
+  }
+
+  function issueSession(res, account, kind, options = {}) {
+    const token = randomToken(32);
+    const record = makeSessionRecord(account, kind, options);
+    sessions[hashToken(token)] = record;
+    saveSessions();
+    appSetSessionCookie(res, token, {
+      remember: record.remember,
+      pending: kind === 'pending',
+    });
+    return { token, key: hashToken(token), record };
+  }
+
+  function replaceSession(res, oldKey, account, kind, options = {}) {
+    if (oldKey && sessions[oldKey]) delete sessions[oldKey];
+    const token = randomToken(32);
+    const record = makeSessionRecord(account, kind, options);
+    const key = hashToken(token);
+    sessions[key] = record;
+    saveSessions();
+    appSetSessionCookie(res, token, {
+      remember: record.remember,
+      pending: kind === 'pending',
+    });
+    return { token, key, record };
+  }
+
+  function deleteSessionKey(key) {
+    if (key && sessions[key]) {
+      delete sessions[key];
+      saveSessions();
+    }
+  }
+
+  function deleteSessionsForAccount(username, kinds = null) {
+    let changed = false;
+    for (const [key, record] of Object.entries(sessions)) {
+      if (record.account !== username) continue;
+      if (kinds && !kinds.includes(record.kind)) continue;
+      delete sessions[key];
+      changed = true;
+    }
+    if (changed) saveSessions();
+  }
+
+  function getSession(req) {
+    const cookies = parseCookies(req);
+    const token = cookies[SESSION_COOKIE];
+    if (!token) return null;
+    const key = hashToken(token);
+    const record = sessions[key];
+    if (!record) return null;
+    if (record.expiresAt <= now()) {
+      deleteSessionKey(key);
+      return null;
+    }
+    const account = accounts[record.account];
+    if (!account || !account.active || record.epoch !== account.sessionEpoch) {
+      deleteSessionKey(key);
+      return null;
+    }
+    return {
+      token,
+      key,
+      record,
+      account,
+      kind: record.kind,
+      csrf: record.csrf,
+      remember: Boolean(record.remember),
+    };
+  }
+
+  function appSetSessionCookie(res, token, { remember = false, pending = false } = {}) {
+    const opts = { secure: secureCookies };
+    if (!pending && remember) opts.maxAge = Math.floor(REMEMBER_TTL_MS / 1000);
+    appendSetCookie(res, cookieString(SESSION_COOKIE, token, opts));
+  }
+
+  function clearSessionCookie(res) {
+    appendSetCookie(
+      res,
+      cookieString(SESSION_COOKIE, '', { secure: secureCookies, maxAge: 0 }),
+    );
+  }
+
+  function ensureCsrfCookie(req, res) {
+    const cookies = parseCookies(req);
+    let token = cookies[CSRF_COOKIE];
+    if (typeof token !== 'string' || token.length < 16) {
+      token = randomToken(24);
+      appendSetCookie(
+        res,
+        cookieString(CSRF_COOKIE, token, {
+          secure: secureCookies,
+          maxAge: 3600,
+        }),
+      );
+    }
+    return token;
+  }
+
+  // --- Limitation / verrouillage progressif -------------------------------
+
+  function rateKeyAccount(username) {
+    return String(username ?? '').toLowerCase().slice(0, 64);
+  }
+
+  function checkLock(map, key) {
+    const entry = map.get(key);
+    if (!entry || !entry.lockedUntil) return 0;
+    const remaining = entry.lockedUntil - now();
+    if (remaining <= 0) return 0;
+    return remaining;
+  }
+
+  function recordFailure(map, key) {
+    let entry = map.get(key);
+    if (!entry) {
+      entry = { failures: 0, lockedUntil: 0 };
+      map.set(key, entry);
+    }
+    entry.failures += 1;
+    if (entry.failures >= lockoutThreshold) {
+      const exponent = Math.min(20, entry.failures - lockoutThreshold);
+      const duration = Math.min(lockoutMaxMs, lockoutBaseMs * 2 ** exponent);
+      entry.lockedUntil = now() + duration;
+    }
+    return entry;
+  }
+
+  function checkSocketLock(key) {
+    const entry = rateSockets.get(key);
+    if (!entry || !entry.lockedUntil) return 0;
+    const remaining = entry.lockedUntil - now();
+    if (remaining <= 0) return 0;
+    return remaining;
+  }
+
+  // Echecs par socket dans une fenetre glissante ; verrou progressif si le
+  // seuil large est depasse, sans etre remis a zero par une connexion reussie.
+  function recordSocketFailure(key) {
+    const current = now();
+    let entry = rateSockets.get(key);
+    if (!entry) {
+      entry = { failures: [], lockedUntil: 0, strikes: 0, lastFailure: 0 };
+      rateSockets.set(key, entry);
+    }
+    if (entry.lastFailure && current - entry.lastFailure > socketFailureWindowMs) {
+      entry.failures = [];
+      entry.strikes = 0;
+    }
+    entry.failures = entry.failures.filter((ts) => current - ts <= socketFailureWindowMs);
+    entry.failures.push(current);
+    entry.lastFailure = current;
+    if (entry.failures.length >= socketFailureThreshold) {
+      entry.strikes += 1;
+      const exponent = Math.min(20, entry.strikes - 1);
+      const duration = Math.min(socketLockMaxMs, socketLockBaseMs * 2 ** exponent);
+      entry.lockedUntil = current + duration;
+      entry.failures = [];
+    }
+    return entry;
+  }
+
+  function lockRemainingFor(socketKey, username) {
+    const accountMs = username ? checkLock(rateAccounts, rateKeyAccount(username)) : 0;
+    const socketMs = checkSocketLock(socketKey);
+    return Math.max(accountMs, socketMs);
+  }
+
+  function recordAuthFailure(socketKey, username) {
+    if (username) recordFailure(rateAccounts, rateKeyAccount(username));
+    recordSocketFailure(socketKey);
+  }
+
+  function clearAuthFailure(_socketKey, username) {
+    if (username) rateAccounts.delete(rateKeyAccount(username));
+    // Les echecs du socket ne sont pas effaces par une connexion reussie :
+    // l'adresse est partagee par toute la famille derriere le tunnel.
+  }
+
+  // --- OpenCode -----------------------------------------------------------
+
+  async function opencodeRequest(
+    method,
+    pathname,
+    { body, timeoutMs = opencodeRequestTimeoutMs, sessionGone = false } = {},
+  ) {
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, Math.max(1, timeoutMs));
+    try {
+      const headers = { Authorization: authHeader, Accept: 'application/json' };
+      let payload;
+      if (body !== undefined) {
+        headers['Content-Type'] = 'application/json';
+        payload = JSON.stringify(body);
+      }
+      let response;
+      try {
+        response = await fetch(`${opencodeBase}${pathname}`, {
+          method,
+          headers,
+          body: payload,
+          signal: controller.signal,
+        });
+      } catch {
+        if (timedOut) throw new OpencodeError('timeout', 'Delai OpenCode depasse.');
+        throw new OpencodeError('unavailable', 'Serveur OpenCode injoignable.');
+      }
+      if (response.status === 401) {
+        throw new OpencodeError('auth', 'Authentification OpenCode refusee.', 401);
+      }
+      if (response.status === 404 && sessionGone) {
+        throw new OpencodeError('gone', 'Session OpenCode disparue.', 404);
+      }
+      if (response.status === 409) {
+        throw new OpencodeError('busy', 'Agent OpenCode occupe.', 409);
+      }
+      if (response.status >= 400) {
+        throw new OpencodeError('http', `OpenCode HTTP ${response.status}.`, response.status);
+      }
+      if (response.status === 204) return null;
+      let text;
+      try {
+        text = await response.text();
+      } catch {
+        if (timedOut) throw new OpencodeError('timeout', 'Delai OpenCode depasse.');
+        throw new OpencodeError('unavailable', 'Lecture de la reponse OpenCode impossible.');
+      }
+      if (!text) return null;
+      try {
+        return JSON.parse(text);
+      } catch {
+        throw new OpencodeError('http', 'Reponse OpenCode illisible.', response.status);
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function ensureAccountDir(username) {
+    if (!isValidUsername(username)) throw new Error('compte invalide');
+    fs.mkdirSync(atelierRoot, { recursive: true, mode: 0o700 });
+    const rootReal = fs.realpathSync(atelierRoot);
+    const candidate = path.join(rootReal, username);
+    fs.mkdirSync(candidate, { recursive: true, mode: 0o700 });
+    const dirReal = fs.realpathSync(candidate);
+    if (
+      dirReal !== candidate ||
+      !dirReal.startsWith(rootReal + path.sep) ||
+      path.basename(dirReal) !== username
+    ) {
+      throw new Error('dossier de compte refuse');
+    }
+    const stats = fs.statSync(dirReal);
+    if (!stats.isDirectory()) throw new Error('dossier de compte invalide');
+    try {
+      fs.chmodSync(dirReal, 0o700);
+    } catch {
+      /* ignore */
+    }
+    return dirReal;
+  }
+
+  function isValidFileName(name) {
+    if (typeof name !== 'string' || name.length === 0) return false;
+    if (charCount(name) > MAX_FILE_NAME_CHARS) return false;
+    if (name.startsWith('.') || name.includes('..')) return false;
+    if (name.includes('/') || name.includes('\\')) return false;
+    if (/[\u0000-\u001f\u007f-\u009f]/.test(name)) return false;
+    if (path.basename(name) !== name) return false;
+    return ALLOWED_FILE_EXTS.has(path.extname(name).toLowerCase());
+  }
+
+  // Resolution en lecture : le dossier du compte est un vrai dossier sous la
+  // racine reelle de l'atelier (aucun symlink sur le chemin du compte).
+  function resolveAccountDirRead(username) {
+    if (!isValidUsername(username)) return null;
+    let rootReal;
+    try {
+      rootReal = fs.realpathSync(atelierRoot);
+    } catch {
+      return null;
+    }
+    const candidate = path.join(rootReal, username);
+    let dirReal;
+    try {
+      dirReal = fs.realpathSync(candidate);
+    } catch {
+      return null;
+    }
+    if (
+      dirReal !== candidate ||
+      path.dirname(dirReal) !== rootReal ||
+      path.basename(dirReal) !== username
+    ) {
+      return null;
+    }
+    try {
+      if (!fs.statSync(dirReal).isDirectory()) return null;
+    } catch {
+      return null;
+    }
+    return dirReal;
+  }
+
+  // Ouvre le dossier du compte par descripteur (racine reelle -> dossier du
+  // compte, O_DIRECTORY|O_NOFOLLOW, verification readlink/fstat) puis le fichier
+  // relativement a ce descripteur avec O_NOFOLLOW et verifie le descripteur
+  // obtenu par fstat. Un symlink substitue sur le dossier du compte ou sur le
+  // dernier composant n'est donc pas suivi. Risque residuel : remplacer la
+  // racine /data/atelier (ou un dossier de compte avant l'ouverture de son
+  // descripteur) exige un droit d'ecriture sur /data/atelier ou /data, reserve
+  // a root/portail, hors de portee des membres et de l'agent.
+  function openAccountDirFd(username) {
+    if (!isValidUsername(username)) return { ok: false, status: 404 };
+    let rootReal;
+    try {
+      rootReal = fs.realpathSync(atelierRoot);
+    } catch {
+      return { ok: false, status: 404 };
+    }
+    const dirFlags =
+      fs.constants.O_RDONLY |
+      (fs.constants.O_DIRECTORY || 0) |
+      (fs.constants.O_NOFOLLOW || 0) |
+      (fs.constants.O_NONBLOCK || 0);
+    let rootFd = null;
+    let dirFd = null;
+    try {
+      rootFd = fs.openSync(rootReal, dirFlags);
+      if (!fs.fstatSync(rootFd).isDirectory()) throw new Error('racine');
+      dirFd = fs.openSync(`/proc/self/fd/${rootFd}/${username}`, dirFlags);
+      if (!fs.fstatSync(dirFd).isDirectory()) throw new Error('dossier');
+      const openedPath = fs.readlinkSync(`/proc/self/fd/${dirFd}`);
+      if (openedPath !== path.join(rootReal, username)) throw new Error('chemin');
+      const fd = dirFd;
+      dirFd = null;
+      return { ok: true, fd, path: openedPath };
+    } catch {
+      return { ok: false, status: 404 };
+    } finally {
+      if (rootFd !== null) {
+        try {
+          fs.closeSync(rootFd);
+        } catch {
+          /* ignore */
+        }
+      }
+      if (dirFd !== null) {
+        try {
+          fs.closeSync(dirFd);
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  }
+
+  function openAccountFile(username, name) {
+    if (!isValidFileName(name)) return { ok: false, status: 400 };
+    const dir = openAccountDirFd(username);
+    if (!dir.ok) return dir;
+    const flags =
+      fs.constants.O_RDONLY |
+      (fs.constants.O_NOFOLLOW || 0) |
+      (fs.constants.O_NONBLOCK || 0);
+    let fd = null;
+    try {
+      fd = fs.openSync(`/proc/self/fd/${dir.fd}/${name}`, flags);
+      const stats = fs.fstatSync(fd);
+      if (!stats.isFile()) throw new Error('non-fichier');
+      const opened = { ok: true, fd, stats, name, path: path.join(dir.path, name) };
+      fd = null;
+      return opened;
+    } catch {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          /* ignore */
+        }
+      }
+      return { ok: false, status: 404 };
+    } finally {
+      try {
+        fs.closeSync(dir.fd);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  function listAccountFiles(username) {
+    const dirReal = resolveAccountDirRead(username);
+    if (!dirReal) return [];
+    let entries;
+    try {
+      entries = fs.readdirSync(dirReal, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+    const out = [];
+    for (const entry of entries) {
+      const name = entry.name;
+      if (entry.isSymbolicLink() || !entry.isFile()) continue;
+      if (!isValidFileName(name)) continue;
+      const opened = openAccountFile(username, name);
+      if (!opened.ok) continue;
+      try {
+        out.push({
+          name,
+          size: opened.stats.size,
+          modified: opened.stats.mtime.toISOString(),
+          type: logicalFileType(name),
+        });
+      } finally {
+        try {
+          fs.closeSync(opened.fd);
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    out.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    return out;
+  }
+
+  // Telechargement en flux (jamais de lecture complete en memoire) depuis le
+  // descripteur deja ouvert ; Content-Length vient du fstat.
+  function sendFileDownload(res, opened) {
+    const spec = downloadFileSpec(opened.name);
+    const headers = {
+      ...SECURITY_HEADERS,
+      'Content-Type': spec.contentType,
+      'Content-Length': String(opened.stats.size),
+      'Content-Disposition': contentDisposition(spec.disposition, opened.name),
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'no-store',
+    };
+    res.writeHead(200, headers);
+    const stream = fs.createReadStream(opened.path, { fd: opened.fd, autoClose: true });
+    stream.on('error', () => {
+      if (!res.writableEnded) res.destroy();
+    });
+    res.on('close', () => {
+      if (!stream.destroyed) stream.destroy();
+    });
+    stream.pipe(res);
+  }
+
+  function handleFilesPageGet(req, res, sess) {
+    const authed = requireAuthPage(sess, res);
+    if (!authed) return;
+    sendHtml(
+      res,
+      200,
+      renderFilesPage({
+        account: authed.account,
+        csrf: authed.csrf,
+      }),
+    );
+  }
+
+  function handleMeFilesList(req, res, sess) {
+    const authed = requireAuthApi(sess, res);
+    if (!authed) return;
+    sendJson(res, 200, {
+      ok: true,
+      account: authed.account.username,
+      files: listAccountFiles(authed.account.username),
+    });
+  }
+
+  function decodePathSegment(raw) {
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      return null;
+    }
+  }
+
+  function handleMeFileDownload(req, res, sess, pathname) {
+    const authed = requireAuthApi(sess, res);
+    if (!authed) return;
+    const raw = pathname.slice('/api/me/files/'.length);
+    const name = decodePathSegment(raw);
+    if (name === null) {
+      sendJson(res, 400, { ok: false, error: 'Nom de fichier invalide.' });
+      return;
+    }
+    const opened = openAccountFile(authed.account.username, name);
+    if (!opened.ok) {
+      sendJson(res, opened.status, {
+        ok: false,
+        error: opened.status === 400 ? 'Nom de fichier invalide.' : 'Fichier introuvable.',
+      });
+      return;
+    }
+    sendFileDownload(res, opened);
+  }
+
+  function handleAdminFilesPage(req, res, sess) {
+    const list = Object.values(accounts).sort((a, b) => a.username.localeCompare(b.username));
+    const groups = list.map((item) => ({ item, files: listAccountFiles(item.username) }));
+    sendHtml(
+      res,
+      200,
+      renderAdminFilesPage({
+        account: sess.account,
+        csrf: sess.csrf,
+        groups,
+      }),
+    );
+  }
+
+  function handleAdminFilesApi(req, res, sess, pathname) {
+    const rest = pathname.slice('/api/admin/files/'.length);
+    const parts = rest.split('/');
+    if (parts.length < 1 || parts.length > 2) {
+      sendJson(res, 400, { ok: false, error: 'Chemin invalide.' });
+      return;
+    }
+    const username = decodePathSegment(parts[0]);
+    if (username === null || !isValidUsername(username)) {
+      sendJson(res, 404, { ok: false, error: 'Compte introuvable.' });
+      return;
+    }
+    if (!accounts[username]) {
+      sendJson(res, 404, { ok: false, error: 'Compte introuvable.' });
+      return;
+    }
+    if (parts.length === 1) {
+      sendJson(res, 200, {
+        ok: true,
+        account: username,
+        files: listAccountFiles(username),
+      });
+      return;
+    }
+    const name = decodePathSegment(parts[1]);
+    if (name === null) {
+      sendJson(res, 400, { ok: false, error: 'Nom de fichier invalide.' });
+      return;
+    }
+    const opened = openAccountFile(username, name);
+    if (!opened.ok) {
+      sendJson(res, opened.status, {
+        ok: false,
+        error: opened.status === 400 ? 'Nom de fichier invalide.' : 'Fichier introuvable.',
+      });
+      return;
+    }
+    sendFileDownload(res, opened);
+  }
+
+  async function createOpencodeSessionFor(account) {
+    const directory = ensureAccountDir(account.username);
+    const data = await opencodeRequest('POST', '/api/session', {
+      body: { agent: OPENCODE_AGENT, location: { directory } },
+    });
+    const id = data?.data?.id ?? data?.id;
+    if (typeof id !== 'string' || id.length === 0) {
+      throw new OpencodeError('http', 'Session OpenCode sans identifiant.');
+    }
+    return id;
+  }
+
+  async function ensureOpencodeSessionFor(account) {
+    if (typeof account.opencodeSessionId === 'string' && account.opencodeSessionId) {
+      return account.opencodeSessionId;
+    }
+    const id = await createOpencodeSessionFor(account);
+    account.opencodeSessionId = id;
+    account.updatedAt = new Date(now()).toISOString();
+    saveAccounts();
+    return id;
+  }
+
+  function clearOpencodeMapping(account) {
+    const id = account.opencodeSessionId;
+    if (!id) return null;
+    account.opencodeSessionId = null;
+    account.updatedAt = new Date(now()).toISOString();
+    saveAccounts();
+    return id;
+  }
+
+  function deleteOpencodeSessionBestEffort(sessionId) {
+    if (!sessionId) return;
+    void opencodeRequest('DELETE', `/api/session/${encodeURIComponent(sessionId)}`, {
+      timeoutMs: 5000,
+    }).catch(() => {
+      /* best effort */
+    });
+  }
+
+  async function fetchOpencodeMessages(sessionId, limit = 50) {
+    const data = await opencodeRequest(
+      'GET',
+      `/api/session/${encodeURIComponent(sessionId)}/message?order=desc&limit=${limit}`,
+    );
+    return extractOpencodeMessages(data);
+  }
+
+  function getAppState(username) {
+    let state = appStates.get(username);
+    if (!state) {
+      state = { busy: false, lastError: null, messages: [] };
+      appStates.set(username, state);
+    }
+    return state;
+  }
+
+  function taskErrorMessage(err) {
+    if (err instanceof OpencodeError) {
+      switch (err.kind) {
+        case 'auth':
+          return "Le service OpenCode a refusé l'authentification. Prévenez l'administrateur.";
+        case 'unavailable':
+          return 'Le service OpenCode est injoignable. Réessayez dans un instant.';
+        case 'timeout':
+          return "L'agent met trop de temps à répondre. Réessayez.";
+        case 'busy':
+          return "L'agent travaille encore, réessayez dans un instant.";
+        case 'gone':
+          return 'La session a disparu. Renvoyez votre message.';
+        default:
+          return 'Le service OpenCode a renvoyé une erreur. Réessayez.';
+      }
+    }
+    return 'Une erreur interne est survenue. Réessayez.';
+  }
+
+  async function submitPromptToOpencode(account, text) {
+    let sessionId = await ensureOpencodeSessionFor(account);
+    let recreated = 0;
+    let busyAttempts = 0;
+    for (;;) {
+      try {
+        await opencodeRequest(
+          'POST',
+          `/api/session/${encodeURIComponent(sessionId)}/prompt`,
+          { body: { text }, sessionGone: true },
+        );
+        return sessionId;
+      } catch (err) {
+        if (err instanceof OpencodeError && err.kind === 'gone') {
+          clearOpencodeMapping(account);
+          if (recreated === 0) {
+            recreated = 1;
+            sessionId = await ensureOpencodeSessionFor(account);
+            continue;
+          }
+          throw err;
+        }
+        if (err instanceof OpencodeError && err.kind === 'busy' && busyAttempts < busyRetries) {
+          busyAttempts += 1;
+          await sleep(busyDelayMs);
+          continue;
+        }
+        throw err;
+      }
+    }
+  }
+
+  async function runPromptTask(username, text) {
+    const account = accounts[username];
+    const state = getAppState(username);
+    try {
+      if (!account || !account.active) {
+        throw new OpencodeError('gone', 'Compte indisponible.');
+      }
+      const realStart = Date.now();
+      const sessionId = await submitPromptToOpencode(account, text);
+      const remaining = taskTimeoutMs - (Date.now() - realStart);
+      if (remaining <= 0) {
+        throw new OpencodeError('timeout', 'Delai OpenCode depasse.');
+      }
+      try {
+        await opencodeRequest(
+          'POST',
+          `/api/experimental/session/${encodeURIComponent(sessionId)}/wait`,
+          { timeoutMs: remaining, sessionGone: true },
+        );
+      } catch (err) {
+        if (err instanceof OpencodeError && (err.kind === 'timeout' || err.kind === 'gone')) {
+          const dropped = clearOpencodeMapping(account);
+          if (err.kind === 'timeout') deleteOpencodeSessionBestEffort(dropped);
+        }
+        throw err;
+      }
+      const fetched = await fetchOpencodeMessages(sessionId, 50);
+      if (fetched.length > 0) state.messages = fetched;
+    } catch (err) {
+      state.lastError = taskErrorMessage(err);
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  function startPrompt(username, text) {
+    const state = getAppState(username);
+    if (state.busy) return false;
+    state.busy = true;
+    state.lastError = null;
+    state.messages.push({ role: 'user', text });
+    Promise.resolve()
+      .then(() => runPromptTask(username, text))
+      .catch(() => {
+        state.busy = false;
+      });
+    return true;
+  }
+
+  // --- Handlers HTML/API --------------------------------------------------
+
+  function renderLoginError(res, status, csrf, message, extraHeaders = {}) {
+    sendHtml(res, status, renderLoginPage({ csrf, error: message }), extraHeaders);
+  }
+
+  function pendingRoute(account) {
+    return account.totp && account.totp.confirmed ? '/auth/totp' : '/setup/totp';
+  }
+
+  function requireAuthPage(sess, res) {
+    if (!sess) {
+      redirect(res, 303, '/login');
+      return null;
+    }
+    if (sess.kind !== 'auth') {
+      redirect(res, 303, pendingRoute(sess.account));
+      return null;
+    }
+    return sess;
+  }
+
+  function requireAdminPage(sess, res) {
+    const authed = requireAuthPage(sess, res);
+    if (!authed) return null;
+    if (authed.account.role !== 'admin') {
+      sendHtml(
+        res,
+        403,
+        renderStatusPage({
+          account: authed.account,
+          csrf: authed.csrf,
+          title: 'Accès refusé',
+          message: "Cette page est réservée à l'administrateur.",
+        }),
+      );
+      return null;
+    }
+    return authed;
+  }
+
+  function requireAuthApi(sess, res) {
+    if (!sess || sess.kind !== 'auth') {
+      sendJson(res, 401, { ok: false, error: 'Authentification requise.' });
+      return null;
+    }
+    return sess;
+  }
+
+  function guardOriginAndCsrf(req, res, sess, bodyFields) {
+    if (!checkOrigin(req)) {
+      sendHtml(
+        res,
+        403,
+        renderStatusPage({
+          account: sess?.account || null,
+          csrf: sess?.csrf || '',
+          title: 'Accès refusé',
+          message: 'Origine refusée.',
+        }),
+      );
+      return false;
+    }
+    const headerToken = req.headers['x-csrf-token'];
+    const candidate =
+      (typeof headerToken === 'string' && headerToken) ||
+      (bodyFields && typeof bodyFields._csrf === 'string' ? bodyFields._csrf : '');
+    if (!safeEqualStr(candidate, sess.csrf)) {
+      sendHtml(
+        res,
+        403,
+        renderStatusPage({
+          account: sess.account,
+          csrf: sess.csrf,
+          title: 'Accès refusé',
+          message: 'Jeton CSRF invalide.',
+        }),
+      );
+      return false;
+    }
+    return true;
+  }
+
+  function guardOriginAndCsrfJson(req, res, sess, bodyFields) {
+    if (!checkOrigin(req)) {
+      sendJson(res, 403, { ok: false, error: 'Origine refusée.' });
+      return false;
+    }
+    const headerToken = req.headers['x-csrf-token'];
+    const candidate =
+      (typeof headerToken === 'string' && headerToken) ||
+      (bodyFields && typeof bodyFields._csrf === 'string' ? bodyFields._csrf : '');
+    if (!safeEqualStr(candidate, sess.csrf)) {
+      sendJson(res, 403, { ok: false, error: 'Jeton CSRF invalide.' });
+      return false;
+    }
+    return true;
+  }
+
+  function handleLoginGet(req, res, sess) {
+    if (sess) {
+      if (sess.kind === 'auth') {
+        redirect(res, 303, '/');
+        return;
+      }
+      redirect(res, 303, pendingRoute(sess.account));
+      return;
+    }
+    const csrf = ensureCsrfCookie(req, res);
+    sendHtml(res, 200, renderLoginPage({ csrf }));
+  }
+
+  async function handleLoginPost(req, res, sess, ip) {
+    const socketKey = socketAddress(req);
+    const csrfCookie = parseCookies(req)[CSRF_COOKIE] || '';
+    const raw = await readBody(req, MAX_FORM_BYTES);
+    const fields = parseForm(raw);
+    if (!checkOrigin(req)) {
+      logAuth({ event: 'login', account: sanitizeField(fields.username, 64), result: 'origin_refused', ip });
+      sendHtml(res, 403, renderLoginPage({ csrf: csrfCookie, error: 'Origine refusée.' }));
+      return;
+    }
+    if (!csrfCookie || !safeEqualStr(fields._csrf || '', csrfCookie)) {
+      logAuth({ event: 'login', account: sanitizeField(fields.username, 64), result: 'csrf_refused', ip });
+      sendHtml(res, 403, renderLoginPage({ csrf: csrfCookie, error: 'Jeton CSRF invalide.' }));
+      return;
+    }
+    const username = typeof fields.username === 'string' ? fields.username.trim() : '';
+    const password = typeof fields.password === 'string' ? fields.password : '';
+    const remember = Boolean(fields.remember);
+    if (username.length === 0 || username.length > 64 || password.length === 0 || charCount(password) > MAX_PASSWORD_CHARS) {
+      recordAuthFailure(socketKey, username || '');
+      logAuth({ event: 'login', account: sanitizeField(username, 64), result: 'invalid_input', ip });
+      renderLoginError(res, 401, csrfCookie, 'Identifiant ou mot de passe incorrect.');
+      return;
+    }
+    const remaining = lockRemainingFor(socketKey, username);
+    if (remaining > 0) {
+      logAuth({ event: 'login', account: sanitizeField(username, 64), result: 'locked', ip });
+      const seconds = Math.ceil(remaining / 1000);
+      renderLoginError(
+        res,
+        429,
+        csrfCookie,
+        `Trop de tentatives. Réessayez dans ${seconds} s.`,
+        { 'Retry-After': String(seconds) },
+      );
+      return;
+    }
+    const account = accounts[username];
+    const record = account ? account.password : dummyRecord();
+    const passwordOk = verifyPassword(password, record);
+    if (!account || !account.active || !passwordOk) {
+      recordAuthFailure(socketKey, username);
+      logAuth({
+        event: 'login',
+        account: sanitizeField(username, 64),
+        result: account && !account.active ? 'inactive' : 'failed',
+        ip,
+      });
+      renderLoginError(res, 401, csrfCookie, 'Identifiant ou mot de passe incorrect.');
+      return;
+    }
+    clearAuthFailure(socketKey, username);
+    if (sess) deleteSessionKey(sess.key);
+    deleteSessionsForAccount(account.username, ['pending']);
+    const issued = issueSession(res, account, 'pending', {
+      ttlMs: PRE_MFA_TTL_MS,
+      remember,
+    });
+    logAuth({ event: 'login', account: account.username, result: 'ok', ip });
+    redirect(res, 303, pendingRoute(account));
+    return issued;
+  }
+
+  function setupTotpPage(req, res, sess, error = '') {
+    const account = sess.account;
+    if (!account.totp || !account.totp.secret) {
+      account.totp = {
+        secret: generateTotpSecret(),
+        confirmed: false,
+        lastStep: null,
+      };
+      account.updatedAt = new Date(now()).toISOString();
+    }
+    if (!Array.isArray(account.backupCodes)) account.backupCodes = [];
+    let plainCodes = pendingBackupPlain.get(account.username);
+    if (!Array.isArray(plainCodes) || plainCodes.length === 0) {
+      plainCodes = generateBackupCodes();
+      pendingBackupPlain.set(account.username, plainCodes);
+      account.backupCodes = plainCodes.map((code) => hashBackupCode(normalizeBackupCode(code)));
+      account.updatedAt = new Date(now()).toISOString();
+    }
+    saveAccounts();
+    const secret = account.totp.secret;
+    const otpauth = buildOtpauthUrl(account.username, secret);
+    const qrDataUri = renderQrDataUri(otpauth, qrencodeCommand);
+    sendHtml(
+      res,
+      200,
+      renderSetupTotpPage({
+        csrf: sess.csrf,
+        accountName: account.username,
+        secret,
+        otpauth,
+        qrDataUri,
+        backupCodes: plainCodes,
+        error,
+      }),
+    );
+  }
+
+  function handleSetupGet(req, res, sess) {
+    if (!sess) {
+      redirect(res, 303, '/login');
+      return;
+    }
+    if (sess.kind === 'auth') {
+      redirect(res, 303, '/');
+      return;
+    }
+    if (sess.account.totp && sess.account.totp.confirmed) {
+      redirect(res, 303, '/auth/totp');
+      return;
+    }
+    setupTotpPage(req, res, sess);
+  }
+
+  async function handleSetupPost(req, res, sess, ip) {
+    const socketKey = socketAddress(req);
+    if (!sess) {
+      redirect(res, 303, '/login');
+      return;
+    }
+    if (sess.kind !== 'pending') {
+      redirect(res, 303, '/');
+      return;
+    }
+    const account = sess.account;
+    const raw = await readBody(req, MAX_FORM_BYTES);
+    const fields = parseForm(raw);
+    if (!checkOrigin(req)) {
+      logAuth({ event: 'mfa_setup', account: account.username, result: 'origin_refused', ip });
+      sendHtml(res, 403, renderStatusPage({
+        account: null,
+        csrf: sess.csrf,
+        title: 'Accès refusé',
+        message: 'Origine refusée.',
+      }));
+      return;
+    }
+    if (!safeEqualStr(fields._csrf || '', sess.csrf)) {
+      logAuth({ event: 'mfa_setup', account: account.username, result: 'csrf_refused', ip });
+      sendHtml(
+        res,
+        403,
+        renderSetupTotpPage({
+          csrf: sess.csrf,
+          accountName: account.username,
+          secret: account.totp?.secret || '',
+          otpauth: buildOtpauthUrl(account.username, account.totp?.secret || ''),
+          qrDataUri: null,
+          backupCodes: pendingBackupPlain.get(account.username) || [],
+          error: 'Jeton CSRF invalide.',
+        }),
+      );
+      return;
+    }
+    if (account.totp && account.totp.confirmed) {
+      redirect(res, 303, '/auth/totp');
+      return;
+    }
+    const remaining = lockRemainingFor(socketKey, account.username);
+    if (remaining > 0) {
+      logAuth({ event: 'mfa_setup', account: account.username, result: 'locked', ip });
+      const seconds = Math.ceil(remaining / 1000);
+      setupTotpPage(req, res, sess, `Trop de tentatives. Réessayez dans ${seconds} s.`);
+      return;
+    }
+    if (!account.totp || !account.totp.secret) {
+      setupTotpPage(req, res, sess);
+      return;
+    }
+    const code = String(fields.code || '').trim();
+    const verdict = verifyTotp(account.totp.secret, code, now(), account.totp.lastStep);
+    if (!verdict.ok) {
+      recordAuthFailure(socketKey, account.username);
+      logAuth({ event: 'mfa_setup', account: account.username, result: verdict.replay ? 'replay' : 'failed', ip });
+      setupTotpPage(req, res, sess, 'Code invalide. Réessayez.');
+      return;
+    }
+    clearAuthFailure(socketKey, account.username);
+    account.totp.confirmed = true;
+    account.totp.lastStep = verdict.step;
+    pendingBackupPlain.delete(account.username);
+    account.updatedAt = new Date(now()).toISOString();
+    saveAccounts();
+    const issued = replaceSession(res, sess.key, account, 'auth', {
+      ttlMs: sess.remember ? REMEMBER_TTL_MS : AUTH_TTL_MS,
+      remember: sess.remember,
+    });
+    logAuth({ event: 'mfa_setup', account: account.username, result: 'ok', ip });
+    redirect(res, 303, account.role === 'admin' ? '/admin' : '/app');
+    return issued;
+  }
+
+  function handleTotpGet(req, res, sess) {
+    if (!sess) {
+      redirect(res, 303, '/login');
+      return;
+    }
+    if (sess.kind === 'auth') {
+      redirect(res, 303, '/');
+      return;
+    }
+    if (!sess.account.totp || !sess.account.totp.confirmed) {
+      redirect(res, 303, '/setup/totp');
+      return;
+    }
+    sendHtml(res, 200, renderTotpPage({ csrf: sess.csrf }));
+  }
+
+  async function handleTotpPost(req, res, sess, ip) {
+    const socketKey = socketAddress(req);
+    if (!sess) {
+      redirect(res, 303, '/login');
+      return;
+    }
+    if (sess.kind !== 'pending') {
+      redirect(res, 303, '/');
+      return;
+    }
+    const account = sess.account;
+    const raw = await readBody(req, MAX_FORM_BYTES);
+    const fields = parseForm(raw);
+    if (!checkOrigin(req)) {
+      logAuth({ event: 'mfa', account: account.username, result: 'origin_refused', ip });
+      sendHtml(res, 403, renderTotpPage({ csrf: sess.csrf, error: 'Origine refusée.' }));
+      return;
+    }
+    if (!safeEqualStr(fields._csrf || '', sess.csrf)) {
+      logAuth({ event: 'mfa', account: account.username, result: 'csrf_refused', ip });
+      sendHtml(res, 403, renderTotpPage({ csrf: sess.csrf, error: 'Jeton CSRF invalide.' }));
+      return;
+    }
+    if (!account.totp || !account.totp.confirmed) {
+      redirect(res, 303, '/setup/totp');
+      return;
+    }
+    const remaining = lockRemainingFor(socketKey, account.username);
+    if (remaining > 0) {
+      logAuth({ event: 'mfa', account: account.username, result: 'locked', ip });
+      const seconds = Math.ceil(remaining / 1000);
+      sendHtml(
+        res,
+        429,
+        renderTotpPage({
+          csrf: sess.csrf,
+          error: `Trop de tentatives. Réessayez dans ${seconds} s.`,
+        }),
+        { 'Retry-After': String(seconds) },
+      );
+      return;
+    }
+    const code = String(fields.code || '').trim();
+    let ok = false;
+    let method = 'totp';
+    if (/^\d{6}$/.test(code)) {
+      const verdict = verifyTotp(account.totp.secret, code, now(), account.totp.lastStep);
+      if (verdict.ok) {
+        account.totp.lastStep = verdict.step;
+        ok = true;
+      } else if (verdict.replay) {
+        logAuth({ event: 'mfa', account: account.username, result: 'replay', ip });
+      }
+    } else {
+      const normalized = normalizeBackupCode(code);
+      if (normalized.length === 10) {
+        const list = Array.isArray(account.backupCodes) ? account.backupCodes : [];
+        for (let i = 0; i < list.length; i += 1) {
+          if (verifyBackupCode(normalized, list[i])) {
+            list.splice(i, 1);
+            account.backupCodes = list;
+            ok = true;
+            method = 'backup';
+            break;
+          }
+        }
+      }
+    }
+    if (!ok) {
+      recordAuthFailure(socketKey, account.username);
+      logAuth({ event: 'mfa', account: account.username, result: 'failed', ip });
+      sendHtml(res, 401, renderTotpPage({ csrf: sess.csrf, error: 'Code invalide.' }));
+      return;
+    }
+    clearAuthFailure(socketKey, account.username);
+    account.updatedAt = new Date(now()).toISOString();
+    saveAccounts();
+    replaceSession(res, sess.key, account, 'auth', {
+      ttlMs: sess.remember ? REMEMBER_TTL_MS : AUTH_TTL_MS,
+      remember: sess.remember,
+    });
+    logAuth({ event: 'mfa', account: account.username, result: method, ip });
+    redirect(res, 303, account.role === 'admin' ? '/admin' : '/app');
+  }
+
+  async function handleLogout(req, res, sess) {
+    if (sess) {
+      if (!checkOrigin(req)) {
+        sendHtml(
+          res,
+          403,
+          renderStatusPage({
+            account: sess.account,
+            csrf: sess.csrf,
+            title: 'Accès refusé',
+            message: 'Origine refusée.',
+          }),
+        );
+        return;
+      }
+      const raw = await readBody(req, MAX_FORM_BYTES).catch(() => '');
+      const fields = parseForm(raw);
+      if (!safeEqualStr(fields._csrf || '', sess.csrf)) {
+        sendHtml(
+          res,
+          403,
+          renderStatusPage({
+            account: sess.account,
+            csrf: sess.csrf,
+            title: 'Accès refusé',
+            message: 'Jeton CSRF invalide.',
+          }),
+        );
+        return;
+      }
+      deleteSessionKey(sess.key);
+      logAuth({ event: 'logout', account: sess.account.username, result: 'ok', ip: clientIp(req) });
+    }
+    clearSessionCookie(res);
+    redirect(res, 303, '/login');
+  }
+
+  function handleAppGet(req, res, sess) {
+    const authed = requireAuthPage(sess, res);
+    if (!authed) return;
+    const state = getAppState(authed.account.username);
+    sendHtml(
+      res,
+      200,
+      renderAppPage({
+        account: authed.account,
+        csrf: authed.csrf,
+        messages: state.messages,
+        busy: state.busy,
+        lastError: state.lastError,
+      }),
+    );
+  }
+
+  async function handleMeState(req, res, sess) {
+    const authed = requireAuthApi(sess, res);
+    if (!authed) return;
+    const state = getAppState(authed.account.username);
+    sendJson(res, 200, {
+      ok: true,
+      account: authed.account.username,
+      displayName: authed.account.displayName,
+      role: authed.account.role,
+      busy: state.busy,
+      messages: state.messages,
+      lastError: state.lastError,
+    });
+  }
+
+  async function handleMeMessages(req, res, sess, ip) {
+    const authed = requireAuthApi(sess, res);
+    if (!authed) return;
+    const raw = await readBody(req, MAX_API_BYTES);
+    const data = parseBodyData(raw, req.headers['content-type']);
+    if (!guardOriginAndCsrfJson(req, res, authed, data)) return;
+    const text = data.text;
+    if (typeof text !== 'string') {
+      sendJson(res, 400, { ok: false, error: 'Texte requis.' });
+      return;
+    }
+    if (charCount(text) > MAX_MESSAGE_CHARS) {
+      sendJson(res, 400, {
+        ok: false,
+        error: `Message trop long (${MAX_MESSAGE_CHARS} caractères maximum).`,
+      });
+      return;
+    }
+    if (text.trim().length === 0) {
+      sendJson(res, 400, { ok: false, error: 'Message vide.' });
+      return;
+    }
+    const state = getAppState(authed.account.username);
+    if (state.busy) {
+      sendJson(res, 409, { ok: false, error: "L'agent travaille encore." });
+      return;
+    }
+    if (!startPrompt(authed.account.username, text)) {
+      sendJson(res, 409, { ok: false, error: "L'agent travaille encore." });
+      return;
+    }
+    logAuth({ event: 'message', account: authed.account.username, result: 'accepted', ip });
+    sendJson(res, 202, { ok: true, busy: true });
+  }
+
+  async function handleMeNewSession(req, res, sess, ip) {
+    const authed = requireAuthApi(sess, res);
+    if (!authed) return;
+    const raw = await readBody(req, MAX_FORM_BYTES);
+    const data = parseBodyData(raw, req.headers['content-type']);
+    const wantsHtml = String(req.headers.accept || '').includes('text/html');
+    const check = wantsHtml
+      ? guardOriginAndCsrf(req, res, authed, data)
+      : guardOriginAndCsrfJson(req, res, authed, data);
+    if (!check) return;
+    const state = getAppState(authed.account.username);
+    if (state.busy) {
+      if (wantsHtml) {
+        sendHtml(
+          res,
+          409,
+          renderStatusPage({
+            account: authed.account,
+            csrf: authed.csrf,
+            title: 'Agent occupé',
+            message: "L'agent travaille encore.",
+          }),
+        );
+      } else {
+        sendJson(res, 409, { ok: false, error: "L'agent travaille encore." });
+      }
+      return;
+    }
+    const dropped = clearOpencodeMapping(authed.account);
+    deleteOpencodeSessionBestEffort(dropped);
+    state.messages = [];
+    state.lastError = null;
+    logAuth({ event: 'new_session', account: authed.account.username, result: 'ok', ip });
+    if (wantsHtml) redirect(res, 303, '/app');
+    else sendJson(res, 200, { ok: true });
+  }
+
+  async function handleAdminAccountsCreate(req, res, sess, ip) {
+    const raw = await readBody(req, MAX_FORM_BYTES);
+    const fields = parseForm(raw);
+    if (!guardOriginAndCsrf(req, res, sess, fields)) return;
+    const username = typeof fields.username === 'string' ? fields.username.trim() : '';
+    const displayName = typeof fields.displayName === 'string' ? fields.displayName.trim() : '';
+    const password = typeof fields.password === 'string' ? fields.password : '';
+    const renderError = (message) => {
+      sendHtml(
+        res,
+        400,
+        renderAdminPage({
+          account: sess.account,
+          csrf: sess.csrf,
+          accounts,
+          error: message,
+        }),
+      );
+    };
+    if (!isValidUsername(username)) {
+      logAuth({ event: 'admin_create_account', actor: sess.account.username, account: username, result: 'invalid_username', ip });
+      renderError('Identifiant invalide : 2 à 32 caractères a-z, 0-9, _ ou - (noms réservés exclus).');
+      return;
+    }
+    if (!isValidDisplayName(displayName)) {
+      logAuth({ event: 'admin_create_account', actor: sess.account.username, account: username, result: 'invalid_name', ip });
+      renderError("Nom d'affichage invalide (1 à 64 caractères, sans caractère de contrôle).");
+      return;
+    }
+    if (!isValidPassword(password, MIN_MEMBER_PASSWORD)) {
+      logAuth({ event: 'admin_create_account', actor: sess.account.username, account: username, result: 'invalid_password', ip });
+      renderError(`Mot de passe invalide (${MIN_MEMBER_PASSWORD} caractères minimum).`);
+      return;
+    }
+    if (accounts[username]) {
+      logAuth({ event: 'admin_create_account', actor: sess.account.username, account: username, result: 'exists', ip });
+      renderError('Ce compte existe déjà.');
+      return;
+    }
+    const timestamp = new Date(now()).toISOString();
+    accounts[username] = {
+      username,
+      displayName,
+      role: 'member',
+      active: true,
+      password: hashPassword(password),
+      totp: null,
+      backupCodes: [],
+      sessionEpoch: 1,
+      opencodeSessionId: null,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    };
+    saveAccounts();
+    logAuth({ event: 'admin_create_account', actor: sess.account.username, account: username, result: 'ok', ip });
+    redirect(res, 303, '/admin?ok=created');
+  }
+
+  async function handleAdminAccountAction(req, res, sess, action, accountId, ip) {
+    const target = isValidUsername(accountId) ? accounts[accountId] : undefined;
+    if (!target) {
+      sendHtml(
+        res,
+        404,
+        renderAdminPage({
+          account: sess.account,
+          csrf: sess.csrf,
+          accounts,
+          error: 'Compte introuvable.',
+        }),
+      );
+      return;
+    }
+    const raw = await readBody(req, MAX_FORM_BYTES);
+    const fields = parseForm(raw);
+    if (!guardOriginAndCsrf(req, res, sess, fields)) return;
+
+    if (action === 'reset-password') {
+      const password = typeof fields.password === 'string' ? fields.password : '';
+      if (!isValidPassword(password, MIN_MEMBER_PASSWORD)) {
+        logAuth({ event: 'admin_reset_password', actor: sess.account.username, account: accountId, result: 'invalid_password', ip });
+        sendHtml(
+          res,
+          400,
+          renderAdminPage({
+            account: sess.account,
+            csrf: sess.csrf,
+            accounts,
+            error: `Mot de passe invalide (${MIN_MEMBER_PASSWORD} caractères minimum).`,
+          }),
+        );
+        return;
+      }
+      target.password = hashPassword(password);
+      invalidateAccount(target);
+      logAuth({ event: 'admin_reset_password', actor: sess.account.username, account: accountId, result: 'ok', ip });
+      redirect(res, 303, '/admin?ok=password_reset');
+      return;
+    }
+    if (action === 'reset-mfa') {
+      target.totp = null;
+      target.backupCodes = [];
+      pendingBackupPlain.delete(target.username);
+      invalidateAccount(target);
+      logAuth({ event: 'admin_reset_mfa', actor: sess.account.username, account: accountId, result: 'ok', ip });
+      redirect(res, 303, '/admin?ok=mfa_reset');
+      return;
+    }
+    if (action === 'disable') {
+      if (target.username === sess.account.username) {
+        logAuth({ event: 'admin_disable', actor: sess.account.username, account: accountId, result: 'self_refused', ip });
+        sendHtml(
+          res,
+          400,
+          renderAdminPage({
+            account: sess.account,
+            csrf: sess.csrf,
+            accounts,
+            error: 'Impossible de désactiver votre propre compte.',
+          }),
+        );
+        return;
+      }
+      target.active = false;
+      pendingBackupPlain.delete(target.username);
+      const dropped = clearOpencodeMapping(target);
+      invalidateAccount(target);
+      deleteOpencodeSessionBestEffort(dropped);
+      const state = appStates.get(accountId);
+      if (state) {
+        state.messages = [];
+        state.lastError = null;
+      }
+      logAuth({ event: 'admin_disable', actor: sess.account.username, account: accountId, result: 'ok', ip });
+      redirect(res, 303, '/admin?ok=disabled');
+      return;
+    }
+    if (action === 'enable') {
+      target.active = true;
+      target.updatedAt = new Date(now()).toISOString();
+      saveAccounts();
+      logAuth({ event: 'admin_enable', actor: sess.account.username, account: accountId, result: 'ok', ip });
+      redirect(res, 303, '/admin?ok=enabled');
+      return;
+    }
+    if (action === 'new-session') {
+      const state = getAppState(accountId);
+      if (state.busy) {
+        sendHtml(
+          res,
+          409,
+          renderAdminPage({
+            account: sess.account,
+            csrf: sess.csrf,
+            accounts,
+            error: "L'agent travaille encore pour ce compte.",
+          }),
+        );
+        return;
+      }
+      const dropped = clearOpencodeMapping(target);
+      deleteOpencodeSessionBestEffort(dropped);
+      state.messages = [];
+      state.lastError = null;
+      logAuth({ event: 'admin_reset_session', actor: sess.account.username, account: accountId, result: 'ok', ip });
+      redirect(res, 303, '/admin?ok=session_reset');
+      return;
+    }
+    sendHtml(
+      res,
+      404,
+      renderStatusPage({
+        account: sess.account,
+        csrf: sess.csrf,
+        title: 'Introuvable',
+        message: 'Action inconnue.',
+      }),
+    );
+  }
+
+  function invalidateAccount(account) {
+    account.sessionEpoch = (account.sessionEpoch || 0) + 1;
+    account.updatedAt = new Date(now()).toISOString();
+    saveAccounts();
+    deleteSessionsForAccount(account.username);
+  }
+
+  function handleAdminPage(req, res, sess, url) {
+    const okCode = url.searchParams.get('ok');
+    const notice =
+      typeof okCode === 'string' && Object.hasOwn(ADMIN_NOTICES, okCode)
+        ? ADMIN_NOTICES[okCode]
+        : '';
+    sendHtml(
+      res,
+      200,
+      renderAdminPage({
+        account: sess.account,
+        csrf: sess.csrf,
+        accounts,
+        notice,
+      }),
+    );
+  }
+
+  function handleAdminSessionsPage(req, res, sess) {
+    sendHtml(
+      res,
+      200,
+      renderAdminSessionsPage({
+        account: sess.account,
+        csrf: sess.csrf,
+        accounts,
+      }),
+    );
+  }
+
+  async function handleAdminSessionDetail(req, res, sess, accountId, ip) {
+    const target = isValidUsername(accountId) ? accounts[accountId] : undefined;
+    if (!target) {
+      sendHtml(
+        res,
+        404,
+        renderStatusPage({
+          account: sess.account,
+          csrf: sess.csrf,
+          title: 'Introuvable',
+          message: 'Compte introuvable.',
+        }),
+      );
+      return;
+    }
+    let messages = [];
+    let error = '';
+    if (!target.opencodeSessionId) {
+      error = "Aucune session OpenCode n'est associée à ce compte.";
+    } else {
+      try {
+        messages = await fetchOpencodeMessages(target.opencodeSessionId, 100);
+        logAuth({ event: 'admin_view_session', actor: sess.account.username, account: accountId, result: 'ok', ip });
+      } catch (err) {
+        error = taskErrorMessage(err);
+        logAuth({ event: 'admin_view_session', actor: sess.account.username, account: accountId, result: 'error', ip });
+      }
+    }
+    sendHtml(
+      res,
+      200,
+      renderAdminSessionDetailPage({
+        account: sess.account,
+        csrf: sess.csrf,
+        target,
+        messages,
+        error,
+      }),
+    );
+  }
+
+  function serveStatic(res, name) {
+    if (!Object.prototype.hasOwnProperty.call(STATIC_FILES, name)) {
+      sendText(res, 404, 'Introuvable');
+      return;
+    }
+    let content;
+    try {
+      content = fs.readFileSync(path.join(staticDir, name));
+    } catch {
+      sendText(res, 404, 'Introuvable');
+      return;
+    }
+    sendResponse(res, 200, {
+      headers: {
+        'Content-Type': STATIC_FILES[name],
+        'Content-Length': String(content.length),
+      },
+      body: content,
+    });
+  }
+
+  function servePublicRootFile(res, name) {
+    const type = PUBLIC_ROOT_FILES[name];
+    if (!type) {
+      sendText(res, 404, 'Introuvable');
+      return;
+    }
+    let content;
+    try {
+      content = fs.readFileSync(path.join(staticDir, name));
+    } catch {
+      sendText(res, 404, 'Introuvable');
+      return;
+    }
+    const headers = {
+      'Content-Type': type,
+      'Content-Length': String(content.length),
+    };
+    if (name === 'sw.js') headers['Service-Worker-Allowed'] = '/';
+    sendResponse(res, 200, { headers, body: content });
+  }
+
+  // --- Routage ------------------------------------------------------------
+
+  async function handleRequest(req, res) {
+    let url;
+    try {
+      url = new URL(req.url || '/', 'http://localhost');
+    } catch {
+      sendText(res, 400, 'Requête invalide');
+      return;
+    }
+    const pathname = url.pathname;
+    const method = req.method || 'GET';
+    const ip = clientIp(req);
+
+    if (pathname.startsWith('/static/')) {
+      if (method !== 'GET') {
+        sendText(res, 405, 'Méthode non autorisée');
+        return;
+      }
+      serveStatic(res, pathname.slice('/static/'.length));
+      return;
+    }
+
+    if (pathname === '/manifest.webmanifest' || pathname === '/sw.js') {
+      if (method !== 'GET') {
+        sendText(res, 405, 'Méthode non autorisée');
+        return;
+      }
+      servePublicRootFile(res, pathname.slice(1));
+      return;
+    }
+
+    const sess = getSession(req);
+
+    if (pathname === '/api/admin' || pathname.startsWith('/api/admin/')) {
+      if (!sess || sess.kind !== 'auth') {
+        sendJson(res, 401, { ok: false, error: 'Authentification requise.' });
+        return;
+      }
+      if (sess.account.role !== 'admin') {
+        sendJson(res, 403, { ok: false, error: 'Accès refusé.' });
+        return;
+      }
+      if (pathname === '/api/admin/files' || pathname.startsWith('/api/admin/files/')) {
+        if (method !== 'GET') {
+          sendJson(res, 405, { ok: false, error: 'Méthode non autorisée.' });
+          return;
+        }
+        if (pathname === '/api/admin/files') {
+          sendJson(res, 400, { ok: false, error: 'Compte requis.' });
+          return;
+        }
+        handleAdminFilesApi(req, res, sess, pathname);
+        return;
+      }
+      sendJson(res, 404, { ok: false, error: 'Introuvable.' });
+      return;
+    }
+
+    if (pathname === '/login') {
+      if (method === 'GET') {
+        handleLoginGet(req, res, sess);
+        return;
+      }
+      if (method === 'POST') {
+        await handleLoginPost(req, res, sess, ip);
+        return;
+      }
+      sendText(res, 405, 'Méthode non autorisée');
+      return;
+    }
+
+    if (pathname === '/auth/login') {
+      if (method !== 'POST') {
+        sendText(res, 405, 'Méthode non autorisée');
+        return;
+      }
+      await handleLoginPost(req, res, sess, ip);
+      return;
+    }
+
+    if (pathname === '/auth/logout') {
+      if (method !== 'POST') {
+        sendText(res, 405, 'Méthode non autorisée');
+        return;
+      }
+      await handleLogout(req, res, sess);
+      return;
+    }
+
+    if (pathname === '/setup/totp') {
+      if (method === 'GET') {
+        handleSetupGet(req, res, sess);
+        return;
+      }
+      if (method === 'POST') {
+        await handleSetupPost(req, res, sess, ip);
+        return;
+      }
+      sendText(res, 405, 'Méthode non autorisée');
+      return;
+    }
+
+    if (pathname === '/auth/totp') {
+      if (method === 'GET') {
+        handleTotpGet(req, res, sess);
+        return;
+      }
+      if (method === 'POST') {
+        await handleTotpPost(req, res, sess, ip);
+        return;
+      }
+      sendText(res, 405, 'Méthode non autorisée');
+      return;
+    }
+
+    if (pathname === '/') {
+      if (method !== 'GET') {
+        sendText(res, 405, 'Méthode non autorisée');
+        return;
+      }
+      if (!sess) {
+        redirect(res, 303, '/login');
+        return;
+      }
+      if (sess.kind !== 'auth') {
+        redirect(res, 303, pendingRoute(sess.account));
+        return;
+      }
+      redirect(res, 303, sess.account.role === 'admin' ? '/admin' : '/app');
+      return;
+    }
+
+    if (pathname === '/app') {
+      if (method !== 'GET') {
+        sendText(res, 405, 'Méthode non autorisée');
+        return;
+      }
+      handleAppGet(req, res, sess);
+      return;
+    }
+
+    if (pathname === '/app/files') {
+      if (method !== 'GET') {
+        sendText(res, 405, 'Méthode non autorisée');
+        return;
+      }
+      handleFilesPageGet(req, res, sess);
+      return;
+    }
+
+    if (pathname === '/api/me/files') {
+      if (method !== 'GET') {
+        sendJson(res, 405, { ok: false, error: 'Méthode non autorisée.' });
+        return;
+      }
+      handleMeFilesList(req, res, sess);
+      return;
+    }
+
+    if (pathname.startsWith('/api/me/files/')) {
+      if (method !== 'GET') {
+        sendJson(res, 405, { ok: false, error: 'Méthode non autorisée.' });
+        return;
+      }
+      handleMeFileDownload(req, res, sess, pathname);
+      return;
+    }
+
+    if (pathname === '/api/me/state') {
+      if (method !== 'GET') {
+        sendJson(res, 405, { ok: false, error: 'Méthode non autorisée.' });
+        return;
+      }
+      await handleMeState(req, res, sess);
+      return;
+    }
+
+    if (pathname === '/api/me/messages') {
+      if (method !== 'POST') {
+        sendJson(res, 405, { ok: false, error: 'Méthode non autorisée.' });
+        return;
+      }
+      await handleMeMessages(req, res, sess, ip);
+      return;
+    }
+
+    if (pathname === '/api/me/new-session') {
+      if (method !== 'POST') {
+        sendJson(res, 405, { ok: false, error: 'Méthode non autorisée.' });
+        return;
+      }
+      await handleMeNewSession(req, res, sess, ip);
+      return;
+    }
+
+    if (pathname === '/admin') {
+      if (method !== 'GET') {
+        sendText(res, 405, 'Méthode non autorisée');
+        return;
+      }
+      const authed = requireAdminPage(sess, res);
+      if (!authed) return;
+      handleAdminPage(req, res, authed, url);
+      return;
+    }
+
+    if (pathname === '/admin/files') {
+      if (method !== 'GET') {
+        sendText(res, 405, 'Méthode non autorisée');
+        return;
+      }
+      const authed = requireAdminPage(sess, res);
+      if (!authed) return;
+      handleAdminFilesPage(req, res, authed);
+      return;
+    }
+
+    if (pathname === '/admin/sessions') {
+      if (method !== 'GET') {
+        sendText(res, 405, 'Méthode non autorisée');
+        return;
+      }
+      const authed = requireAdminPage(sess, res);
+      if (!authed) return;
+      handleAdminSessionsPage(req, res, authed);
+      return;
+    }
+
+    if (pathname.startsWith('/admin/sessions/')) {
+      if (method !== 'GET') {
+        sendText(res, 405, 'Méthode non autorisée');
+        return;
+      }
+      const authed = requireAdminPage(sess, res);
+      if (!authed) return;
+      let rawId;
+      try {
+        rawId = decodeURIComponent(pathname.slice('/admin/sessions/'.length));
+      } catch {
+        rawId = '';
+      }
+      if (!isValidUsername(rawId) || rawId.includes('/')) {
+        sendText(res, 404, 'Introuvable');
+        return;
+      }
+      await handleAdminSessionDetail(req, res, authed, rawId, ip);
+      return;
+    }
+
+    if (pathname === '/admin/accounts') {
+      if (method !== 'POST') {
+        sendText(res, 405, 'Méthode non autorisée');
+        return;
+      }
+      const authed = requireAdminPage(sess, res);
+      if (!authed) return;
+      await handleAdminAccountsCreate(req, res, authed, ip);
+      return;
+    }
+
+    const actionMatch = pathname.match(
+      /^\/admin\/accounts\/([a-z0-9_-]{2,32})\/(reset-password|reset-mfa|disable|enable|new-session)$/,
+    );
+    if (actionMatch) {
+      if (method !== 'POST') {
+        sendText(res, 405, 'Méthode non autorisée');
+        return;
+      }
+      const authed = requireAdminPage(sess, res);
+      if (!authed) return;
+      await handleAdminAccountAction(req, res, authed, actionMatch[2], actionMatch[1], ip);
+      return;
+    }
+
+    sendText(res, 404, 'Introuvable');
+  }
+
+  function handleError(res, err) {
+    if (err instanceof HttpError) {
+      if (res.headersSent) {
+        res.end();
+        return;
+      }
+      sendText(res, err.status, err.message);
+      return;
+    }
+    if (!res.headersSent) {
+      sendText(res, 500, 'Erreur interne');
+    } else {
+      res.end();
+    }
+  }
+
+  async function start() {
+    loadState();
+    server = http.createServer((req, res) => {
+      handleRequest(req, res).catch((err) => handleError(res, err));
+    });
+    await new Promise((resolve, reject) => {
+      const onError = (err) => {
+        server.removeListener('listening', onListening);
+        reject(err);
+      };
+      const onListening = () => {
+        server.removeListener('error', onError);
+        resolve();
+      };
+      server.once('error', onError);
+      server.once('listening', onListening);
+      server.listen(configuredPort, host);
+    });
+    const address = server.address();
+    actualPort =
+      address && typeof address === 'object' && Number.isInteger(address.port)
+        ? address.port
+        : configuredPort;
+    return { port: actualPort, host };
+  }
+
+  async function stop() {
+    if (!server) return;
+    const target = server;
+    server = null;
+    if (typeof target.closeAllConnections === 'function') target.closeAllConnections();
+    await new Promise((resolve) => target.close(() => resolve()));
+  }
+
+  return {
+    start,
+    stop,
+    get port() {
+      return actualPort;
+    },
+    get host() {
+      return host;
+    },
+  };
+}
+
+// --- Lancement reel -------------------------------------------------------
+
+export async function main() {
+  const optionsPath = '/data/options.json';
+  const servicePath = '/data/home/.config/opencode/service.json';
+  let options;
+  try {
+    options = JSON.parse(fs.readFileSync(optionsPath, 'utf8'));
+  } catch {
+    throw new Error(`options illisibles: ${optionsPath}`);
+  }
+  if (!options || typeof options !== 'object') throw new Error('options invalides');
+  let service;
+  try {
+    service = JSON.parse(fs.readFileSync(servicePath, 'utf8'));
+  } catch {
+    throw new Error(`configuration du service OpenCode illisible: ${servicePath}`);
+  }
+  const opencodePassword =
+    service && typeof service.password === 'string' ? service.password : '';
+  if (!opencodePassword) {
+    throw new Error('mot de passe du service OpenCode absent');
+  }
+  const rawPort =
+    options.portal_port == null || options.portal_port === ''
+      ? DEFAULT_PORT
+      : Number(options.portal_port);
+  if (!Number.isInteger(rawPort) || rawPort < MIN_PORT || rawPort > MAX_PORT) {
+    throw new Error(`portal_port invalide (${MIN_PORT}-${MAX_PORT})`);
+  }
+  const adminPassword =
+    typeof options.portal_admin_password === 'string' ? options.portal_admin_password : '';
+  const portal = createPortal({
+    dataDir: '/data/portal',
+    opencodeBase: 'http://127.0.0.1:4096',
+    opencodePassword,
+    adminPassword,
+    port: rawPort,
+    host: '0.0.0.0',
+    secureCookies: true,
+    atelierRoot: '/data/atelier',
+  });
+  const { port } = await portal.start();
+  process.stderr.write(`[portail] ecoute sur 0.0.0.0:${port}\n`);
+  const shutdown = () => {
+    portal
+      .stop()
+      .catch(() => {})
+      .finally(() => process.exit(0));
+  };
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
+  return portal;
+}
+
+const isDirect =
+  Boolean(process.argv[1]) &&
+  pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url;
+if (isDirect) {
+  main().catch((err) => {
+    const message = err && err.message ? err.message : String(err);
+    process.stderr.write(`[portail] erreur: ${message}\n`);
+    process.exit(1);
+  });
+}

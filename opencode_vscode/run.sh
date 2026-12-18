@@ -2,11 +2,24 @@
 set -euo pipefail
 
 OPTIONS=/data/options.json
+# Mode famille : profil dedie (sans tunnel VS Code, sans /share ni /config).
+FAMILY_MODE="$(jq -r '.family_mode // false' "$OPTIONS")"
+# L'agent atelier n'est livre que par le profil famille : defaut false pour ne
+# pas l'ajouter aux deux profils existants.
+ATELIER_AGENT="$(jq -r 'if .atelier_agent_enabled == true then "true" else "false" end' "$OPTIONS")"
+if [ "$FAMILY_MODE" = "true" ] && [ "$ATELIER_AGENT" != "true" ]; then
+  echo "[erreur] 'atelier_agent_enabled' ne peut pas etre false en mode famille"
+  exit 1
+fi
 TUNNEL_NAME="$(jq -r '.tunnel_name // "opencode"' "$OPTIONS")"
 ACCEPT="$(jq -r '.accept_license // false' "$OPTIONS")"
 PASSWORD="$(jq -r '.opencode_password // ""' "$OPTIONS")"
 PUBLIC_URL="$(jq -r '.public_url // ""' "$OPTIONS")"
 MCP_URL="$(jq -r '.ha_mcp_url // ""' "$OPTIONS")"
+# Portail famille : lus ici, jamais exportes ni passes en argument au serveur
+# (family-portal.mjs relit /data/options.json lui-meme).
+PORTAL_PORT="$(jq -r '.portal_port // 4097' "$OPTIONS")"
+PORTAL_ADMIN_PASSWORD="$(jq -r '.portal_admin_password // ""' "$OPTIONS")"
 # Pin livre par l'image : source unique de la version par defaut (ADR-0037).
 # Une option vide suit ce pin ; une valeur explicite (x.y.z, latest) gagne.
 OC_PIN="2.5.1"
@@ -32,6 +45,10 @@ ASSIST_AGENT="$(jq -r 'if .assist_agent_enabled == false then "false" else "true
 RETRIEVAL_AGENT="$(jq -r 'if .retrieval_agent_enabled == false then "false" else "true" end' "$OPTIONS")"
 REVIEWER_AGENT="$(jq -r 'if .reviewer_agent_enabled == false then "false" else "true" end' "$OPTIONS")"
 ORCHESTRATOR_AGENT="$(jq -r 'if .orchestrator_agent_enabled == false then "false" else "true" end' "$OPTIONS")"
+# En mode famille, l'agent par defaut est atelier, sans dependre d une option.
+if [ "$FAMILY_MODE" = "true" ]; then
+  DEFAULT_AGENT_OPT="atelier"
+fi
 # Un orchestrator desactive ne peut pas rester l'agent par defaut : repli sur plan.
 if [ "$ORCHESTRATOR_AGENT" = "false" ] && [ "$DEFAULT_AGENT_OPT" = "orchestrator" ]; then
   DEFAULT_AGENT_OPT="plan"
@@ -92,6 +109,30 @@ if [ "${#PASSWORD}" -lt "$MIN_PASSWORD_LENGTH" ]; then
   exit 1
 fi
 
+# Portail famille : le mot de passe admin est obligatoire et long, et le port
+# doit etre un port TCP valide. Rien n'est impose aux profils rw/ro.
+if [ "$FAMILY_MODE" = "true" ]; then
+  if [ -z "$PORTAL_ADMIN_PASSWORD" ]; then
+    echo "[erreur] 'portal_admin_password' est obligatoire en mode famille (${MIN_PASSWORD_LENGTH} caracteres minimum)."
+    exit 1
+  fi
+  if [ "${#PORTAL_ADMIN_PASSWORD}" -lt "$MIN_PASSWORD_LENGTH" ]; then
+    echo "[erreur] 'portal_admin_password' doit comporter au moins ${MIN_PASSWORD_LENGTH} caracteres (${#PORTAL_ADMIN_PASSWORD} actuellement)."
+    exit 1
+  fi
+  case "$PORTAL_PORT" in
+    ''|*[!0-9]*)
+      echo "[erreur] 'portal_port' doit etre un entier entre 1024 et 65535."
+      exit 1
+      ;;
+  esac
+  if [ "$PORTAL_PORT" -lt 1024 ] || [ "$PORTAL_PORT" -gt 65535 ]; then
+    echo "[erreur] 'portal_port' doit etre un entier entre 1024 et 65535."
+    exit 1
+  fi
+fi
+unset PORTAL_ADMIN_PASSWORD
+
 export HOME=/data/home
 # Pas d'export de OPENCODE_PASSWORD : l'environnement de run.sh est herite par le
 # service puis par le shell des outils, ou la variable serait lisible. Le client
@@ -99,7 +140,12 @@ export HOME=/data/home
 # service.json : rien ne depend de cet export.
 export LANG=C.UTF-8
 export LC_ALL=C.UTF-8
-mkdir -p "$HOME" /share/opencode /data/bin
+if [ "$FAMILY_MODE" = "true" ]; then
+  WORKSPACE=/data/atelier
+else
+  WORKSPACE=/share/opencode
+fi
+mkdir -p "$HOME" "$WORKSPACE" /data/bin
 
 # Marqueur de version : distingue l'image reellement installee du depot, et
 # evite d'affirmer « je suis en X » en lisant config.yaml alors que l'app tourne
@@ -139,6 +185,7 @@ verify_sha256() {
 # L'API de mise a jour publie le commit ET la somme SHA256 de l'archive :
 # on s'en sert pour decider du rafraichissement et pour verifier le fichier.
 # ---------------------------------------------------------------------------
+if [ "$FAMILY_MODE" != "true" ]; then
 CLI=/data/bin/code
 CLI_META_URL="https://update.code.visualstudio.com/api/update/cli-alpine-${ARCH}/stable/latest"
 CLI_META="$(curl -fsSL --max-time 20 "$CLI_META_URL" 2>/dev/null || true)"
@@ -195,11 +242,12 @@ if [ -n "$CLI_URL" ] && { [ ! -x "$CLI" ] || { [ -n "$REMOTE_COMMIT" ] && [ "$RE
     fi
   fi
 fi
+fi
 
 # ---------------------------------------------------------------------------
 # Extension VS Code OpenCode V2 (installee si absente, jamais imposee)
 # ---------------------------------------------------------------------------
-if [ "$INSTALL_OC_EXT" = "true" ]; then
+if [ "$FAMILY_MODE" != "true" ] && [ "$INSTALL_OC_EXT" = "true" ]; then
   EXT_DIR="$HOME/.vscode-server/extensions"
   if ! compgen -G "$EXT_DIR/opencode-v2-maker.opencode-v2-vscode-*" >/dev/null; then
     echo "[opencode] installation de l'extension VS Code OpenCode V2..."
@@ -452,6 +500,7 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
    || [ "$MEMORY_WRITER_AGENT" = "true" ] \
    || [ "$DOCS_CHECKER_AGENT" = "true" ] \
    || [ "$PLAYWRIGHT_AGENT" = "true" ] \
+   || [ "$ATELIER_AGENT" = "true" ] \
    || [ "$HA_WRITE_RULES" = "true" ] \
    || { [ -f "$CFG" ] && jq -e '.agents.assist // .agents.retrieval // .agents.reviewer // .agents.orchestrator // .agents.coder // .agents["ha-writer"] // .agents["git-writer"] // .agents["github-writer"] // .agents["memory-writer"] // .agents["docs-checker"] // .agents.playwright // .agents.build.disabled // .agents.general.disabled' "$CFG" >/dev/null 2>&1; }; then
   if jq \
@@ -473,6 +522,8 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
       --argjson memory_writer "$MEMORY_WRITER_AGENT" \
       --argjson docs_checker "$DOCS_CHECKER_AGENT" \
       --argjson playwright "$PLAYWRIGHT_AGENT" \
+      --argjson atelier "$ATELIER_AGENT" \
+      --argjson family_mode "$FAMILY_MODE" \
       --argjson builtin_read_only "$BUILTIN_READ_ONLY" \
       --slurpfile assistfile /etc/assist-agent.json \
       --slurpfile retrievalfile /etc/retrieval-agent.json \
@@ -484,7 +535,8 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
       --slurpfile github_writerfile /etc/github-writer-agent.json \
       --slurpfile memory_writerfile /etc/memory-writer-agent.json \
       --slurpfile docs_checkerfile /etc/docs-checker-agent.json \
-      --slurpfile playwrightfile /etc/playwright-agent.json '
+      --slurpfile playwrightfile /etc/playwright-agent.json \
+      --slurpfile atelierfile /etc/atelier-agent.json '
         # BEGIN JQ PROGRAM
         def items($v): ($v // []) | if type == "array" then .[] else empty end;
         def managed_rules:
@@ -505,6 +557,8 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
             {action:"read",  resource:"/config/.storage/*"},
             {action:"read",  resource:"/data/*"},
             {action:"read",  resource:"/data/home/.opencode/plan/*"},
+            {action:"read",  resource:"/data/atelier/*"},
+            {action:"edit",  resource:"/data/atelier/*"},
             {action:"read",  resource:"/share/opencode/opencode.json"},
             {action:"edit",  resource:"/share/opencode/opencode.json"},
             {action:"read",  resource:"/share/opencode/opencode.jsonc"},
@@ -669,6 +723,7 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
             or (.resource == "memory-writer" and $memory_writer)
             or (.resource == "docs-checker" and $docs_checker)
             or (.resource == "playwright" and $playwright)
+            or (.resource == "atelier" and $atelier and $family_mode)
           ) ];
 
         # Chemins ajoutes via hardening_deny_paths
@@ -732,7 +787,8 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
                 {action:"edit", resource:".opencode/*", effect:"deny"},
                 {action:"shell", resource:"*opencode.json*", effect:"deny"},
                 {action:"shell", resource:"*.opencode*", effect:"deny"}
-              ] else [] end)
+              ]
+              else [] end)
            + ha_write_deny
            + ha_read_allows
            + $user_read_overrides
@@ -748,6 +804,9 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
         # Coherence : un orchestrator desactive ne reste pas l agent par defaut.
         | (if ($orchestrator | not) and (.default_agent == "orchestrator") then .default_agent = "plan" else . end)
         | (if $model != "" then .model = $model else . end)
+        # Nom d utilisateur porte par la configuration : OpenCode 2.6.0 exige
+        # cette cle pour l authentification Basic des clients API (ADR-0051).
+        | .username = "opencode"
         | (if $assist and ($assistfile | length) > 0 then
              .agents.assist = $assistfile[0]
            else del(.agents.assist) end)
@@ -781,15 +840,27 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
          | (if $playwright and ($playwrightfile | length) > 0 then
              .agents.playwright = $playwrightfile[0]
            else del(.agents.playwright) end)
+         | (if $family_mode then
+             (if $atelier and ($atelierfile | length) > 0 then
+                .agents.atelier = $atelierfile[0]
+              else del(.agents.atelier) end)
+           else . end)
          # builtin_agents : les deux agents integres qui ecrivent hors du
          # workspace ou disposent d un acces large recoivent toujours une cle
          # `disabled` explicite. read_only l ecrit a true ; toute autre valeur
          # (full, defaut) a false, ce qui efface un `true` residuel d un
          # demarrage precedent. plan et explore restent (lecture seule), ainsi
          # que compaction, title et summary (agents masques : leur documentation
-         # ne dit pas qu ils acceptent disabled) : aucune cle pour eux.
+         # ne dit pas qu ils acceptent disabled) : aucune cle pour eux hors mode
+         # famille, ou plan et explore recoivent disabled: true.
          | .agents.build = ((.agents.build // {}) + {disabled: $builtin_read_only})
          | .agents.general = ((.agents.general // {}) + {disabled: $builtin_read_only})
+         # Mode famille : les deux agents integres encore actifs (plan et explore)
+         # sont aussi desactives explicitement.
+         | (if $family_mode then
+             .agents.plan = ((.agents.plan // {}) + {disabled: true})
+             | .agents.explore = ((.agents.explore // {}) + {disabled: true})
+           else . end)
         # Le ask global (permissions racine) couvre plan/build et les agents sans
         # regle shell. Pour orchestrator, coder, git-writer, github-writer,
         # memory-writer et playwright, seuls agents a declarer leur propre allow
@@ -805,6 +876,7 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
              | (if (.agents["github-writer"] // null) != null then .agents["github-writer"] |= with_ask_shell(.) else . end)
              | (if (.agents["memory-writer"] // null) != null then .agents["memory-writer"] |= with_ask_shell(.) else . end)
              | (if (.agents.playwright // null) != null then .agents.playwright |= with_ask_shell(.) else . end)
+             | (if $family_mode and (.agents.atelier // null) != null then .agents.atelier |= with_ask_shell(.) else . end)
            else . end)
         | (if (.agents // {}) == {} then del(.agents) else . end)
         # END JQ PROGRAM
@@ -830,7 +902,7 @@ fi
 # ---------------------------------------------------------------------------
 # AGENTS.md : modele seme uniquement s'il est absent (jamais ecrase)
 # ---------------------------------------------------------------------------
-if [ "$SEED_AGENTS_MD" = "true" ] && [ ! -f /share/opencode/AGENTS.md ]; then
+if [ "$FAMILY_MODE" != "true" ] && [ "$SEED_AGENTS_MD" = "true" ] && [ ! -f /share/opencode/AGENTS.md ]; then
   cat > /share/opencode/AGENTS.md <<'EOF'
 # Regles du projet
 
@@ -895,6 +967,7 @@ fi
 # ---------------------------------------------------------------------------
 # Reglages VS Code (machine) : extension -> serveur local, sans secret
 # ---------------------------------------------------------------------------
+if [ "$FAMILY_MODE" != "true" ]; then
 MACHINE_SETTINGS="$HOME/.vscode-server/data/Machine/settings.json"
 if [ ! -f "$MACHINE_SETTINGS" ]; then
   mkdir -p "$(dirname "$MACHINE_SETTINGS")"
@@ -909,10 +982,12 @@ if [ ! -f "$MACHINE_SETTINGS" ]; then
 }
 EOF
 fi
+fi
 
 # ---------------------------------------------------------------------------
 # Tunnel VS Code en tache de fond (relance automatique)
 # ---------------------------------------------------------------------------
+if [ "$FAMILY_MODE" != "true" ]; then
 echo "[opencode] demarrage du tunnel: $TUNNEL_NAME"
 (
   while true; do
@@ -924,11 +999,12 @@ echo "[opencode] demarrage du tunnel: $TUNNEL_NAME"
     sleep 5
   done
 ) &
+fi
 
 # ---------------------------------------------------------------------------
 # Serveur OpenCode : service managé (un seul serveur, decouvrable par le CLI)
 # ---------------------------------------------------------------------------
-cd /share/opencode
+cd "$WORKSPACE"
 
 echo "[opencode] configuration du service OpenCode"
 # service.json est écrit directement : passer le mot de passe en argument au
@@ -940,12 +1016,16 @@ if [ -f "$SVC" ] && jq -e . "$SVC" >/dev/null 2>&1; then
 else
   SVC_BASE='{}'
 fi
+SERVICE_HOST="0.0.0.0"
+if [ "$FAMILY_MODE" = "true" ]; then
+  SERVICE_HOST="127.0.0.1"
+fi
 # Le mot de passe passe par un fichier 600 plutot que par la ligne de commande
 # de jq, ou /proc/<pid>/cmdline le rendrait visible le temps de l'appel.
 PASSWORD_FILE="$(mktemp)"
 printf '%s' "$PASSWORD" > "$PASSWORD_FILE"
-if printf '%s' "$SVC_BASE" | jq --rawfile p "$PASSWORD_FILE" \
-     '.hostname = "0.0.0.0" | .port = 4096 | .password = $p' > "$SVC.tmp"; then
+if printf '%s' "$SVC_BASE" | jq --rawfile p "$PASSWORD_FILE" --arg host "$SERVICE_HOST" \
+     '.hostname = $host | .port = 4096 | .password = $p' > "$SVC.tmp"; then
   mv "$SVC.tmp" "$SVC"
   chmod 600 "$SVC"
 else
@@ -1007,7 +1087,21 @@ while [ "$attempt" -lt 30 ]; do
 done
 if [ -z "$ready" ]; then
   echo "[opencode] service manage indisponible apres 30 s : repli sur 'serve'"
-  exec "$OC_BIN" serve --hostname 0.0.0.0 --port 4096
+  if [ "$FAMILY_MODE" = "true" ]; then
+    # Mode famille : le repli ne doit pas remplacer le script (portail, miroir
+    # des logs et surveillance qui suivent). On le lance en tache de fond.
+    "$OC_BIN" serve --hostname "$SERVICE_HOST" --port 4096 &
+  else
+    exec "$OC_BIN" serve --hostname "$SERVICE_HOST" --port 4096
+  fi
+fi
+
+# Portail famille : lance apres que le serveur OpenCode repond, avec relance.
+# Le serveur lit ses secrets lui-meme (options.json, service.json) : rien en
+# argument ni dans l'environnement.
+if [ "$FAMILY_MODE" = "true" ]; then
+  echo "[opencode] portail famille demarre sur :$PORTAL_PORT"
+  ( while true; do node /etc/family-portal.mjs || true; sleep 5; done ) &
 fi
 
 # Miroir des logs du service vers le journal de l'app, filtre en continu.

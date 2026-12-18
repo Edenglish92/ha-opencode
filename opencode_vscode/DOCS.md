@@ -6,16 +6,17 @@ Home Assistant app (HAOS) that runs, in a single container:
 - a **VS Code tunnel** (`code tunnel`, GitHub authentication), usable from `vscode.dev` or VS Code Desktop;
 - a **shared workspace** (`/share/opencode`) so the OpenCode extension and the server see the same paths.
 
-The repository ships **two apps built from the same image**:
+The repository ships **three apps built from the same image**:
 
 | App | `/config` | Use |
 | --- | --- | --- |
 | **OpenCode VS Code Tunnel** | read-write | Full access: you (VS Code, terminal) **and** the agent can modify files, including `configuration.yaml`, ESPHome and custom components. **Recommended**, with the hardening options. |
 | **OpenCode VS Code Tunnel (read-only)** | **read-only** | No file editing, neither by the agent nor by you. Everything goes through the API and MCP. |
+| **[OpenCode Atelier Famille](../opencode_vscode_famille/DOCS.md)** | **none** (no `/config`, no `/share`) | Family workshop: no VS Code tunnel or MCP, portal with per-person accounts and TOTP, `atelier` agent and its wrappers; see [its DOCS](../opencode_vscode_famille/DOCS.md). |
 
 The read-only mount applies to the **whole container**: VS Code, its terminal and scripts all see the same `/config` as read-only. The read-only app is therefore not "the same app with guardrails for the AI": it also prevents manual editing from VS Code. It suits consultation and API-driven actions; files are then edited through Samba, File Editor or Studio Code Server.
 
-Consequence for a Home Assistant component (such as the optional `opencode_assist` integration): copying it into `/config/custom_components` **from the app** requires the read-write app. With the read-only app, install it through Samba or File Editor; once installed, the component works with both apps since it talks to the app over HTTP.
+Consequence for a Home Assistant component (such as the optional `opencode_assist` integration): copying it into `/config/custom_components` **from the app** requires the read-write app. With the read-only app, install it through Samba or File Editor; once installed, the component works with either of the two Home Assistant profiles since it talks to the app over HTTP (the family app has no Home Assistant integration).
 
 Designed for aarch64 (Raspberry Pi 4/5) and x86_64: the runtime detects the architecture. The container has no access to the host, Docker or systemd.
 
@@ -52,7 +53,8 @@ Two supervised processes in the container:
    ⚠️ **Pair immediately.** Until the account is confirmed, that code stays in the app log: anyone who reads it on `github.com/login/device` before you can claim the tunnel name, and a claimed tunnel is a shell in the container. Check the account's tunnel list (`code tunnel list`) if in doubt.
 5. Open `https://vscode.dev/tunnel/<tunnel_name>/share/opencode`.
 
-Both apps can coexist: they have their own `/data`, and different default tunnel names (`opencode` and `opencode-ro`).
+All three apps can coexist: they have their own `/data` and their own entry
+points (tunnels `opencode` / `opencode-ro`, family portal on its HTTPS route).
 
 ## Options
 
@@ -83,9 +85,16 @@ Both apps can coexist: they have their own `/data`, and different default tunnel
 | `memory_writer_agent_enabled` | boolean | `true` | Provisions the **`memory-writer`** subagent (one `shell` allow on the literal `/etc/memory-writer.sh --message-file /tmp/opencode/memory-commit-msg.md`; the allowlist is fixed in the script — `PLAN-ADDON.md`, `MEMORY/INDEX.md`, `MEMORY/QUESTIONS.md`, `EXPLOITATION.md`, `MEMORY/eval/**` — and every other path is refused; the documentation gate judges `EXPLOITATION.md` as it judges the plan, because the sheet's claims are commands (ADR-0042); it commits on `master` with no remote and no push, the agent's literal allow does not include `--dry-run`, and the `orchestrator` may route to it; no `read`/`glob`/`edit`/`skill`/MCP/direct git). `false` in the read-only profile. |
 | `github_writer_agent_enabled` | boolean | `true` | Provisions the **`github-writer`** subagent (only `/etc/github-api.sh`: read, comment or PR on `Edenglish92/ha-opencode`; `--dry-run` default, `--apply` explicit; `read` covers `/share/opencode/*` and `/tmp/opencode/*` because the body path is free, with `/etc`, `/proc`, `/config`, `/data` and the secrets denied; no `glob`; the PAT never reaches the context, `argv` or a log). |
 | `docs_checker_agent_enabled` | boolean | `true` | Provisions the read-only **`docs-checker`** subagent (checks that every behavioural claim in a modified document is proved by a line of code or configuration; `read` and `glob` anywhere the external-directory rule reaches, minus the denied paths — among them `/share/opencode/opencode.json`, its `jsonc` variant and `.opencode`, in absolute and relative form, plus `/config/*`, `/data/*`, `/etc/*`, `/proc/*`, `/sys/*`, `*secrets.yaml`, `*/.git` and `*/.git/*`, `*/.storage` and `*/.storage/*`, `*/.git-credentials`, `*.env` and `*.env.*` — the `deny` rules placed **after** the `read *`/`glob *` allow, because the agent's working directory is `/share/opencode` and a relative workspace path is covered by no absolute allow; `external_directory` on `/share/opencode` and `/share/ha-opencode` only (bare path and contents); `skill`; no `shell`, `edit`, MCP, web or subagents; `steps: 40`; ends with `DOC_CHECK: PASS\|BLOCK`). For code commits it stays advisory and writes no receipt (ADR-0025); on a memory commit its non-PASS verdict stops `memory-writer` (ADR-0038), the gate keeping the decision. The gate passes the diff as an attachment (`--file`); `docs-checker` therefore gets no widened `/tmp` access — its `external_directory` covers the two shared trees only — and an unreadable attachment is a blocking finding, hence `DOC_CHECK: BLOCK`. |
-| `playwright_agent_enabled` | boolean | `true` | Provisions the **`playwright`** subagent for local visual captures (`steps: 10`, `model: opencode-go/deepseek-v4.1-flash#low`). One `shell` allow only: `/etc/playwright-capture.sh*` (anchored at the start of the command); `read` and `glob` with the sensitive paths denied (`/config/*`, `/data/*`, `/etc/*`, secrets, `.storage`, `.git`, `.git-credentials`, `.env`), `external_directory` limited to `/share/opencode`; no `edit`, no `skill`, no subagent, no MCP. The wrapper accepts `deck [--only <liste>] [--no-mobile] [--reduced-motion]` (implicit when no subcommand is given or the first argument starts with `-`), `page <fichier> [--viewport <WxH>] [--full-page] [--wait-ms <n>]` (HTML/HTM/SVG/PNG/JPG/JPEG/WEBP, Chromium, no network), `pdf <fichier> [--pages <spec>] [--dpi <n>]` and `office <fichier> [--pages <spec>] [--dpi <n>]` (PPTX/ODP via LibreOffice headless and Poppler). Files are confined under `/share/opencode` (`realpath -e`, regular file, no `.git`, matching extension, outgoing symlink refused); options are bounded (viewport 200–4096 per side, wait 0–15000 ms, 1-based pages ≤ 20 without duplicates, DPI 72–300), `--deck`/`--out`, unknown options, duplicates and metacharacters are refused, and output is fixed to `/share/opencode/captures/` for `page`/`pdf`/`office` (`deck` keeps `presentations/cyber-2026-12/shots/`, and a symlinked `captures/` is refused); `-h`/`--help` lists the commands. The wrapper fails explicitly if the script, Node, Chromium, `pdftoppm` or `soffice` is missing. `true` in both profiles (ADR-0046, ADR-0047). |
+| `playwright_agent_enabled` | boolean | `true` | Provisions the **`playwright`** subagent for local visual captures (`steps: 10`, `model: opencode-go/deepseek-v4.1-flash#low`). One `shell` allow only: `/etc/playwright-capture.sh*` (anchored at the start of the command); `read` and `glob` with the sensitive paths denied (`/config/*`, `/data/*`, `/etc/*`, secrets, `.storage`, `.git`, `.git-credentials`, `.env`), `external_directory` limited to `/share/opencode`; no `edit`, no `skill`, no subagent, no MCP. The wrapper accepts `deck [--only <liste>] [--no-mobile] [--reduced-motion]` (implicit when no subcommand is given or the first argument starts with `-`), `page <fichier> [--viewport <WxH>] [--full-page] [--wait-ms <n>]` (HTML/HTM/SVG/PNG/JPG/JPEG/WEBP, Chromium, no network), `pdf <fichier> [--pages <spec>] [--dpi <n>]` and `office <fichier> [--pages <spec>] [--dpi <n>]` (PPTX/ODP via LibreOffice headless and Poppler). Files are confined under `/share/opencode` (`realpath -e`, regular file, no `.git`, matching extension, outgoing symlink refused); options are bounded (viewport 200–4096 per side, wait 0–15000 ms, 1-based pages ≤ 20 without duplicates, DPI 72–300), `--deck`/`--out`, unknown options, duplicates and metacharacters are refused, and output is fixed to `/share/opencode/captures/` for `page`/`pdf`/`office` (`deck` keeps `presentations/cyber-2026-12/shots/`, and a symlinked `captures/` is refused); `-h`/`--help` lists the commands. The wrapper fails explicitly if the script, Node, Chromium, `pdftoppm` or `soffice` is missing. `true` in both Home Assistant profiles; `false` in the family profile (ADR-0046, ADR-0047). |
 
-The password and the MCP URL are never shown in the logs.
+The password and the MCP URL are never shown in the logs. The generated
+configuration also carries the root key `username: "opencode"`
+(`opencode_vscode/run.sh:807-809`), for the Basic-auth API clients (ADR-0051).
+The `opencode_assist` component sends `Accept: application/json` on its calls
+(`integrations/opencode_assist/api.py:166-173`,
+`integrations/opencode_assist/config_flow.py:48-53`), as does the family portal
+on its outgoing OpenCode requests (`opencode_vscode/family-portal.mjs:1426-1438`);
+both are OpenCode 2.6.x requirements (ADR-0051).
 
 ## Hardening
 
@@ -217,7 +226,7 @@ globals is a reliable HA control.
 | Path | Content | Exposed |
 | --- | --- | --- |
 | `/data` | Private app state: downloaded binaries, `HOME`, OpenCode config, session database, tunnel authentication | no |
-| `/data/home/.config/opencode/opencode.json` | OpenCode config: default agent and model, permissions, MCP servers | no |
+| `/data/home/.config/opencode/opencode.json` | OpenCode config: default agent, model and `username: "opencode"` (ADR-0051), permissions, MCP servers | no |
 | `/data/home/.local/share/opencode/` | `opencode.db`, logs, provider credentials | no |
 | `/data/home/.vscode-server/` | VS Code server, extensions, machine settings | no |
 | `/data/bin/` | `code`, `opencode`, `opencode-client` / `opencode-pair` wrappers | no |
@@ -444,20 +453,21 @@ sandbox: the orchestrator is instructed not to write, but a crafted whitelisted
 command can still pass. See [ADR-0020](../docs/adr/0020-orchestrator.md) for the
 decision, the measurement and its limits.
 
-Both apps share one image, so the same `run.sh` provisions the agents; only the
-option defaults differ. In the **read-only** app, `coder_agent_enabled`,
+All three apps share one image, so the same `run.sh` provisions the agents; only
+the option defaults differ. In the **read-only** app, `coder_agent_enabled`,
 `ha_writer_agent_enabled`, `git_writer_agent_enabled` and
 `github_writer_agent_enabled` default to `false`: that profile targets
 consultation and API reads, and the write agents are opt-in there.
 `orchestrator`, `retrieval`, `reviewer`, `docs-checker` and `playwright` remain
-available; `playwright_agent_enabled` defaults to `true` in both profiles
-(ADR-0046).
+available; `playwright_agent_enabled` defaults to `true` in both Home Assistant
+profiles and to `false` in the family profile (ADR-0046, ADR-0048).
 
 The `RO_PROFILE` detection in `run.sh` (a read-only `/config` mount) is only a
 safety net for a **missing** option: the Supervisor normally writes every
 `config.yaml` default into `options.json`, so the `null` branch is not the usual
-path. The read-only profile is the only one that ships the four write agents at
-`false`; the standard profile ships them at `true`.
+path. The standard profile ships the four write agents at `true`; the
+read-only profile and the family profile ship them at `false` (the family
+profile also disables `memory_writer`).
 
 ## Security
 
@@ -504,10 +514,10 @@ cosign verify-attestation ghcr.io/edenglish92/amd64-opencode-vscode-tunnel:<vers
 - **VS Code CLI**: downloaded into `/data/bin` and compared with the stable commit at every start; it is replaced when the commit changes. The VS Code server updates itself.
 - **Download integrity**: both binaries are checked against the `sha256` published by the vendor (release asset digest from GitHub for OpenCode, VS Code update API for the CLI) before extraction. A mismatch rejects the archive and keeps the installed binary; on first start, a mismatch stops the app.
 - **App update**: after changing `config.yaml`, `Check for updates` then `Update`. For a code change without a version change, `Rebuild`.
-- **Versions**: both apps share the same image and the same version; the monthly workflow updates both `config.yaml` files.
+- **Versions**: all three apps share the same image and the same version; the monthly workflow updates all three `config.yaml` files.
 - **Review gate (repository)**: `bash scripts/install-review-gate.sh [--force]` points `core.hooksPath` at `.githooks`. Once `core.hooksPath` is set, git ignores any hook in `.git/hooks`: the installer lists them and refuses without `--force`, which proceeds after a warning. The hook and the CI call `scripts/review-gate.sh`, a shim that relays to the **repository copy** `opencode_vscode/review-gate.sh`; inside the container, the `git-writer` wrapper calls `/etc/review-gate.sh` directly (a constant, not a repository script) and passes `REVIEW_GATE_NO_REUSE=1` on that call, so a receipt pre-written by the coder is ignored and only the receipt named by that run's gate output is accepted. The immutability argument therefore covers the wrapper only: a dev machine or a CI runner has no `/etc/review-gate.sh`, and the hook/CI gate is the repository script. The hook hashes the index diff, CI the commit tree: use a full commit, or `scripts/review-gate.sh range <base>` then amend with the receipt (ADR-0021). En mode `precommit`, la gate hache l'index : lancer la gate sans `git add` rend un `PASS (recu existant)` sur l'ancien arbre, qui ne vaut rien pour le commit à venir. The verdict rule is mechanical, but it binds the `reviewer`, not the gate: the prompt asks for a `BLOCK` if and only if at least one finding is classified `bloquant`, and the gate blocks **any** `BLOCK`, printing the incoherence when no finding is classified `bloquant` (that case is a broken rule, not a pass). `scripts/test-review-gate-verdict.sh` covers the verdict parser; a timeout prints `revue expiree` and blocks. The default timeout is 1800 s (`REVIEW_GATE_TIMEOUT`), aligned with the `git-writer` wrapper. When an attempt returns no verdict (empty output, invalid JSON, missing `REVIEW_GATE` line), the gate retries once (`REVIEW_GATE_RETRY`, default `1`; `0` disables) after 2 s, then fails closed. A present verdict ends the loop: a `BLOCK` is never replayed, and a `PASS` with a non-zero exit code or invalid JSON is refused, with no receipt. After the last attempt it writes `.review-gate/last.json` (`{verdict, hash, session, at, attempts, delta, reported}`), which is git-ignored and never committed; `reported` porte le verdict annoncé par le modèle quand la gate l'a refusé. CI does not run the gate — the `Review gate` job recomputes the diff hash and checks the committed receipt (ADR-0026). Since 0.11.7 the gate also joins a second file holding the delta since the previous receipt, in `precommit` and only when that receipt carries a blob map and a path has changed; without those conditions (`range`, no previous receipt, no changed path) it joins just the full diff and the risks file (ADR-0029).
 - **Review gate settings**: the gate is parameterised: six environment settings under one contract — a variable left unset reproduces the default, while a variable set but empty fails closed, exactly like an invalid value. `REVIEW_GATE_AGENT` (`reviewer`) picks the agent; `REVIEW_GATE_VERDICT` (`REVIEW_GATE`) is the verdict marker read on the last non-empty line and written into the prompt; `REVIEW_GATE_PROMPT` (unset: the built-in prompt) is a file whose content replaces the prompt body, while the delta note and the verdict line stay generated by the gate; `REVIEW_GATE_RISKS` (the shipped `review-gate-risks.txt`) names the joined risks file, and `none` joins none and requires none; `REVIEW_GATE_RECEIPT_DIR` (`.review-gate`, a relative path without `..`) is the receipt directory, and every derived use follows it; `REVIEW_GATE_NO_STAGE` (`0`) at `1` never stages the receipt. An empty or invalid agent or marker, an empty, absolute or `..` receipt directory, an empty `REVIEW_GATE_NO_STAGE` or a value other than `0`/`1`, and an empty or unreadable prompt or risks file all fail closed before any model call. On success the gate also prints the bare `<marker>: PASS` line.
-- **Memory commit gate**: `memory-writer` runs the same gate before committing, with `docs-checker`, the marker `DOC_CHECK`, the prompt `/etc/review-gate-docs-prompt.txt` (the gate appends the verdict instruction), no risks file, and a receipt under `.git/doccheck` with `REVIEW_GATE_NO_STAGE=1`, so the receipt is never staged or committed. The gate runs when the staged diff modifies `MEMORY/INDEX.md`, `EXPLOITATION.md`, or `PLAN-ADDON.md` when a hunk touches §2 or §3 — section bounds are read in both the index and HEAD, and anything the script cannot analyse also gates (fail closed). A commit confined to `MEMORY/eval/**` or `MEMORY/QUESTIONS.md` is not gated. A non-zero gate or output without `DOC_CHECK: PASS` stops before the commit with a clear message and leaves the index staged. Cost: one gate invocation, up to two model passes when no verdict comes back, on those commits only. `--dry-run` prints the exact gate command without running it.
+- **Memory commit gate**: `memory-writer` runs the same gate before committing, with `docs-checker`, the marker `DOC_CHECK`, the prompt `/etc/review-gate-docs-prompt.txt` (the gate appends the verdict instruction), no risks file, and a receipt under `.git/doccheck` with `REVIEW_GATE_NO_STAGE=1`, so the receipt is never staged or committed. The gate runs when the staged diff modifies `MEMORY/INDEX.md`, `EXPLOITATION.md`, or `PLAN-ADDON.md` when a hunk touches §2 or §3 — section bounds are read in both the index and HEAD, and anything the script cannot analyse also gates (fail closed). A commit confined to `MEMORY/eval/**` or `MEMORY/QUESTIONS.md` is not gated. A non-zero gate or output without `DOC_CHECK: PASS` stops before the commit with a clear message; the EXIT trap `unstage_on_exit` unstages the paths it had staged (`git restore --staged -- <path>` per path, then reads the index back and warns on stderr if any remains), so the next call is not refused by `check_index_clean` (`memory-writer.sh:534-598`, ADR-0041); the cleanup does not change the exit code. Cost: one gate invocation, up to two model passes when no verdict comes back, on those commits only. `--dry-run` prints the exact gate command without running it.
 - **Backups**: HA backups include the app data (`/data`), hence OpenCode sessions and configuration.
 
 ## Troubleshooting

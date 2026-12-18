@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.12.0
+
+- **Troisième app `opencode_vscode_famille`** : même image et même version,
+  profil famille sans accès Home Assistant — aucun montage `/config` ni
+  `/share`, pas de tunnel VS Code ni de MCP ; `family_mode`,
+  `atelier_agent_enabled` obligatoire, agent par défaut forcé à `atelier` (seul
+  agent livré ; `plan` et `explore` désactivés), workspace `/data/atelier`
+  (un dossier par compte), service OpenCode sur `127.0.0.1:4096`, portail sur
+  `portal_port` (4097). Les workflows et contrôles de version connaissent la
+  troisième app (versions, schéma, copies du CHANGELOG, rafraîchissements).
+  ADR: 0048.
+- **Wrappers `atelier` sans argument** : demande JSON dans le dossier de
+  session (`.atelier-request.json`, 2 Mio ; `.atelier-web-request.json`,
+  64 Kio), validée par `jq` avant Node puis déplacée/consommée ; création
+  `pptx` (PptxGenJS 4.0.1 épinglé), `chart`, `image` et `html`, rendu Chromium
+  sans JavaScript ni réseau (CSP `default-src 'none'`), accès web par
+  Cloudflare for Families (`1.1.1.3` / `1.0.0.3`), adresses publiques
+  uniquement, connexion épinglée, redirections revalidées, SafeSearch forcé
+  sur DuckDuckGo Lite ; `webfetch`/`websearch` refusés. ADR: 0049.
+- **Portail famille** : comptes `admin` (amorcé par `portal_admin_password`)
+  et membres à créer dans `/admin` (`lea`, `tom`, `maman` sur l'installation),
+  mots de passe scrypt, TOTP obligatoire avec 10 codes de secours à usage
+  unique, verrouillage par compte et par socket, sessions serveur/CSRF/Origine,
+  une session OpenCode par compte (agent `atelier` et dossier imposés), aucune
+  route de relais de l'API, admin lisant toutes les sessions et tous les
+  fichiers, galerie par personne (`O_NOFOLLOW`/`fstat`), journal
+  `/data/portal/auth.log`, PWA. ADR: 0050.
+- **`username: "opencode"` dans la configuration OpenCode générée** : clé
+  racine écrite par `run.sh` pour tous les profils, prérequis de la bascule
+  OpenCode 2.6.x pour les clients API Basic (`opencode-client`,
+  `opencode_assist`, `family-portal`), sans effet sur le pin 2.5.1. L'agent
+  `atelier` n'est fusionné qu'en mode famille. ADR: 0051.
+- **`Accept: application/json` sur les appels API** : en-tête ajouté aux appels
+  d'`opencode_assist` (`api.py`, `config_flow.py`) et déjà porté par le portail
+  famille, second prérequis OpenCode 2.6.x ; test hermétique
+  `scripts/test-assist-accept-header.py` exécuté en CI et assertion d'en-têtes
+  dans `scripts/test-family-portal.mjs`. Le composant HA n'étant pas dans
+  l'image, il doit être **redéployé** (`deploy/install-assist.sh` puis
+  redémarrage HA) avant la bascule 2.6.3. ADR: 0051.
+
 ## 0.11.27
 
 - **`playwright` élargi aux captures visuelles locales** : le wrapper

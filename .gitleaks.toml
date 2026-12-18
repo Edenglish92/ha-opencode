@@ -1,0 +1,10 @@
+# Gitleaks configuration: default rules stay enabled; the only allowlisted
+# path is the review-gate receipt directory. Those files carry a diff hash, a
+# reviewer session id and a verdict (and optionally a blob map of hashes), never
+# a secret, so they are excluded by path and nothing else is allowlisted.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Review gate receipts: diff hashes, session ids and verdict only, no secrets"
+paths = ['''^\.review-gate/''']

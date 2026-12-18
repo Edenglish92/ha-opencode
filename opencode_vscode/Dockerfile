@@ -92,27 +92,36 @@ RUN set -eux; \
 # Playwright epingle et Chromium avec ses dependances systeme, dans l'image.
 # Navigateurs sous /opt/ms-playwright (PLAYWRIGHT_BROWSERS_PATH, pose par le
 # wrapper /etc/playwright-capture.sh) ; module resolu depuis /share/opencode/...
-# par un lien /node_modules -> /opt/playwright/node_modules. La verification
-# de build part de /tmp (hors /share) et echoue si playwright ne se charge pas
-# ou si Chromium manque.
+# par un lien /node_modules -> /opt/playwright/node_modules. PptxGenJS (agent
+# atelier, presentations PPTX) est installe dans le meme appel npm et resolu
+# par le meme lien ; version 4.0.1 verifiee sur le registre npm le 18/12/2026.
+# La verification de build part de /tmp (hors /share) et echoue si playwright,
+# PptxGenJS ou Chromium manquent.
 ARG PLAYWRIGHT_VERSION=1.66.0
+ARG PPTXGENJS_VERSION=4.0.1
 # hadolint ignore=DL3008,DL3016
 RUN set -eux; \
     mkdir -p /opt/playwright; \
-    npm install --prefix /opt/playwright --no-audit --no-fund "playwright@${PLAYWRIGHT_VERSION}"; \
+    npm install --prefix /opt/playwright --no-audit --no-fund "playwright@${PLAYWRIGHT_VERSION}" "pptxgenjs@${PPTXGENJS_VERSION}"; \
     PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright /opt/playwright/node_modules/.bin/playwright install --with-deps chromium; \
     rm -rf /var/lib/apt/lists/* /root/.npm /root/.cache; \
     ln -s /opt/playwright/node_modules /node_modules; \
     printf '%s\n' \
       "import { chromium } from 'playwright';" \
+      "import PptxGenJS from 'pptxgenjs';" \
       "import fs from 'node:fs';" \
       "const p = chromium.executablePath();" \
       "if (!fs.existsSync(p)) { console.error('Chromium introuvable: ' + p); process.exit(1); }" \
-      "console.log('playwright OK; chromium ' + p);" \
+      "const pptx = new PptxGenJS();" \
+      "const slide = pptx.addSlide();" \
+      "slide.addText('ok', { x: 1, y: 1, w: 2, h: 1 });" \
+      "await pptx.writeFile({ fileName: '/tmp/check-pptxgenjs.pptx' });" \
+      "if (!fs.existsSync('/tmp/check-pptxgenjs.pptx') || fs.statSync('/tmp/check-pptxgenjs.pptx').size === 0) { console.error('pptxgenjs: fichier vide'); process.exit(1); }" \
+      "console.log('playwright OK; chromium ' + p + '; pptxgenjs OK');" \
       > /tmp/check-playwright.mjs; \
     PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright node /tmp/check-playwright.mjs; \
     /opt/playwright/node_modules/.bin/playwright --version; \
-    rm -f /tmp/check-playwright.mjs
+    rm -f /tmp/check-playwright.mjs /tmp/check-pptxgenjs.pptx
 
 COPY config/assist-agent.json /etc/assist-agent.json
 COPY config/retrieval-agent.json /etc/retrieval-agent.json
@@ -125,16 +134,26 @@ COPY config/github-writer-agent.json /etc/github-writer-agent.json
 COPY config/docs-checker-agent.json /etc/docs-checker-agent.json
 COPY config/memory-writer-agent.json /etc/memory-writer-agent.json
 COPY config/playwright-agent.json /etc/playwright-agent.json
+COPY config/atelier-agent.json /etc/atelier-agent.json
 COPY github-api.sh /etc/github-api.sh
 COPY git-writer.sh /etc/git-writer.sh
 COPY memory-writer.sh /etc/memory-writer.sh
 COPY playwright-capture.sh /etc/playwright-capture.sh
 COPY playwright-capture.mjs /etc/playwright-capture.mjs
 RUN node --check /etc/playwright-capture.mjs
+COPY atelier-create.sh /etc/atelier-create.sh
+COPY atelier-create.mjs /etc/atelier-create.mjs
+COPY atelier-web.sh /etc/atelier-web.sh
+COPY atelier-web.mjs /etc/atelier-web.mjs
+COPY family-portal.mjs /etc/family-portal.mjs
+COPY family-portal/ /etc/family-portal/
+RUN node --check /etc/atelier-create.mjs \
+    && node --check /etc/atelier-web.mjs \
+    && node --check /etc/family-portal.mjs
 COPY review-gate.sh /etc/review-gate.sh
 COPY review-gate-risks.txt /etc/review-gate-risks.txt
 COPY review-gate-docs-prompt.txt /etc/review-gate-docs-prompt.txt
 COPY run.sh /run.sh
-RUN chmod +x /run.sh /etc/git-writer.sh /etc/memory-writer.sh /etc/github-api.sh /etc/playwright-capture.sh /etc/review-gate.sh
+RUN chmod +x /run.sh /etc/git-writer.sh /etc/memory-writer.sh /etc/github-api.sh /etc/playwright-capture.sh /etc/review-gate.sh /etc/atelier-create.sh /etc/atelier-web.sh
 
 CMD ["/run.sh"]

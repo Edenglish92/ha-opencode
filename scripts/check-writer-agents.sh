@@ -62,6 +62,7 @@ pw=opencode_vscode/config/playwright-agent.json
 rv=opencode_vscode/config/reviewer-agent.json
 orch=opencode_vscode/config/orchestrator-agent.json
 coder=opencode_vscode/config/coder-agent.json
+atelier=opencode_vscode/config/atelier-agent.json
 fail=0
 
 err() {
@@ -143,7 +144,7 @@ expect_read_effect() {
   [ "$got" = "$want" ] || err "$label: '$path' -> $got (attendu $want)"
 }
 
-for f in "$gw" "$gh" "$mw" "$dc" "$pw" "$rv" "$orch" "$coder"; do
+for f in "$gw" "$gh" "$mw" "$dc" "$pw" "$rv" "$orch" "$coder" "$atelier"; do
   if [ ! -f "$f" ]; then
     err "$f absent"
   elif ! jq -e . "$f" >/dev/null 2>&1; then
@@ -425,6 +426,8 @@ if [ "$fail" -eq 0 ]; then
     || err "config.yaml: memory_writer_agent_enabled n'est pas true"
   grep -Eq '^[[:space:]]*memory_writer_agent_enabled:[[:space:]]*false[[:space:]]*$' opencode_vscode_ro/config.yaml \
     || err "config.yaml ro: memory_writer_agent_enabled n'est pas false"
+  grep -Eq '^[[:space:]]*memory_writer_agent_enabled:[[:space:]]*false[[:space:]]*$' opencode_vscode_famille/config.yaml \
+    || err "config.yaml famille: memory_writer_agent_enabled n'est pas false"
 
   # --- builtin_agents : option et fusion run.sh ---------------------------
   # Meme valeur par defaut dans les deux profils : la configuration livree est
@@ -1083,8 +1086,10 @@ if [ "$fail" -eq 0 ]; then
 
   # --- --push retire de la documentation ----------------------------------
   for doc in docs/adr/0024-git-github-writers.md opencode_vscode/DOCS.md \
-             opencode_vscode_ro/DOCS.md README.md \
-             CHANGELOG.md opencode_vscode/CHANGELOG.md opencode_vscode_ro/CHANGELOG.md; do
+             opencode_vscode_ro/DOCS.md \
+             opencode_vscode_famille/DOCS.md opencode_vscode_famille/README.md README.md \
+             CHANGELOG.md opencode_vscode/CHANGELOG.md opencode_vscode_ro/CHANGELOG.md \
+             opencode_vscode_famille/CHANGELOG.md; do
     if grep -Fq -- '--push' "$doc"; then
       err "$doc: --push encore documente"
     fi
@@ -1144,8 +1149,74 @@ if [ "$fail" -eq 0 ]; then
   # 0.11.6 : l'effort de raisonnement est porte par le modele (`#low`), pas par
   # une option d'app. Une option agent_reasoning_effort serait un second reglage
   # concurrent, qui pourrait contredire le modele du reviewer.
-  if grep -q 'agent_reasoning_effort' opencode_vscode/config.yaml opencode_vscode_ro/config.yaml; then
+  if grep -q 'agent_reasoning_effort' opencode_vscode/config.yaml opencode_vscode_ro/config.yaml opencode_vscode_famille/config.yaml; then
     err "config.yaml: option agent_reasoning_effort presente"
+  fi
+
+  # --- atelier : agent du profil famille, wrapper unique ------------------
+  jq -e '.mode == "primary"' "$atelier" >/dev/null \
+    || err "atelier: mode primary attendu"
+  jq -e '.steps == 20' "$atelier" >/dev/null \
+    || err "atelier: steps 20 attendu"
+  jq -e '.permissions[0] == {"action":"*","resource":"*","effect":"deny"}' "$atelier" >/dev/null \
+    || err "atelier: deny global absent en tete"
+  jq -e '[.permissions[] | select(.action == "shell" and .effect == "allow")] | length == 2' "$atelier" >/dev/null \
+    || err "atelier: deux shell allow exacts attendus"
+  jq -e '[.permissions[] | select(.action == "shell" and .effect == "allow") | .resource] == ["/etc/atelier-create.sh", "/etc/atelier-web.sh"]' "$atelier" >/dev/null \
+    || err "atelier: shell allow attendus dans l'ordre /etc/atelier-create.sh puis /etc/atelier-web.sh"
+  jq -e '[.permissions[] | select(.action == "shell" and .effect == "allow" and (.resource | contains("*")))] | length == 0' "$atelier" >/dev/null \
+    || err "atelier: le shell allow contient encore un wildcard"
+  jq -e 'any(.permissions[]; .action == "webfetch" and .resource == "*" and .effect == "deny")' "$atelier" >/dev/null \
+    || err "atelier: deny webfetch * absent"
+  jq -e 'any(.permissions[]; .action == "websearch" and .resource == "*" and .effect == "deny")' "$atelier" >/dev/null \
+    || err "atelier: deny websearch * absent"
+  jq -e '[.permissions[] | select(.effect == "allow" and (.action == "webfetch" or .action == "websearch" or .action == "skill" or .action == "subagent" or (.action | startswith("ha-mcp_"))))] | length == 0' "$atelier" >/dev/null \
+    || err "atelier: allow web/skill/subagent/MCP present"
+  jq -e 'any(.permissions[]; .action == "read" and .effect == "deny" and .resource == "/*")' "$atelier" >/dev/null \
+    || err "atelier: deny read /* absent"
+  jq -e 'any(.permissions[]; .action == "glob" and .effect == "deny" and .resource == "/*")' "$atelier" >/dev/null \
+    || err "atelier: deny glob /* absent"
+  jq -e 'any(.permissions[]; .action == "edit" and .effect == "deny" and .resource == "/*")' "$atelier" >/dev/null \
+    || err "atelier: deny edit /* absent"
+  jq -e '[.permissions[] | select(.action == "external_directory")] | length == 0' "$atelier" >/dev/null \
+    || err "atelier: external_directory encore present"
+  jq -e '[.permissions[] | select((.action == "read" or .action == "glob" or .action == "edit") and .resource == "/data/atelier/*" and .effect == "allow")] | length == 0' "$atelier" >/dev/null \
+    || err "atelier: allow absolu /data/atelier/* encore present"
+  expect_read_effect "$atelier" "image.png" allow "atelier relatif image.png"
+  expect_read_effect "$atelier" ".atelier-request.json" allow "atelier relatif .atelier-request.json"
+  expect_read_effect "$atelier" "/data/atelier/lea/x" deny "atelier absolu /data/atelier/lea/x"
+  expect_read_effect "$atelier" "/data/atelier/tom/x" deny "atelier absolu /data/atelier/tom/x"
+  expect_read_effect "$atelier" "../options.json" deny "atelier traversee ../options.json"
+  if grep -Fq '{action:"read", resource:"/data/atelier/*", effect:"allow"}' opencode_vscode/run.sh; then
+    err "run.sh: allow racine /data/atelier/* encore emis en mode famille"
+  fi
+  grep -Fq '{action:"read",  resource:"/data/atelier/*"},' opencode_vscode/run.sh \
+    || err "run.sh: entree managed_rules /data/atelier/* absente"
+  grep -Fq '{action:"edit",  resource:"/data/atelier/*"},' opencode_vscode/run.sh \
+    || err "run.sh: entree managed_rules edit /data/atelier/* absente"
+  expect_effect "$atelier" '/etc/atelier-create.sh' allow "atelier wrapper"
+  expect_effect "$atelier" '/etc/atelier-create.sh foo' deny "atelier wrapper argument ajoute"
+  expect_effect "$atelier" '/etc/atelier-create.sh ; cat /data/options.json' deny "atelier wrapper suffixe ; cat"
+  expect_effect "$atelier" '/etc/atelier-create.sh && ls' deny "atelier wrapper suffixe && ls"
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  expect_effect "$atelier" '/etc/atelier-create.sh $(cat /data/options.json)' deny "atelier wrapper substitution"
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  expect_effect "$atelier" '/etc/atelier-create.sh `id`' deny "atelier wrapper backtick"
+  expect_effect "$atelier" '/etc/atelier-create.sh > /data/options.json' deny "atelier wrapper redirection"
+  expect_effect "$atelier" '/etc/atelier-web.sh' allow "atelier wrapper web"
+  expect_effect "$atelier" '/etc/atelier-web.sh foo' deny "atelier wrapper web argument ajoute"
+  expect_effect "$atelier" '/etc/atelier-web.sh ; cat /data/options.json' deny "atelier wrapper web suffixe ; cat"
+  expect_effect "$atelier" '/etc/atelier-web.sh && ls' deny "atelier wrapper web suffixe && ls"
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  expect_effect "$atelier" '/etc/atelier-web.sh $(cat /data/options.json)' deny "atelier wrapper web substitution"
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  expect_effect "$atelier" '/etc/atelier-web.sh `id`' deny "atelier wrapper web backtick"
+  expect_effect "$atelier" '/etc/atelier-web.sh > /data/options.json' deny "atelier wrapper web redirection"
+  expect_effect "$atelier" 'cat /data/options.json' deny "atelier cat direct"
+  grep -Fq 'DEFAULT_AGENT_OPT="atelier"' opencode_vscode/run.sh \
+    || err "run.sh: forcage DEFAULT_AGENT_OPT atelier en mode famille absent"
+  if grep -q 'default_agent' opencode_vscode_famille/config.yaml; then
+    err "config.yaml famille: option ou schema default_agent encore present"
   fi
 fi
 
