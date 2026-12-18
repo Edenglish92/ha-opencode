@@ -854,9 +854,7 @@ test('membres : admin seul, 403 admin, OpenCode impose agent/dossier, sessions e
       const csrf = extractCsrf(appPage.text);
       const res = await lea.request(route, {
         method,
-        ...(method === 'POST'
-          ? { form: { _csrf: csrf, username: 'x', password: 'motdepasse-1234' } }
-          : {}),
+        ...(method === 'POST' ? { form: { _csrf: csrf } } : {}),
       });
       assert.equal(res.status, 403, `membre sur ${method} ${route} doit recevoir 403`);
     }
