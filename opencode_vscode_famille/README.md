@@ -11,7 +11,7 @@ portal on port `4097` (browser access HTTPS only, through the Cloudflare route).
   plus member accounts created from `/admin` (in practice `lea`, `tom`,
   `maman`). Passwords are hashed with scrypt; TOTP is mandatory at first login
   and comes with 10 one-time backup codes
-  (`opencode_vscode/family-portal.mjs:1502-1545,3063-3098,326-376`).
+  (`opencode_vscode/family-portal.mjs:1548-1591,3241-3276,326-376`).
 - **Several discussions per person** — each account keeps persisted discussion
   threads (up to 20), each with its own OpenCode session (created immediately by
   `POST /api/me/threads`, or on the first prompt for a legacy/default thread
@@ -20,24 +20,30 @@ portal on port `4097` (browser access HTTPS only, through the Cloudflare route).
   keeps the session and resumes by reloading OpenCode history), thread history
   reloaded from OpenCode when a thread is reopened, titles followed from
   OpenCode with a manual rename when wanted, and the admin reads every
-  account's threads
-  (`opencode_vscode/family-portal.mjs:33-38,2399-2417,2515-2607,2763-2824,3533-3580,4113-4171`).
+  account's threads; a turn ending without assistant text shows the warning
+  « L'agent s'est arrêté sans répondre (limite d'étapes ou outil bloqué).
+  Reformulez ou simplifiez la demande. » instead of staying silent, recovery
+  and warning hydration are bounded (session probe, `warningSettled`,
+  `recoveryMaxProbes`), and a new session resets the thread state
+  (`opencode_vscode/family-portal.mjs:565-605,1421-1424,2445-2472,2595-2767,2923-2993,3680-3683,3708-3755,4288-4346`).
 - **Attachments** — `/app` can join up to 3 images (`.png`, `.jpg`, `.jpeg`,
   `.webp`, `.gif`) or text documents (`.txt`, `.md`, `.csv`) per message; each
   file is validated (extension + magic bytes/UTF-8, 5 Mio max, account quota
   100 `upload-*` files or 100 Mio, one upload in flight) and stored under
   `upload-<16 hex>.<ext>` in `/data/atelier/<compte>`
-  (`opencode_vscode/family-portal.mjs:66-70,230-318,2016-2062,2064-2100,3692-3808`).
+  (`opencode_vscode/family-portal.mjs:66-70,230-318,2062-2108,2110-2146,3867-3983`).
 - **Per-person gallery** — `/app/files` lists the account's `.pptx`, `.png`,
   `.svg`, `.html`, `.jpg`, `.jpeg`, `.webp` and `.gif` files (uploaded raster
   images included; `.txt/.md/.csv` attachments stay outside the gallery); the
   admin sees every account's files
-  (`opencode_vscode/family-portal.mjs:115-125,1887-1895,2160-2263`).
+  (`opencode_vscode/family-portal.mjs:115-125,1933-1941,2206-2309`).
 - **Creation and filtered web** — the agent calls only two argument-free
   wrappers: `/etc/atelier-create.sh` (laid-out PPTX, charts, images, structured
   HTML and local PNG previews) and `/etc/atelier-web.sh` (HTTPS fetch and search
-  through Cloudflare for Families DNS, SafeSearch forced)
-  (`opencode_vscode/config/atelier-agent.json:184-187`,
+  through Cloudflare for Families DNS, SafeSearch forced), with a 45-step budget
+  and a « Budget d'étapes (impératif) » prompt section (2 web calls max, exact
+  request file names, no identical retry, always finish with text)
+  (`opencode_vscode/config/atelier-agent.json:4,184-189`,
   `opencode_vscode/atelier-create.sh:359-374`, `opencode_vscode/atelier-web.sh:117-132`,
   `opencode_vscode/atelier-web.mjs:45,754`).
 - **Installable PWA** — manifest, icons and a static-only service worker
@@ -56,7 +62,7 @@ portal on port `4097` (browser access HTTPS only, through the Cloudflare route).
 4. Start the app, open the **HTTPS** Cloudflare route you created for the
    container on port `4097`, e.g. `https://famille.orcel.org` (browser access
    is HTTPS only: cookies are `Secure`, `secureCookies: true` at
-   `opencode_vscode/family-portal.mjs:4696`; direct HTTP is not supported),
+   `opencode_vscode/family-portal.mjs:4871`; direct HTTP is not supported),
    log in as `admin`, enrol TOTP and store the 10 backup codes, then create the
    member accounts (password ≥ 12 characters).
 5. Members log in, enrol TOTP once and land on `/app`.

@@ -562,6 +562,48 @@ function messagesHaveAssistantReply(messages) {
   return false;
 }
 
+// Un tour peut se terminer sans texte assistant (limite d'etapes atteinte ou
+// outil bloque) : l'utilisateur verrait sinon « Pret. » sans explication.
+const NO_REPLY_WARNING =
+  "L'agent s'est arrêté sans répondre (limite d'étapes ou outil bloqué). Reformulez ou simplifiez la demande.";
+
+// Fil dont le dernier message user n'a pas encore de reponse assistant.
+function messagesAwaitAssistantReply(messages) {
+  if (!Array.isArray(messages) || messages.length === 0) return false;
+  const hasUser = messages.some((message) => message && message.role === 'user');
+  return hasUser && !messagesHaveAssistantReply(messages);
+}
+
+// OpenCode 2.6.4 (Session.Info) : time.busy / time.idle sont des dates
+// (epoch ms ou ISO). Une session travaille quand time.busy existe et est
+// posterieur a time.idle, ou quand time.idle est absent ; c'est le critere
+// utilise par les clients OpenCode. Retourne true (occupee), false (au repos)
+// ou null (etat indeterminable).
+function toEpochMs(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value < 1e11 ? value * 1000 : value;
+  }
+  if (typeof value === 'string' && value.trim()) {
+    const numeric = Number(value);
+    if (Number.isFinite(numeric)) return numeric < 1e11 ? numeric * 1000 : numeric;
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function sessionBusyFromInfo(info) {
+  if (!info || typeof info !== 'object') return null;
+  const time = info.time;
+  if (!time || typeof time !== 'object') return null;
+  if (time.busy === undefined || time.busy === null) return false;
+  if (time.idle === undefined || time.idle === null) return true;
+  const busy = toEpochMs(time.busy);
+  const idle = toEpochMs(time.idle);
+  if (busy === null || idle === null) return null;
+  return busy > idle;
+}
+
 function extractOpencodeTitle(data) {
   const candidates = [
     data?.title,
@@ -1376,6 +1418,10 @@ export function createPortal(options = {}) {
   // memoire par fil pour ne pas marteler OpenCode au polling.
   const historyTimeoutMs = isPositiveInt(options.historyTimeoutMs, DEFAULT_HISTORY_TIMEOUT_MS);
   const historyRefreshMs = isPositiveInt(options.historyRefreshMs, DEFAULT_HISTORY_REFRESH_MS);
+  // Borne de la reprise quand l'etat "occupee" de la session reste
+  // indeterminable (GET /api/session/<id> en erreur) : au-dela, on arrete
+  // d'attendre et on affiche l'avertissement plutot qu'un attente infinie.
+  const recoveryMaxProbes = isPositiveInt(options.recoveryMaxProbes, 30);
   const busyRetries = Number.isInteger(options.busyRetries) && options.busyRetries >= 0
     ? options.busyRetries
     : 2;
@@ -2396,6 +2442,16 @@ export function createPortal(options = {}) {
     return runtime;
   }
 
+  function resetThreadRuntimeState(state) {
+    state.messages = [];
+    state.lastError = null;
+    state.recovering = false;
+    state.historyUnavailable = false;
+    state.recoveryUnknownProbes = 0;
+    state.warningSettled = false;
+    state.warningUnknownProbes = 0;
+  }
+
   function getThreadRuntime(username, threadId) {
     const runtime = getAccountRuntime(username);
     let state = runtime.threads.get(threadId);
@@ -2405,6 +2461,9 @@ export function createPortal(options = {}) {
         lastError: null,
         recovering: false,
         historyUnavailable: false,
+        recoveryUnknownProbes: 0,
+        warningSettled: false,
+        warningUnknownProbes: 0,
         generation: 0,
       };
       runtime.threads.set(threadId, state);
@@ -2495,6 +2554,27 @@ export function createPortal(options = {}) {
     });
   }
 
+  async function fetchOpencodeSessionBusy(sessionId, timeoutMs) {
+    const options = {};
+    if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+      options.timeoutMs = Math.max(1, Math.min(opencodeRequestTimeoutMs, timeoutMs));
+    }
+    try {
+      const payload = await opencodeRequest(
+        'GET',
+        `/api/session/${encodeURIComponent(sessionId)}`,
+        options,
+      );
+      const info =
+        payload && typeof payload === 'object' && payload.data && typeof payload.data === 'object'
+          ? payload.data
+          : payload;
+      return sessionBusyFromInfo(info);
+    } catch {
+      return null;
+    }
+  }
+
   async function fetchOpencodeMessages(sessionId, limit = 50, timeoutMs, sessionGone = false) {
     const options = {};
     if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
@@ -2522,7 +2602,19 @@ export function createPortal(options = {}) {
     if (isThreadBusy(username, thread.id)) return;
     const messages = Array.isArray(state.messages) ? state.messages : [];
     const recovering = state.recovering === true;
-    if (messages.length > 0 && !recovering) return;
+    // Un fil qui ne porte que l'avertissement "sans reponse" (dernier message
+    // user sans reponse assistant, fil libre) continue a etre reinterroge au
+    // rythme du TTL : la vraie reponse arrivee plus tard doit etre recuperee.
+    const waitingWarning =
+      !recovering &&
+      state.lastError === NO_REPLY_WARNING &&
+      messagesAwaitAssistantReply(messages);
+    if (messages.length > 0 && !recovering) {
+      if (!waitingWarning) return;
+      // Session deja constatee au repos sans reponse assistant : plus aucune
+      // relecture periodique (l'avertissement reste affiche).
+      if (state.warningSettled === true) return;
+    }
     const key = historyKey(username, thread.id);
     const existing = historyInFlight.get(key);
     if (existing) {
@@ -2539,6 +2631,31 @@ export function createPortal(options = {}) {
     const sessionId = thread.opencodeSessionId;
     const startGeneration = Number.isInteger(state.generation) ? state.generation : 0;
     const task = (async () => {
+      const wasRecovering = state.recovering === true;
+      const wasWaitingWarning = waitingWarning;
+      const needsProbe = wasRecovering || wasWaitingWarning;
+      let sessionBusy = null;
+      let unknownProbes = 0;
+      let probeExhausted = false;
+      if (needsProbe) {
+        const counterField = wasRecovering ? 'recoveryUnknownProbes' : 'warningUnknownProbes';
+        unknownProbes = Number.isInteger(state[counterField]) ? state[counterField] : 0;
+        if (unknownProbes >= recoveryMaxProbes) {
+          probeExhausted = true;
+        } else {
+          // Sonde d'abord : la lecture des messages qui suit est posterieure
+          // a la sonde, donc une reponse arrivee juste avant la sonde est vue
+          // et ne declenche jamais l'avertissement sur un instantane perime.
+          sessionBusy = await fetchOpencodeSessionBusy(
+            sessionId,
+            Math.min(opencodeRequestTimeoutMs, historyTimeoutMs),
+          );
+          if (sessionBusy === null) {
+            unknownProbes += 1;
+            if (unknownProbes >= recoveryMaxProbes) probeExhausted = true;
+          }
+        }
+      }
       let fetched = null;
       let error = null;
       try {
@@ -2553,11 +2670,10 @@ export function createPortal(options = {}) {
       }
       historyInFlight.delete(key);
       historyAttempts.set(key, Date.now());
-      // Course avec un tour demarre pendant l'appel : ne jamais ecraser le
+      // Course avec un tour demarre pendant les appels : ne jamais ecraser le
       // message utilisateur pousse ni l'etat/erreur du tour en cours.
-      const sameThread = findThreadById(account, thread.id) === thread;
       const safeToApply =
-        sameThread &&
+        findThreadById(account, thread.id) === thread &&
         thread.opencodeSessionId === sessionId &&
         !isThreadBusy(username, thread.id) &&
         (Number.isInteger(state.generation) ? state.generation : 0) === startGeneration;
@@ -2566,9 +2682,7 @@ export function createPortal(options = {}) {
         if (error instanceof OpencodeError && error.kind === 'gone') {
           const dropped = clearThreadSessionMapping(account, thread);
           deleteOpencodeSessionBestEffort(dropped);
-          state.messages = [];
-          state.recovering = false;
-          state.historyUnavailable = false;
+          resetThreadRuntimeState(state);
           state.lastError = taskErrorMessage(error);
           touchThreadState(state);
           historyAttempts.delete(key);
@@ -2582,21 +2696,67 @@ export function createPortal(options = {}) {
       }
       if (!safeToApply) return;
       const list = Array.isArray(fetched) ? fetched : [];
-      const wasRecovering = state.recovering === true;
       if (state.historyUnavailable !== false) state.historyUnavailable = false;
-      if (list.length > 0) {
-        state.messages = list;
-        if (wasRecovering) {
-          if (messagesHaveAssistantReply(list)) {
-            state.recovering = false;
-            state.lastError = null;
-          }
-        } else {
+      if (messagesHaveAssistantReply(list)) {
+        // Reponse assistant presente : elle remplace le fil et efface
+        // l'avertissement ou la reprise, jamais l'inverse.
+        if (list.length > 0) state.messages = list;
+        state.recovering = false;
+        state.lastError = null;
+        state.recoveryUnknownProbes = 0;
+        state.warningSettled = false;
+        state.warningUnknownProbes = 0;
+      } else if (wasRecovering) {
+        if (list.length > 0) state.messages = list;
+        if (sessionBusy === false || probeExhausted) {
+          // Session au repos (ou etat indeterminable au-dela de la borne) et
+          // toujours aucune reponse assistant : on conclut une seule fois.
           state.recovering = false;
-          state.lastError = null;
+          state.recoveryUnknownProbes = 0;
+          state.lastError = NO_REPLY_WARNING;
+          state.warningSettled = true;
+          state.warningUnknownProbes = 0;
+        } else if (sessionBusy === null) {
+          state.recoveryUnknownProbes = unknownProbes;
+        } else {
+          state.recoveryUnknownProbes = 0;
         }
-      } else if (!wasRecovering) {
+      } else if (wasWaitingWarning) {
+        if (list.length > 0) state.messages = list;
+        if (sessionBusy === false || probeExhausted) {
+          // Session au repos sans reponse assistant : l'avertissement reste
+          // affiche, plus aucune relecture periodique.
+          state.warningSettled = true;
+          state.warningUnknownProbes = 0;
+          state.recoveryUnknownProbes = 0;
+          if (!state.lastError) state.lastError = NO_REPLY_WARNING;
+        } else if (sessionBusy === null) {
+          state.warningUnknownProbes = unknownProbes;
+        } else {
+          state.warningUnknownProbes = 0;
+        }
+      } else if (list.length > 0) {
+        state.recovering = false;
+        state.recoveryUnknownProbes = 0;
+        state.messages = list;
+        if (messagesAwaitAssistantReply(list)) {
+          // Tour termine sans reponse assistant : expliquer plutot que
+          // laisser un fil muet ; ne pas ecraser une erreur deja posee.
+          if (!state.lastError) state.lastError = NO_REPLY_WARNING;
+          state.warningSettled = false;
+          state.warningUnknownProbes = 0;
+        } else {
+          state.lastError = null;
+          state.warningSettled = false;
+          state.warningUnknownProbes = 0;
+        }
+      } else {
+        // Liste vide sans avertissement en attente : fil reellement vide.
+        state.recovering = false;
         state.messages = [];
+        state.recoveryUnknownProbes = 0;
+        state.warningSettled = false;
+        state.warningUnknownProbes = 0;
       }
       touchThreadState(state);
       // En reprise, on continue a interroger OpenCode (TTL) tant que la liste
@@ -2786,7 +2946,10 @@ export function createPortal(options = {}) {
       if (fetched.length > 0) state.messages = fetched;
       state.recovering = false;
       state.historyUnavailable = false;
-      state.lastError = null;
+      state.recoveryUnknownProbes = 0;
+      state.warningSettled = false;
+      state.warningUnknownProbes = 0;
+      state.lastError = messagesHaveAssistantReply(state.messages) ? null : NO_REPLY_WARNING;
       touchThreadState(state);
       historyAttempts.delete(historyKey(username, threadId));
       try {
@@ -2811,8 +2974,14 @@ export function createPortal(options = {}) {
           deleteOpencodeSessionBestEffort(dropped);
         }
         state.recovering = false;
+        state.warningSettled = false;
+        state.warningUnknownProbes = 0;
+        state.recoveryUnknownProbes = 0;
       } else if (err instanceof OpencodeError && err.kind === 'timeout') {
         state.recovering = true;
+        state.recoveryUnknownProbes = 0;
+        state.warningSettled = false;
+        state.warningUnknownProbes = 0;
       }
       // Un 409 ou une erreur transitoire apres un envoi pendant une reprise
       // conserve l'etat `recovering` tant que la reponse attendue n'est pas la.
@@ -2836,6 +3005,9 @@ export function createPortal(options = {}) {
     const prevLastError = state.lastError;
     const prevRecovering = state.recovering;
     const prevHistoryUnavailable = state.historyUnavailable;
+    const prevRecoveryUnknownProbes = state.recoveryUnknownProbes;
+    const prevWarningSettled = state.warningSettled;
+    const prevWarningUnknownProbes = state.warningUnknownProbes;
     const prevMessagesLength = state.messages.length;
     const prevUpdatedAt = account ? account.updatedAt : undefined;
     const prevMirror = account ? account.opencodeSessionId : undefined;
@@ -2845,6 +3017,9 @@ export function createPortal(options = {}) {
       // Ne pas effacer `recovering` au demarrage : si le prompt echoue en 409
       // ou indisponible, la reponse d'un tour precedent reste a recuperer.
       state.historyUnavailable = false;
+      state.recoveryUnknownProbes = 0;
+      state.warningSettled = false;
+      state.warningUnknownProbes = 0;
       if (firstMessage && thread.titleManual !== true && thread.title === DEFAULT_THREAD_TITLE) {
         thread.title = deriveThreadTitle(text);
       }
@@ -2861,6 +3036,9 @@ export function createPortal(options = {}) {
       state.lastError = prevLastError;
       state.recovering = prevRecovering;
       state.historyUnavailable = prevHistoryUnavailable;
+      state.recoveryUnknownProbes = prevRecoveryUnknownProbes;
+      state.warningSettled = prevWarningSettled;
+      state.warningUnknownProbes = prevWarningUnknownProbes;
       state.messages.length = prevMessagesLength;
       touchThreadState(state);
       thread.title = prevTitle;
@@ -3500,10 +3678,7 @@ export function createPortal(options = {}) {
       const dropped = clearThreadSessionMapping(authed.account, current);
       deleteOpencodeSessionBestEffort(dropped);
       const state = getThreadRuntime(username, current.id);
-      state.messages = [];
-      state.lastError = null;
-      state.recovering = false;
-      state.historyUnavailable = false;
+      resetThreadRuntimeState(state);
       touchThreadState(state);
       historyAttempts.delete(historyKey(username, current.id));
     }

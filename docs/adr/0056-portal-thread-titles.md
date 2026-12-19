@@ -9,7 +9,7 @@
 
 ADR-0054 gave the portal persisted threads whose title was derived from the
 first message (control characters replaced by spaces, whitespace collapsed,
-60 characters maximum, ellipsis included, `family-portal.mjs:62-63,197-206,2848-2850`). The OpenCode server
+60 characters maximum, ellipsis included, `family-portal.mjs:62-63,197-206,3023-3025`). The OpenCode server
 keeps its own agent-generated `title` for each session, exposed by
 `GET /api/session/<id>`, which better summarises a whole conversation. The
 portal may read it only server-side, through the existing `opencodeSessionId`
@@ -31,46 +31,46 @@ OpenCode title must not overwrite on the next refresh.
 `GET /api/session/<id>` with the existing Basic auth and
 `Accept: application/json` headers, capped by
 `min(opencodeRequestTimeoutMs, 3000, remaining budget)`, and returns `{ok,title}`
-(`family-portal.mjs:2609-2626`). `extractOpencodeTitle` accepts the field under
+(`family-portal.mjs:2769-2786`). `extractOpencodeTitle` accepts the field under
 `title`, `data.title`, `data.info.title`, `info.title` or `session.title` and
 cleans it through `cleanThreadTitle` (control characters replaced by spaces,
 whitespace collapsed, empty fallback, 60 characters maximum, ellipsis
-included, `565-579,208-217`). The stored thread keeps `title`; `serializeThread` still
-exposes only `id`, `title`, `createdAt`, `lastAt`, `busy` (`2380-2388`), so no
+included, `607-621,208-217`). The stored thread keeps `title`; `serializeThread` still
+exposes only `id`, `title`, `createdAt`, `lastAt`, `busy` (`2426-2434`), so no
 OpenCode id is exposed by any route or HTML page.
 
 `syncThreadTitle` does nothing when `titleManual === true`, when the thread has
 no `opencodeSessionId`, when OpenCode fails or returns no title, or when the
 thread is no longer in the account; otherwise it updates `thread.title`,
-`updatedAt`, the legacy mirror and saves `accounts.json` (`2628-2647`). Errors
+`updatedAt`, the legacy mirror and saves `accounts.json` (`2788-2807`). Errors
 are swallowed: the previous title (derived or stored) stays as fallback.
 
 ### When titles are refreshed
 
 - After each completed turn: `runPromptTask` awaits `syncThreadTitle` once the
   OpenCode wait and message fetch succeeded, inside a `try/catch` that never
-  turns a title failure into a turn failure (`2763-2824`, call at `2793`).
-- On load and list: `GET /app` (`handleAppGet`, `3346-3383`) and
-  `GET /api/me/threads` (`handleMeThreadsList`, `3515-3531`) call
+  turns a title failure into a turn failure (`2923-2993`, call at `2956`).
+- On load and list: `GET /app` (`handleAppGet`, `3524-3561`) and
+  `GET /api/me/threads` (`handleMeThreadsList`, `3690-3706`) call
   `syncMissingThreadTitles` for non-manual threads whose title is empty,
   `Nouvelle discussion` or the migrated `Discussion`
-  (`threadNeedsTitleSync`, `2649-2657`). Existing threads without
+  (`threadNeedsTitleSync`, `2809-2817`). Existing threads without
   `titleManual` are eligible: the migrated title and the default title are
   picked up immediately, and a legacy derived title is replaced after the
   thread's next completed turn.
 - First-message fallback is unchanged: `startPromptInThread` derives a title
   from the first user message only when the thread is not manual and still has
-  the default title (`2848-2850`).
+  the default title (`3023-3025`).
 
 ### Bounded sync and per-thread backoff
 
 `syncMissingThreadTitles` has a short budget per request: at most
 `TITLE_SYNC_MAX_CALLS = 2` OpenCode title calls and
-`TITLE_SYNC_BUDGET_MS = 800 ms` in total (`71-73,2672-2707`). Each call gets the
-remaining budget as its timeout (`2672-2707`). A failed or empty fetch is
+`TITLE_SYNC_BUDGET_MS = 800 ms` in total (`71-73,2832-2867`). Each call gets the
+remaining budget as its timeout (`2832-2867`). A failed or empty fetch is
 remembered per thread for `TITLE_SYNC_FAILURE_TTL_MS = 60 s` under the key
-`username:thread.id` in `titleSyncFailures` (`2690-2707`); `pruneTitleSyncFailures`
-removes expired entries on every call (`2659-2670`) so the map does not grow
+`username:thread.id` in `titleSyncFailures` (`2850-2867`); `pruneTitleSyncFailures`
+removes expired entries on every call (`2819-2830`) so the map does not grow
 indefinitely. The backoff is strictly per thread: an error on one thread does
 not prevent another thread of the same account or another account from
 syncing (no global error timer). A manual title is not affected.
@@ -79,17 +79,17 @@ time even when OpenCode accepts connections and never responds.
 
 ### Manual rename
 
-Add `POST /api/me/threads/<id>/rename` (`family-portal.mjs:3650-3690`, routing
-`4453-4464`): authenticated, `Origin` and CSRF checked, thread lookup restricted
+Add `POST /api/me/threads/<id>/rename` (`family-portal.mjs:3825-3865`, routing
+`4628-4639`): authenticated, `Origin` and CSRF checked, thread lookup restricted
 to the authenticated account (`404` otherwise). The JSON body carries `title`;
 `normalizeManualThreadTitle` converts non-strings to invalid, replaces control
 characters with spaces, collapses whitespace, trims, and requires 1–60
 characters (`219-228`); an invalid or empty title returns `400` with a clear
-message (`3664-3671`). On success it stores `title`, sets `titleManual: true`,
+message (`3839-3846`). On success it stores `title`, sets `titleManual: true`,
 saves `accounts.json`, logs `thread_rename` without the title, and returns
-`{ok:true,thread}` with the serialized thread (`3672-3689`).
-`normalizeAccountThreads` preserves `titleManual: true` on reload (`2349`), and
-every later OpenCode sync skips the thread (`2629-2636`).
+`{ok:true,thread}` with the serialized thread (`3847-3864`).
+`normalizeAccountThreads` preserves `titleManual: true` on reload (`2395`), and
+every later OpenCode sync skips the thread (`2789-2796`).
 
 ### UI and admin views
 
@@ -101,7 +101,7 @@ HTML is built with `innerHTML`: thread names, titles and errors go through
 `textContent`/`escapeHtml`. Admin pages (`/admin/sessions`,
 `/admin/sessions/<compte>`, `/admin/sessions/<compte>/<fil>`) keep displaying
 the stored titles, read-only, with no rename control
-(`family-portal.mjs:997-1086,4074-4111`).
+(`family-portal.mjs:1039-1128,4249-4286`).
 
 ## Consequences
 

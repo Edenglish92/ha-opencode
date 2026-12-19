@@ -1,0 +1,29 @@
+{
+  "verdict": "PASS",
+  "hash": "1b3382051bd05f30e78ac3378d4e2162ca9b5e83ede23c65f5fe045ac89e5951",
+  "session": "ses_d6f8b77d9ffexPHlzR5wxwVRWx",
+  "agent": "reviewer",
+  "created_at": "2026-12-19T22:42:52Z",
+  "findings": "Aucun défaut réel trouvé dans le delta (logique, cas limites, permissions, versions et documentation cohérents avec le code et l'ADR-0058).\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "fbbfac0b6812d1ee6d06fbe02cc7f1db75fb6fcc",
+    "docs/adr/0055-portal-attachments.md": "da5b6f17a7fd0fcb5d5cc2b44c34bf0c46986cef",
+    "docs/adr/0056-portal-thread-titles.md": "f0d9cbe6cf15a396c8c2cecafefa5d60769c5d8d",
+    "docs/adr/0057-portal-history-timeout.md": "b46b5b67217d948613817590cc1ef37363097585",
+    "docs/adr/0058-atelier-step-budget-no-reply-warning.md": "4402a71ac0a78dcb8be3763246a58929251a8482",
+    "docs/adr/README.md": "0f207744948478e395c8e07d214a510c89699d25",
+    "integrations/opencode_assist/manifest.json": "b64f9c0f275299ca81c12faef0abc8ed7aa36701",
+    "opencode_vscode/CHANGELOG.md": "fbbfac0b6812d1ee6d06fbe02cc7f1db75fb6fcc",
+    "opencode_vscode/config.yaml": "e4a5b8b991f72ba469e7a431a520bdd3119785c4",
+    "opencode_vscode/config/atelier-agent.json": "3a69a5b8989f27a54e4e897291d5541705998da6",
+    "opencode_vscode/family-portal.mjs": "a8e5ec6ec3238fbb46a4863dbebc8db7bbc8ac21",
+    "opencode_vscode_famille/CHANGELOG.md": "fbbfac0b6812d1ee6d06fbe02cc7f1db75fb6fcc",
+    "opencode_vscode_famille/DOCS.md": "c605bef9fdf50b6f59492af83089978f9fe7ae24",
+    "opencode_vscode_famille/README.md": "0aa59a307596c2b284f5f9c4b7bfeb8d7aa82166",
+    "opencode_vscode_famille/config.yaml": "718c8a8409f39abc637adf3ec2f044f5467c1bd7",
+    "opencode_vscode_ro/CHANGELOG.md": "fbbfac0b6812d1ee6d06fbe02cc7f1db75fb6fcc",
+    "opencode_vscode_ro/config.yaml": "b3e63fff72a954779ae24f2a6ad85f8caea7143d",
+    "scripts/check-writer-agents.sh": "8338b7a458b8c8f69caf7f4de07166ca84a95077",
+    "scripts/test-family-portal.mjs": "21bde3e432593649afc09715a3d453236db6d67e"
+  }
+}
