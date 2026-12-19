@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.12.1
+
+- **Portail famille — `Referrer-Policy: same-origin`** : le portail envoyait
+  `no-referrer` sur toutes ses réponses ; pour une soumission de formulaire
+  (`mode: navigate`, méthode autre que GET/HEAD), le navigateur envoie alors
+  `Origin: null`, refusé par le contrôle d'Origine (`parsed.host === Host`,
+  `family-portal.mjs:859-871`) — 403 « Origine refusée. » sur le POST de
+  connexion de `https://famille.orcel.org`. `same-origin`
+  (`family-portal.mjs:62-68`) fait envoyer la vraie origine sur un POST
+  same-origin et aucun `Referer` vers une destination externe ; le contrôle
+  d'Origine reste inchangé. Test Chromium, ADR-0052 et assertions d'en-tête et
+  d'Origine dans `scripts/test-family-portal.mjs`. ADR: 0052.
+
 ## 0.12.0
 
 - **Troisième app `opencode_vscode_famille`** : même image et même version,

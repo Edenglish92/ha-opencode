@@ -267,6 +267,38 @@ function makeClient(baseUrl) {
   };
 }
 
+// Requete brute (en-tetes libres, dont Host) pour verifier le controle
+// d'Origine derriere un proxy public.
+function rawHttp(baseUrl, { method = 'GET', path: reqPath = '/', headers = {}, body = '' } = {}) {
+  const target = new URL(reqPath, baseUrl);
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        hostname: target.hostname,
+        port: target.port,
+        path: target.pathname + target.search,
+        method,
+        headers: {
+          ...(body ? { 'Content-Length': Buffer.byteLength(body) } : {}),
+          ...headers,
+        },
+      },
+      (res) => {
+        let text = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => {
+          text += chunk;
+        });
+        res.on('end', () => {
+          resolve({ status: res.statusCode, headers: res.headers, text });
+        });
+      },
+    );
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+
 // --- Petits utilitaires ---------------------------------------------------
 
 function extractCsrf(html) {
@@ -752,6 +784,63 @@ test('session pre-MFA sans acces applicatif, expiree a 10 min, Origin/CSRF refus
 });
 
 // ---------------------------------------------------------------------------
+// 4b. Referrer-Policy same-origin et Origine reelle d'un POST de formulaire
+// ---------------------------------------------------------------------------
+
+test('Referrer-Policy same-origin et controle d Origine sur POST de formulaire', async () => {
+  const harness = await startPortal();
+  try {
+    // Les pages portent same-origin et non no-referrer.
+    const loginPage = await rawHttp(harness.baseUrl, { path: '/login' });
+    assert.equal(loginPage.status, 200);
+    assert.equal(loginPage.headers['referrer-policy'], 'same-origin');
+    assert.notEqual(loginPage.headers['referrer-policy'], 'no-referrer');
+    const setCookies = [].concat(loginPage.headers['set-cookie'] || []);
+    const csrfCookie = setCookies
+      .map((c) => c.split(';')[0])
+      .find((c) => c.startsWith('fp_csrf='));
+    assert.ok(csrfCookie, 'cookie fp_csrf absent de /login');
+    const csrf = extractCsrf(loginPage.text);
+
+    // Derriere le proxy public, Host et Origin https://<host> concordent.
+    const publicHost = 'famille.orcel.org';
+    const form = (origin, host) =>
+      rawHttp(harness.baseUrl, {
+        method: 'POST',
+        path: '/auth/login',
+        headers: {
+          Host: host,
+          Origin: origin,
+          Cookie: csrfCookie,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: new URLSearchParams({
+          _csrf: csrf,
+          username: 'admin',
+          password: ADMIN_PASSWORD,
+        }).toString(),
+      });
+
+    const accepted = await form(`https://${publicHost}`, publicHost);
+    assert.equal(accepted.status, 303, 'Origin https://<Host> doit passer le controle');
+    assert.equal(accepted.headers.location, '/setup/totp');
+
+    const nullOrigin = await form('null', publicHost);
+    assert.equal(nullOrigin.status, 403, 'Origin: null doit etre refuse');
+    assert.ok(nullOrigin.text.includes('Origine refusée.'), 'message Origine refusee attendu');
+
+    const otherOrigin = await form('https://evil.example', publicHost);
+    assert.equal(otherOrigin.status, 403, 'un autre hote doit etre refuse');
+    assert.ok(otherOrigin.text.includes('Origine refusée.'), 'message Origine refusee attendu');
+
+    const otherHost = await form(`https://${publicHost}`, 'autre.orcel.org');
+    assert.equal(otherHost.status, 403, 'Host different de l Origin doit etre refuse');
+  } finally {
+    await harness.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
 // 5. Membres, admin, echappement HTML, sessions OpenCode, aucun relais
 // ---------------------------------------------------------------------------
 
@@ -820,7 +909,8 @@ test('membres : admin seul, 403 admin, OpenCode impose agent/dossier, sessions e
     assert.equal(app.status, 200);
     assert.equal(app.headers.get('content-security-policy'), CSP);
     assert.equal(app.headers.get('x-content-type-options'), 'nosniff');
-    assert.equal(app.headers.get('referrer-policy'), 'no-referrer');
+    assert.equal(app.headers.get('referrer-policy'), 'same-origin');
+    assert.notEqual(app.headers.get('referrer-policy'), 'no-referrer');
     assert.equal(app.headers.get('x-frame-options'), 'DENY');
     assert.equal(app.headers.get('cache-control'), 'no-store');
     assert.ok(!app.text.includes(hostileName), 'nom hostile non echappe dans /app');

@@ -87,3 +87,4 @@ Four digits, assigned at creation, never reused. No file is deleted.
 | [0049](0049-atelier-wrappers.md) | Argument-free creation and filtered-web wrappers for the `atelier` agent | accepted | 2026-12-18 |
 | [0050](0050-family-portal.md) | Family portal: per-account sessions, mandatory TOTP, admin views and a per-person gallery | accepted | 2026-12-18 |
 | [0051](0051-opencode-2.6-prerequisites.md) | OpenCode 2.6.x prerequisites: `run.sh` writes `username: "opencode"`; clients send `Accept: application/json` | accepted | 2026-12-18 |
+| [0052](0052-portal-referrer-policy.md) | Family portal: `Referrer-Policy: same-origin` so same-origin form POSTs keep a real `Origin` | accepted | 2026-12-19 |

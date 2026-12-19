@@ -87,7 +87,8 @@ token (form field `_csrf` or header `X-CSRF-Token`, constant-time compare)
 `default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self';
 img-src 'self' data:; connect-src 'self'; form-action 'self'; manifest-src
 'self'; worker-src 'self'; base-uri 'none'; frame-ancestors 'none'`
-(`family-portal.mjs:57-60`), plus `nosniff`, `no-referrer`,
+(`family-portal.mjs:57-60`), plus `nosniff`,
+`Referrer-Policy: same-origin` (initially `no-referrer`, changed by ADR-0052),
 `X-Frame-Options: DENY` and `Cache-Control: no-store`
 (`family-portal.mjs:62-68`).
 
