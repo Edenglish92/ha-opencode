@@ -53,6 +53,11 @@ const TOTP_DIGITS = 6;
 const BACKUP_CODE_COUNT = 10;
 const BACKUP_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const OPENCODE_AGENT = 'atelier';
+const MAX_THREADS_PER_ACCOUNT = 20;
+const MAX_THREAD_TITLE_CHARS = 60;
+const DEFAULT_THREAD_TITLE = 'Nouvelle discussion';
+const MIGRATED_THREAD_TITLE = 'Discussion';
+const THREAD_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 const SCRYPT_PARAMS = { N: 16384, r: 8, p: 1, keylen: 64 };
 const CSP =
   "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; " +
@@ -153,6 +158,17 @@ function sanitizeField(value, max = 64) {
   return String(value ?? '')
     .replace(/[\u0000-\u001f\u007f]/g, '')
     .slice(0, max);
+}
+
+function deriveThreadTitle(text) {
+  const clean = String(text ?? '')
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return DEFAULT_THREAD_TITLE;
+  const chars = Array.from(clean);
+  if (chars.length <= MAX_THREAD_TITLE_CHARS) return clean;
+  return `${chars.slice(0, MAX_THREAD_TITLE_CHARS - 1).join('').trimEnd()}…`;
 }
 
 function sleep(ms) {
@@ -528,18 +544,61 @@ function renderMessagesHtml(messages) {
     .join('\n');
 }
 
-function renderAppPage({ account, csrf, messages, busy, lastError }) {
+function renderThreadsListHtml(threads, currentThreadId) {
+  if (!Array.isArray(threads) || threads.length === 0) {
+    return '<li class="muted thread-empty">Aucune discussion.</li>';
+  }
+  return threads
+    .map((thread) => {
+      const active = thread.id === currentThreadId;
+      const label = thread.title || DEFAULT_THREAD_TITLE;
+      return `<li class="thread-item${active ? ' active' : ''}" data-thread-id="${escapeHtml(thread.id)}">
+<button type="button" class="thread-open" data-thread-id="${escapeHtml(thread.id)}"${active ? ' aria-current="true"' : ''}>
+<span class="thread-name">${escapeHtml(label)}</span>
+<span class="thread-meta">${escapeHtml(thread.lastAt || '')}</span>
+</button>
+<button type="button" class="thread-delete" data-thread-id="${escapeHtml(thread.id)}" aria-label="Supprimer ${escapeHtml(label)}">Supprimer</button>
+</li>`;
+    })
+    .join('\n');
+}
+
+function renderAppPage({
+  account,
+  csrf,
+  threads = [],
+  currentThread = null,
+  messages,
+  busy,
+  accountBusy = false,
+  lastError,
+}) {
+  const currentId = currentThread ? currentThread.id : '';
+  const currentTitle = currentThread ? currentThread.title || DEFAULT_THREAD_TITLE : 'Nouvelle discussion';
+  let statusText = 'Prêt.';
+  if (busy) statusText = "L'agent travaille encore…";
+  else if (accountBusy) statusText = 'Une réponse est déjà en cours dans une autre discussion.';
   return layout({
-    title: 'Discussion',
+    title: currentTitle,
     csrf,
     account,
     content: `<h1>Atelier famille</h1>
 <p>Bonjour ${escapeHtml(account.displayName || account.username)}.</p>
-<section id="chat" class="chat" data-state-url="/api/me/state" data-messages-url="/api/me/messages" data-csrf="${escapeHtml(
-      csrf,
-    )}">
+<section id="chat" class="chat" data-state-url="/api/me/state" data-messages-url="/api/me/messages" data-threads-url="/api/me/threads" data-thread-id="${escapeHtml(
+      currentId,
+    )}" data-csrf="${escapeHtml(csrf)}">
+<details class="threads-panel" id="threads-panel" open>
+<summary>Mes discussions</summary>
+<div class="threads-body">
+<ul id="threads-list" class="threads-list">${renderThreadsListHtml(threads, currentId)}</ul>
+<button type="button" id="new-thread" class="primary">Nouvelle discussion</button>
+<p id="threads-status" class="status" role="status"></p>
+<p id="threads-error" class="error" role="alert"></p>
+</div>
+</details>
+<h2 id="thread-title" class="thread-title">${escapeHtml(currentTitle)}</h2>
 <div id="messages" class="messages" aria-live="polite">${renderMessagesHtml(messages)}</div>
-<p id="status" class="status" role="status">${busy ? "L'agent travaille encore…" : 'Prêt.'}</p>
+<p id="status" class="status" role="status">${statusText}</p>
 <p id="error" class="error" role="alert">${lastError ? escapeHtml(lastError) : ''}</p>
 <form id="chat-form" class="composer">
 <label for="text">Votre message</label>
@@ -547,10 +606,6 @@ function renderAppPage({ account, csrf, messages, busy, lastError }) {
 <button type="submit">Envoyer</button>
 </form>
 </section>
-<form method="post" action="/api/me/new-session" class="card inline-form">
-<input type="hidden" name="_csrf" value="${escapeHtml(csrf)}">
-<button type="submit">Nouvelle conversation</button>
-</form>
 <script src="/static/app.js" defer></script>`,
   });
 }
@@ -671,15 +726,13 @@ function renderAdminPage({ account, csrf, accounts, notice = '', error = '' }) {
       const u = escapeHtml(item.username);
       const mfa = item.totp && item.totp.confirmed ? 'inscrit' : 'non inscrit';
       const state = item.active ? 'actif' : 'désactivé';
-      const session = item.opencodeSessionId
-        ? `<code>${escapeHtml(item.opencodeSessionId)}</code>`
-        : '<span class="muted">aucune</span>';
+      const threadCount = Array.isArray(item.threads) ? item.threads.length : 0;
       return `<tr>
 <td><strong>${u}</strong><br><span class="muted">${escapeHtml(item.displayName || '')}</span></td>
 <td>${escapeHtml(item.role)}</td>
 <td>${state}</td>
 <td>TOTP ${mfa}</td>
-<td>${session}</td>
+<td>${threadCount}</td>
 <td class="actions">
 <form method="post" action="/admin/accounts/${u}/reset-password" class="action">
 <input type="hidden" name="_csrf" value="${escapeHtml(csrf)}">
@@ -698,7 +751,7 @@ function renderAdminPage({ account, csrf, accounts, notice = '', error = '' }) {
 <input type="hidden" name="_csrf" value="${escapeHtml(csrf)}">
 <button type="submit"${item.active ? '' : ' class="primary"'}>${item.active ? 'Désactiver' : 'Réactiver'}</button>
 </form>
-<a href="/admin/sessions/${u}">Lire la session</a>
+<a href="/admin/sessions/${u}">Lire les discussions</a>
 </td>
 </tr>`;
     })
@@ -719,7 +772,7 @@ ${errorHtml}
 <p><a href="/admin/sessions">Voir les sessions OpenCode</a> · <a href="/admin/files">Voir les fichiers des comptes</a></p>
 <h2>Comptes</h2>
 <div class="table-wrap"><table>
-<thead><tr><th>Compte</th><th>Rôle</th><th>État</th><th>MFA</th><th>Session OpenCode</th><th>Actions</th></tr></thead>
+<thead><tr><th>Compte</th><th>Rôle</th><th>État</th><th>MFA</th><th>Discussions</th><th>Actions</th></tr></thead>
 <tbody>${rows}</tbody>
 </table></div>
 <h2>Créer un compte membre</h2>
@@ -741,44 +794,92 @@ ${errorHtml}
 
 function renderAdminSessionsPage({ account, csrf, accounts }) {
   const list = Object.values(accounts).sort((a, b) => a.username.localeCompare(b.username));
-  const rows = list
+  const sections = list
     .map((item) => {
       const u = escapeHtml(item.username);
-      const session = item.opencodeSessionId
-        ? `<code>${escapeHtml(item.opencodeSessionId)}</code>`
-        : '<span class="muted">aucune</span>';
-      return `<tr><td><strong>${u}</strong></td><td>${escapeHtml(item.role)}</td><td>${session}</td><td><a href="/admin/sessions/${u}">Lire</a></td></tr>`;
+      const threads = Array.isArray(item.threads) ? item.threads : [];
+      const threadRows = threads.length
+        ? threads
+            .map((thread) => {
+              const title = escapeHtml(thread.title || DEFAULT_THREAD_TITLE);
+              const href = `/admin/sessions/${u}/${encodeURIComponent(thread.id)}`;
+              return `<li class="thread-admin-item"><a href="${escapeHtml(href)}">${title}</a> <span class="muted">créée ${escapeHtml(
+                thread.createdAt || '',
+              )} · activité ${escapeHtml(thread.lastAt || '')}</span></li>`;
+            })
+            .join('')
+        : '<li class="muted">Aucune discussion.</li>';
+      return `<section class="card"><h2>${escapeHtml(item.displayName || item.username)} <span class="muted">(${u})</span></h2>
+<p class="muted">${escapeHtml(item.role)} · ${threads.length} discussion(s)</p>
+<ul class="threads-list">${threadRows}</ul>
+<p><a href="/admin/sessions/${u}">Voir les discussions de ${u}</a></p></section>`;
     })
     .join('\n');
   return layout({
     title: 'Sessions',
     csrf,
     account,
-    content: `<h1>Sessions OpenCode</h1>
+    content: `<h1>Sessions et discussions</h1>
 <p><a href="/admin">Retour à l'administration</a></p>
-<div class="table-wrap"><table>
-<thead><tr><th>Compte</th><th>Rôle</th><th>Session OpenCode</th><th>Lecture</th></tr></thead>
-<tbody>${rows}</tbody>
-</table></div>`,
+${sections || '<p class="muted">Aucun compte.</p>'}`,
   });
 }
 
-function renderAdminSessionDetailPage({ account, csrf, target, messages, error = '' }) {
+function renderAdminAccountThreadsPage({ account, csrf, target, threads, error = '' }) {
   const errorHtml = error
     ? `<p class="error" role="alert">${escapeHtml(error)}</p>`
     : '';
-  const session = target.opencodeSessionId
-    ? `<code>${escapeHtml(target.opencodeSessionId)}</code>`
-    : '<span class="muted">aucune</span>';
+  const rows = threads.length
+    ? threads
+        .map((thread) => {
+          const title = escapeHtml(thread.title || DEFAULT_THREAD_TITLE);
+          const href = `/admin/sessions/${encodeURIComponent(target.username)}/${encodeURIComponent(thread.id)}`;
+          const session = thread.opencodeSessionId
+            ? ''
+            : ' <span class="muted">(sans session OpenCode)</span>';
+          return `<li class="thread-admin-item"><a href="${escapeHtml(href)}">${title}</a>${session}<br><span class="muted">créée ${escapeHtml(
+            thread.createdAt || '',
+          )} · activité ${escapeHtml(thread.lastAt || '')}</span></li>`;
+        })
+        .join('')
+    : '<li class="muted">Aucune discussion.</li>';
   return layout({
-    title: `Session de ${target.username}`,
+    title: `Discussions de ${target.username}`,
     csrf,
     account,
-    content: `<h1>Session de ${escapeHtml(target.username)}</h1>
-<p>Nom : ${escapeHtml(target.displayName || target.username)} — session OpenCode : ${session}</p>
-<p><a href="/admin/sessions">Retour aux sessions</a></p>
+    content: `<h1>Discussions de ${escapeHtml(target.username)}</h1>
+<p>Nom : ${escapeHtml(target.displayName || target.username)}</p>
+<p><a href="/admin/sessions">Retour aux sessions</a> · <a href="/admin">Retour à l'administration</a></p>
 ${errorHtml}
-<section class="messages">${renderMessagesHtml(messages)}</section>`,
+<ul class="threads-list">${rows}</ul>`,
+  });
+}
+
+function renderAdminThreadDetailPage({
+  account,
+  csrf,
+  target,
+  thread,
+  messages,
+  error = '',
+}) {
+  const errorHtml = error
+    ? `<p class="error" role="alert">${escapeHtml(error)}</p>`
+    : '';
+  return layout({
+    title: `Discussion de ${target.username}`,
+    csrf,
+    account,
+    content: `<h1>${escapeHtml(thread.title || DEFAULT_THREAD_TITLE)}</h1>
+<p>Compte : ${escapeHtml(target.username)} · créée ${escapeHtml(thread.createdAt || '')} · activité ${escapeHtml(
+      thread.lastAt || '',
+    )}</p>
+<p><a href="/admin/sessions/${encodeURIComponent(target.username)}">Retour aux discussions de ${escapeHtml(
+      target.username,
+    )}</a> · <a href="/admin/sessions">Retour aux sessions</a></p>
+<p class="muted">Lecture seule.</p>
+${errorHtml}
+<section class="messages" id="admin-thread-messages">${renderMessagesHtml(messages)}</section>`,
   });
 }
 
@@ -1150,6 +1251,7 @@ export function createPortal(options = {}) {
         backupCodes: [],
         sessionEpoch: 1,
         opencodeSessionId: null,
+        threads: [],
         createdAt: timestamp,
         updatedAt: timestamp,
       };
@@ -1167,6 +1269,7 @@ export function createPortal(options = {}) {
         record.backupCodes = [];
         accountsChanged = true;
       }
+      if (normalizeAccountThreads(record)) accountsChanged = true;
     }
     if (accountsChanged) saveAccounts();
     try {
@@ -1800,24 +1903,193 @@ export function createPortal(options = {}) {
     return id;
   }
 
-  async function ensureOpencodeSessionFor(account) {
-    if (typeof account.opencodeSessionId === 'string' && account.opencodeSessionId) {
-      return account.opencodeSessionId;
+  function generateThreadId(account, extraIds = []) {
+    const used = new Set();
+    if (account && Array.isArray(account.threads)) {
+      for (const thread of account.threads) {
+        if (thread && typeof thread.id === 'string') used.add(thread.id);
+      }
+    }
+    for (const id of extraIds) {
+      if (typeof id === 'string') used.add(id);
+    }
+    for (;;) {
+      const id = crypto.randomBytes(12).toString('base64url');
+      if (THREAD_ID_RE.test(id) && !used.has(id)) return id;
+    }
+  }
+
+  function latestThreadFor(account) {
+    const threads = account && Array.isArray(account.threads) ? account.threads : [];
+    let latest = null;
+    for (const thread of threads) {
+      if (!thread || typeof thread !== 'object') continue;
+      if (!latest || String(thread.lastAt || '') >= String(latest.lastAt || '')) latest = thread;
+    }
+    return latest;
+  }
+
+  function findThreadById(account, threadId) {
+    if (!account || typeof threadId !== 'string' || !THREAD_ID_RE.test(threadId)) return null;
+    const threads = Array.isArray(account.threads) ? account.threads : [];
+    return threads.find((thread) => thread && thread.id === threadId) || null;
+  }
+
+  function syncLegacyMirror(account) {
+    const latest = latestThreadFor(account);
+    const mirror = latest && latest.opencodeSessionId ? latest.opencodeSessionId : null;
+    if (account.opencodeSessionId !== mirror) account.opencodeSessionId = mirror;
+  }
+
+  function normalizeAccountThreads(record) {
+    const hadArray = Array.isArray(record.threads);
+    const raw = hadArray ? record.threads : [];
+    let changed = !hadArray;
+    const out = [];
+    const seen = new Set();
+    for (const item of raw) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        changed = true;
+        continue;
+      }
+      let id =
+        typeof item.id === 'string' && THREAD_ID_RE.test(item.id) && !seen.has(item.id)
+          ? item.id
+          : null;
+      if (!id) {
+        id = generateThreadId(record, [...seen]);
+        changed = true;
+      }
+      seen.add(id);
+      const sessionId =
+        typeof item.opencodeSessionId === 'string' && item.opencodeSessionId
+          ? item.opencodeSessionId
+          : null;
+      const title = deriveThreadTitle(typeof item.title === 'string' ? item.title : '');
+      const fallbackTs =
+        typeof record.createdAt === 'string' && record.createdAt
+          ? record.createdAt
+          : new Date(now()).toISOString();
+      const createdAt =
+        typeof item.createdAt === 'string' && item.createdAt ? item.createdAt : fallbackTs;
+      const lastAt =
+        typeof item.lastAt === 'string' && item.lastAt ? item.lastAt : createdAt;
+      const normalized = { id, opencodeSessionId: sessionId, title, createdAt, lastAt };
+      if (JSON.stringify(normalized) !== JSON.stringify(item)) changed = true;
+      out.push(normalized);
+    }
+    if (out.length === 0 && typeof record.opencodeSessionId === 'string' && record.opencodeSessionId) {
+      const ts =
+        typeof record.createdAt === 'string' && record.createdAt
+          ? record.createdAt
+          : new Date(now()).toISOString();
+      out.push({
+        id: generateThreadId(record, out.map((thread) => thread.id)),
+        opencodeSessionId: record.opencodeSessionId,
+        title: MIGRATED_THREAD_TITLE,
+        createdAt: ts,
+        lastAt: typeof record.updatedAt === 'string' && record.updatedAt ? record.updatedAt : ts,
+      });
+      changed = true;
+    }
+    const latest = latestThreadFor({ threads: out });
+    const mirror = latest && latest.opencodeSessionId ? latest.opencodeSessionId : null;
+    if (record.opencodeSessionId !== mirror) {
+      record.opencodeSessionId = mirror;
+      changed = true;
+    }
+    if (!hadArray || JSON.stringify(record.threads) !== JSON.stringify(out)) {
+      record.threads = out;
+      changed = true;
+    }
+    return changed;
+  }
+
+  function serializeThread(thread, busy) {
+    return {
+      id: thread.id,
+      title: thread.title || DEFAULT_THREAD_TITLE,
+      createdAt: thread.createdAt || '',
+      lastAt: thread.lastAt || '',
+      busy: Boolean(busy),
+    };
+  }
+
+  function getAccountRuntime(username) {
+    let runtime = appStates.get(username);
+    if (!runtime) {
+      runtime = { busyThreadId: null, threads: new Map() };
+      appStates.set(username, runtime);
+    }
+    return runtime;
+  }
+
+  function getThreadRuntime(username, threadId) {
+    const runtime = getAccountRuntime(username);
+    let state = runtime.threads.get(threadId);
+    if (!state) {
+      state = { messages: [], lastError: null };
+      runtime.threads.set(threadId, state);
+    }
+    return state;
+  }
+
+  function dropThreadRuntime(username, threadId) {
+    const runtime = appStates.get(username);
+    if (runtime) runtime.threads.delete(threadId);
+  }
+
+  function isAccountBusy(username) {
+    const runtime = appStates.get(username);
+    return Boolean(runtime && runtime.busyThreadId);
+  }
+
+  function isThreadBusy(username, threadId) {
+    const runtime = appStates.get(username);
+    return Boolean(runtime && runtime.busyThreadId === threadId);
+  }
+
+  async function ensureThreadSession(account, thread) {
+    if (!thread) throw new OpencodeError('gone', 'Discussion indisponible.');
+    if (typeof thread.opencodeSessionId === 'string' && thread.opencodeSessionId) {
+      return thread.opencodeSessionId;
     }
     const id = await createOpencodeSessionFor(account);
-    account.opencodeSessionId = id;
+    thread.opencodeSessionId = id;
     account.updatedAt = new Date(now()).toISOString();
+    syncLegacyMirror(account);
     saveAccounts();
     return id;
   }
 
-  function clearOpencodeMapping(account) {
-    const id = account.opencodeSessionId;
+  function clearThreadSessionMapping(account, thread) {
+    if (!thread) return null;
+    const id = thread.opencodeSessionId;
     if (!id) return null;
-    account.opencodeSessionId = null;
+    thread.opencodeSessionId = null;
     account.updatedAt = new Date(now()).toISOString();
+    syncLegacyMirror(account);
     saveAccounts();
     return id;
+  }
+
+  function ensureDefaultThread(account) {
+    const existing = latestThreadFor(account);
+    if (existing) return existing;
+    const ts = new Date(now()).toISOString();
+    const thread = {
+      id: generateThreadId(account),
+      opencodeSessionId: null,
+      title: DEFAULT_THREAD_TITLE,
+      createdAt: ts,
+      lastAt: ts,
+    };
+    if (!Array.isArray(account.threads)) account.threads = [];
+    account.threads.push(thread);
+    account.updatedAt = ts;
+    syncLegacyMirror(account);
+    saveAccounts();
+    return thread;
   }
 
   function deleteOpencodeSessionBestEffort(sessionId) {
@@ -1835,15 +2107,6 @@ export function createPortal(options = {}) {
       `/api/session/${encodeURIComponent(sessionId)}/message?order=desc&limit=${limit}`,
     );
     return extractOpencodeMessages(data);
-  }
-
-  function getAppState(username) {
-    let state = appStates.get(username);
-    if (!state) {
-      state = { busy: false, lastError: null, messages: [] };
-      appStates.set(username, state);
-    }
-    return state;
   }
 
   function taskErrorMessage(err) {
@@ -1866,8 +2129,8 @@ export function createPortal(options = {}) {
     return 'Une erreur interne est survenue. Réessayez.';
   }
 
-  async function submitPromptToOpencode(account, text) {
-    let sessionId = await ensureOpencodeSessionFor(account);
+  async function submitPromptToOpencode(account, thread, text) {
+    let sessionId = await ensureThreadSession(account, thread);
     let recreated = 0;
     let busyAttempts = 0;
     for (;;) {
@@ -1880,12 +2143,14 @@ export function createPortal(options = {}) {
         return sessionId;
       } catch (err) {
         if (err instanceof OpencodeError && err.kind === 'gone') {
-          clearOpencodeMapping(account);
+          const dropped = clearThreadSessionMapping(account, thread);
           if (recreated === 0) {
+            deleteOpencodeSessionBestEffort(dropped);
             recreated = 1;
-            sessionId = await ensureOpencodeSessionFor(account);
+            sessionId = await ensureThreadSession(account, thread);
             continue;
           }
+          deleteOpencodeSessionBestEffort(dropped);
           throw err;
         }
         if (err instanceof OpencodeError && err.kind === 'busy' && busyAttempts < busyRetries) {
@@ -1898,52 +2163,99 @@ export function createPortal(options = {}) {
     }
   }
 
-  async function runPromptTask(username, text) {
+  async function runPromptTask(username, threadId, text) {
     const account = accounts[username];
-    const state = getAppState(username);
+    const runtime = getAccountRuntime(username);
+    const state = getThreadRuntime(username, threadId);
+    let thread = null;
     try {
       if (!account || !account.active) {
         throw new OpencodeError('gone', 'Compte indisponible.');
       }
+      thread = findThreadById(account, threadId);
+      if (!thread) throw new OpencodeError('gone', 'Discussion indisponible.');
       const realStart = Date.now();
-      const sessionId = await submitPromptToOpencode(account, text);
+      const sessionId = await submitPromptToOpencode(account, thread, text);
       const remaining = taskTimeoutMs - (Date.now() - realStart);
       if (remaining <= 0) {
         throw new OpencodeError('timeout', 'Delai OpenCode depasse.');
       }
-      try {
-        await opencodeRequest(
-          'POST',
-          `/api/experimental/session/${encodeURIComponent(sessionId)}/wait`,
-          { timeoutMs: remaining, sessionGone: true },
-        );
-      } catch (err) {
-        if (err instanceof OpencodeError && (err.kind === 'timeout' || err.kind === 'gone')) {
-          const dropped = clearOpencodeMapping(account);
-          if (err.kind === 'timeout') deleteOpencodeSessionBestEffort(dropped);
-        }
-        throw err;
-      }
+      await opencodeRequest(
+        'POST',
+        `/api/experimental/session/${encodeURIComponent(sessionId)}/wait`,
+        { timeoutMs: remaining, sessionGone: true },
+      );
       const fetched = await fetchOpencodeMessages(sessionId, 50);
       if (fetched.length > 0) state.messages = fetched;
     } catch (err) {
+      // Tout echec de tour (timeout prompt/wait, 409, reseau, erreur HTTP)
+      // abandonne la session OpenCode du fil : le mapping est oublie et la
+      // session supprimee best effort pour eviter une session orpheline.
+      if (account && thread) {
+        const dropped = thread.opencodeSessionId;
+        try {
+          clearThreadSessionMapping(account, thread);
+        } catch {
+          /* le mapping en memoire est deja efface avant la sauvegarde */
+        }
+        deleteOpencodeSessionBestEffort(dropped);
+      }
       state.lastError = taskErrorMessage(err);
     } finally {
-      state.busy = false;
+      if (runtime.busyThreadId === threadId) runtime.busyThreadId = null;
     }
   }
 
-  function startPrompt(username, text) {
-    const state = getAppState(username);
-    if (state.busy) return false;
-    state.busy = true;
-    state.lastError = null;
-    state.messages.push({ role: 'user', text });
-    Promise.resolve()
-      .then(() => runPromptTask(username, text))
-      .catch(() => {
-        state.busy = false;
-      });
+  function startPromptInThread(username, thread, text) {
+    const runtime = getAccountRuntime(username);
+    if (runtime.busyThreadId) return false;
+    const account = accounts[username];
+    const hadState = runtime.threads.has(thread.id);
+    const state = getThreadRuntime(username, thread.id);
+    const ts = new Date(now()).toISOString();
+    const firstMessage = state.messages.length === 0;
+    const prevTitle = thread.title;
+    const prevLastAt = thread.lastAt;
+    const prevLastError = state.lastError;
+    const prevMessagesLength = state.messages.length;
+    const prevUpdatedAt = account ? account.updatedAt : undefined;
+    const prevMirror = account ? account.opencodeSessionId : undefined;
+    runtime.busyThreadId = thread.id;
+    try {
+      state.lastError = null;
+      if (firstMessage && thread.title === DEFAULT_THREAD_TITLE) {
+        thread.title = deriveThreadTitle(text);
+      }
+      state.messages.push({ role: 'user', text });
+      thread.lastAt = ts;
+      if (account) {
+        account.updatedAt = ts;
+        syncLegacyMirror(account);
+        saveAccounts();
+      }
+    } catch (err) {
+      if (runtime.busyThreadId === thread.id) runtime.busyThreadId = null;
+      state.lastError = prevLastError;
+      state.messages.length = prevMessagesLength;
+      thread.title = prevTitle;
+      thread.lastAt = prevLastAt;
+      if (account) {
+        account.updatedAt = prevUpdatedAt;
+        account.opencodeSessionId = prevMirror;
+      }
+      if (!hadState) runtime.threads.delete(thread.id);
+      throw err;
+    }
+    try {
+      Promise.resolve()
+        .then(() => runPromptTask(username, thread.id, text))
+        .catch(() => {
+          if (runtime.busyThreadId === thread.id) runtime.busyThreadId = null;
+        });
+    } catch (err) {
+      if (runtime.busyThreadId === thread.id) runtime.busyThreadId = null;
+      throw err;
+    }
     return true;
   }
 
@@ -2391,18 +2703,51 @@ export function createPortal(options = {}) {
     redirect(res, 303, '/login');
   }
 
-  function handleAppGet(req, res, sess) {
+  function sortedThreadsFor(account) {
+    const threads = Array.isArray(account.threads) ? account.threads.slice() : [];
+    threads.sort((a, b) => {
+      const la = String(a.lastAt || '');
+      const lb = String(b.lastAt || '');
+      if (la !== lb) return la < lb ? 1 : -1;
+      const ca = String(a.createdAt || '');
+      const cb = String(b.createdAt || '');
+      if (ca !== cb) return ca < cb ? 1 : -1;
+      return 0;
+    });
+    return threads;
+  }
+
+  function handleAppGet(req, res, sess, url) {
     const authed = requireAuthPage(sess, res);
     if (!authed) return;
-    const state = getAppState(authed.account.username);
+    const username = authed.account.username;
+    const threads = sortedThreadsFor(authed.account);
+    let current = null;
+    const requested =
+      url && typeof url.searchParams?.get === 'function' ? url.searchParams.get('thread') : null;
+    if (requested) current = findThreadById(authed.account, requested);
+    if (!current) current = latestThreadFor(authed.account);
+    const state = current
+      ? getThreadRuntime(username, current.id)
+      : { messages: [], lastError: null };
+    const busy = current ? isThreadBusy(username, current.id) : false;
+    const accountBusy = isAccountBusy(username);
     sendHtml(
       res,
       200,
       renderAppPage({
         account: authed.account,
         csrf: authed.csrf,
+        threads: threads.map((thread) => ({
+          id: thread.id,
+          title: thread.title || DEFAULT_THREAD_TITLE,
+          createdAt: thread.createdAt || '',
+          lastAt: thread.lastAt || '',
+        })),
+        currentThread: current,
         messages: state.messages,
-        busy: state.busy,
+        busy,
+        accountBusy,
         lastError: state.lastError,
       }),
     );
@@ -2411,16 +2756,44 @@ export function createPortal(options = {}) {
   async function handleMeState(req, res, sess) {
     const authed = requireAuthApi(sess, res);
     if (!authed) return;
-    const state = getAppState(authed.account.username);
+    const username = authed.account.username;
+    const current = latestThreadFor(authed.account);
+    const state = current
+      ? getThreadRuntime(username, current.id)
+      : { messages: [], lastError: null };
+    const busy = current ? isThreadBusy(username, current.id) : false;
     sendJson(res, 200, {
       ok: true,
-      account: authed.account.username,
+      account: username,
       displayName: authed.account.displayName,
       role: authed.account.role,
-      busy: state.busy,
+      threadId: current ? current.id : null,
+      title: current ? current.title || DEFAULT_THREAD_TITLE : null,
+      busy,
+      accountBusy: isAccountBusy(username),
       messages: state.messages,
       lastError: state.lastError,
     });
+  }
+
+  function validateMessageData(data, res) {
+    const text = data.text;
+    if (typeof text !== 'string') {
+      sendJson(res, 400, { ok: false, error: 'Texte requis.' });
+      return null;
+    }
+    if (charCount(text) > MAX_MESSAGE_CHARS) {
+      sendJson(res, 400, {
+        ok: false,
+        error: `Message trop long (${MAX_MESSAGE_CHARS} caractères maximum).`,
+      });
+      return null;
+    }
+    if (text.trim().length === 0) {
+      sendJson(res, 400, { ok: false, error: 'Message vide.' });
+      return null;
+    }
+    return text;
   }
 
   async function handleMeMessages(req, res, sess, ip) {
@@ -2429,33 +2802,35 @@ export function createPortal(options = {}) {
     const raw = await readBody(req, MAX_API_BYTES);
     const data = parseBodyData(raw, req.headers['content-type']);
     if (!guardOriginAndCsrfJson(req, res, authed, data)) return;
-    const text = data.text;
-    if (typeof text !== 'string') {
-      sendJson(res, 400, { ok: false, error: 'Texte requis.' });
+    const text = validateMessageData(data, res);
+    if (text === null) return;
+    const username = authed.account.username;
+    const runtime = getAccountRuntime(username);
+    if (runtime.busyThreadId) {
+      const error =
+        runtime.busyThreadId === latestThreadFor(authed.account)?.id
+          ? "L'agent travaille encore."
+          : 'Une réponse est déjà en cours dans une autre discussion.';
+      sendJson(res, 409, { ok: false, error });
       return;
     }
-    if (charCount(text) > MAX_MESSAGE_CHARS) {
-      sendJson(res, 400, {
+    const thread = ensureDefaultThread(authed.account);
+    let started;
+    try {
+      started = startPromptInThread(username, thread, text);
+    } catch {
+      sendJson(res, 500, {
         ok: false,
-        error: `Message trop long (${MAX_MESSAGE_CHARS} caractères maximum).`,
+        error: "Enregistrement de la discussion impossible. Réessayez.",
       });
       return;
     }
-    if (text.trim().length === 0) {
-      sendJson(res, 400, { ok: false, error: 'Message vide.' });
-      return;
-    }
-    const state = getAppState(authed.account.username);
-    if (state.busy) {
+    if (!started) {
       sendJson(res, 409, { ok: false, error: "L'agent travaille encore." });
       return;
     }
-    if (!startPrompt(authed.account.username, text)) {
-      sendJson(res, 409, { ok: false, error: "L'agent travaille encore." });
-      return;
-    }
-    logAuth({ event: 'message', account: authed.account.username, result: 'accepted', ip });
-    sendJson(res, 202, { ok: true, busy: true });
+    logAuth({ event: 'message', account: username, result: 'accepted', ip });
+    sendJson(res, 202, { ok: true, busy: true, threadId: thread.id });
   }
 
   async function handleMeNewSession(req, res, sess, ip) {
@@ -2468,8 +2843,8 @@ export function createPortal(options = {}) {
       ? guardOriginAndCsrf(req, res, authed, data)
       : guardOriginAndCsrfJson(req, res, authed, data);
     if (!check) return;
-    const state = getAppState(authed.account.username);
-    if (state.busy) {
+    const username = authed.account.username;
+    if (isAccountBusy(username)) {
       if (wantsHtml) {
         sendHtml(
           res,
@@ -2486,13 +2861,181 @@ export function createPortal(options = {}) {
       }
       return;
     }
-    const dropped = clearOpencodeMapping(authed.account);
-    deleteOpencodeSessionBestEffort(dropped);
-    state.messages = [];
-    state.lastError = null;
-    logAuth({ event: 'new_session', account: authed.account.username, result: 'ok', ip });
+    const current = latestThreadFor(authed.account);
+    if (current) {
+      const dropped = clearThreadSessionMapping(authed.account, current);
+      deleteOpencodeSessionBestEffort(dropped);
+      const state = getThreadRuntime(username, current.id);
+      state.messages = [];
+      state.lastError = null;
+    }
+    logAuth({ event: 'new_session', account: username, result: 'ok', ip });
     if (wantsHtml) redirect(res, 303, '/app');
     else sendJson(res, 200, { ok: true });
+  }
+
+  function handleMeThreadsList(req, res, sess) {
+    const authed = requireAuthApi(sess, res);
+    if (!authed) return;
+    const username = authed.account.username;
+    const threads = sortedThreadsFor(authed.account).map((thread) =>
+      serializeThread(thread, isThreadBusy(username, thread.id)),
+    );
+    sendJson(res, 200, {
+      ok: true,
+      account: username,
+      displayName: authed.account.displayName,
+      role: authed.account.role,
+      busy: isAccountBusy(username),
+      threads,
+    });
+  }
+
+  async function handleMeThreadsCreate(req, res, sess, ip) {
+    const authed = requireAuthApi(sess, res);
+    if (!authed) return;
+    const raw = await readBody(req, MAX_API_BYTES);
+    const data =
+      raw.trim().length > 0
+        ? parseBodyData(raw, req.headers['content-type'])
+        : { _csrf: String(req.headers['x-csrf-token'] || '') };
+    if (!guardOriginAndCsrfJson(req, res, authed, data)) return;
+    const account = authed.account;
+    const username = account.username;
+    const limitMessage = `Limite de ${MAX_THREADS_PER_ACCOUNT} discussions atteinte. Supprimez une discussion pour en créer une nouvelle.`;
+    if (Array.isArray(account.threads) && account.threads.length >= MAX_THREADS_PER_ACCOUNT) {
+      sendJson(res, 409, { ok: false, error: limitMessage });
+      return;
+    }
+    let sessionId;
+    try {
+      sessionId = await createOpencodeSessionFor(account);
+    } catch (err) {
+      logAuth({ event: 'thread_create', account: username, result: 'error', ip });
+      sendJson(res, 502, {
+        ok: false,
+        error: `Impossible de créer la discussion : ${taskErrorMessage(err)}`,
+      });
+      return;
+    }
+    if (Array.isArray(account.threads) && account.threads.length >= MAX_THREADS_PER_ACCOUNT) {
+      deleteOpencodeSessionBestEffort(sessionId);
+      sendJson(res, 409, { ok: false, error: limitMessage });
+      return;
+    }
+    const ts = new Date(now()).toISOString();
+    const thread = {
+      id: generateThreadId(account),
+      opencodeSessionId: sessionId,
+      title: DEFAULT_THREAD_TITLE,
+      createdAt: ts,
+      lastAt: ts,
+    };
+    if (!Array.isArray(account.threads)) account.threads = [];
+    account.threads.push(thread);
+    account.updatedAt = ts;
+    syncLegacyMirror(account);
+    saveAccounts();
+    logAuth({ event: 'thread_create', account: username, result: 'ok', ip });
+    sendJson(res, 201, { ok: true, thread: serializeThread(thread, false) });
+  }
+
+  function handleMeThreadState(req, res, sess, threadId) {
+    const authed = requireAuthApi(sess, res);
+    if (!authed) return;
+    const thread = findThreadById(authed.account, threadId);
+    if (!thread) {
+      sendJson(res, 404, { ok: false, error: 'Discussion introuvable.' });
+      return;
+    }
+    const username = authed.account.username;
+    const state = getThreadRuntime(username, thread.id);
+    sendJson(res, 200, {
+      ok: true,
+      account: username,
+      displayName: authed.account.displayName,
+      role: authed.account.role,
+      threadId: thread.id,
+      title: thread.title || DEFAULT_THREAD_TITLE,
+      busy: isThreadBusy(username, thread.id),
+      accountBusy: isAccountBusy(username),
+      messages: state.messages,
+      lastError: state.lastError,
+    });
+  }
+
+  async function handleMeThreadMessages(req, res, sess, threadId, ip) {
+    const authed = requireAuthApi(sess, res);
+    if (!authed) return;
+    const raw = await readBody(req, MAX_API_BYTES);
+    const data = parseBodyData(raw, req.headers['content-type']);
+    if (!guardOriginAndCsrfJson(req, res, authed, data)) return;
+    const thread = findThreadById(authed.account, threadId);
+    if (!thread) {
+      sendJson(res, 404, { ok: false, error: 'Discussion introuvable.' });
+      return;
+    }
+    const text = validateMessageData(data, res);
+    if (text === null) return;
+    const username = authed.account.username;
+    const runtime = getAccountRuntime(username);
+    if (runtime.busyThreadId) {
+      const error =
+        runtime.busyThreadId === thread.id
+          ? "L'agent travaille encore."
+          : 'Une réponse est déjà en cours dans une autre discussion.';
+      sendJson(res, 409, { ok: false, error });
+      return;
+    }
+    let started;
+    try {
+      started = startPromptInThread(username, thread, text);
+    } catch {
+      sendJson(res, 500, {
+        ok: false,
+        error: "Enregistrement de la discussion impossible. Réessayez.",
+      });
+      return;
+    }
+    if (!started) {
+      sendJson(res, 409, { ok: false, error: "L'agent travaille encore." });
+      return;
+    }
+    logAuth({ event: 'message', account: username, result: 'accepted', ip });
+    sendJson(res, 202, { ok: true, busy: true, threadId: thread.id });
+  }
+
+  async function handleMeThreadDelete(req, res, sess, threadId, ip) {
+    const authed = requireAuthApi(sess, res);
+    if (!authed) return;
+    const raw = await readBody(req, MAX_API_BYTES);
+    const data =
+      raw.trim().length > 0
+        ? parseBodyData(raw, req.headers['content-type'])
+        : { _csrf: String(req.headers['x-csrf-token'] || '') };
+    if (!guardOriginAndCsrfJson(req, res, authed, data)) return;
+    const thread = findThreadById(authed.account, threadId);
+    if (!thread) {
+      sendJson(res, 404, { ok: false, error: 'Discussion introuvable.' });
+      return;
+    }
+    const username = authed.account.username;
+    if (isThreadBusy(username, thread.id)) {
+      sendJson(res, 409, {
+        ok: false,
+        error: 'Une réponse est déjà en cours dans cette discussion.',
+      });
+      return;
+    }
+    const index = authed.account.threads.indexOf(thread);
+    if (index !== -1) authed.account.threads.splice(index, 1);
+    dropThreadRuntime(username, thread.id);
+    authed.account.updatedAt = new Date(now()).toISOString();
+    syncLegacyMirror(authed.account);
+    saveAccounts();
+    deleteOpencodeSessionBestEffort(thread.opencodeSessionId);
+    logAuth({ event: 'thread_delete', account: username, result: 'ok', ip });
+    sendJson(res, 200, { ok: true });
   }
 
   async function handleAdminAccountsCreate(req, res, sess, ip) {
@@ -2545,6 +3088,7 @@ export function createPortal(options = {}) {
       backupCodes: [],
       sessionEpoch: 1,
       opencodeSessionId: null,
+      threads: [],
       createdAt: timestamp,
       updatedAt: timestamp,
     };
@@ -2618,16 +3162,32 @@ export function createPortal(options = {}) {
         );
         return;
       }
+      if (isAccountBusy(accountId)) {
+        logAuth({ event: 'admin_disable', actor: sess.account.username, account: accountId, result: 'busy', ip });
+        sendHtml(
+          res,
+          409,
+          renderAdminPage({
+            account: sess.account,
+            csrf: sess.csrf,
+            accounts,
+            error: "L'agent travaille encore pour ce compte. Réessayez une fois le tour terminé.",
+          }),
+        );
+        return;
+      }
       target.active = false;
       pendingBackupPlain.delete(target.username);
-      const dropped = clearOpencodeMapping(target);
-      invalidateAccount(target);
-      deleteOpencodeSessionBestEffort(dropped);
-      const state = appStates.get(accountId);
-      if (state) {
-        state.messages = [];
-        state.lastError = null;
+      for (const thread of Array.isArray(target.threads) ? target.threads : []) {
+        if (!thread || typeof thread !== 'object') continue;
+        const dropped = thread.opencodeSessionId;
+        if (dropped) deleteOpencodeSessionBestEffort(dropped);
+        thread.opencodeSessionId = null;
       }
+      syncLegacyMirror(target);
+      invalidateAccount(target);
+      const runtime = appStates.get(accountId);
+      if (runtime) runtime.threads.clear();
       logAuth({ event: 'admin_disable', actor: sess.account.username, account: accountId, result: 'ok', ip });
       redirect(res, 303, '/admin?ok=disabled');
       return;
@@ -2641,8 +3201,7 @@ export function createPortal(options = {}) {
       return;
     }
     if (action === 'new-session') {
-      const state = getAppState(accountId);
-      if (state.busy) {
+      if (isAccountBusy(accountId)) {
         sendHtml(
           res,
           409,
@@ -2655,10 +3214,17 @@ export function createPortal(options = {}) {
         );
         return;
       }
-      const dropped = clearOpencodeMapping(target);
-      deleteOpencodeSessionBestEffort(dropped);
-      state.messages = [];
-      state.lastError = null;
+      for (const thread of Array.isArray(target.threads) ? target.threads : []) {
+        if (!thread || typeof thread !== 'object') continue;
+        const dropped = thread.opencodeSessionId;
+        if (dropped) deleteOpencodeSessionBestEffort(dropped);
+        thread.opencodeSessionId = null;
+      }
+      syncLegacyMirror(target);
+      target.updatedAt = new Date(now()).toISOString();
+      saveAccounts();
+      const runtime = appStates.get(accountId);
+      if (runtime) runtime.threads.clear();
       logAuth({ event: 'admin_reset_session', actor: sess.account.username, account: accountId, result: 'ok', ip });
       redirect(res, 303, '/admin?ok=session_reset');
       return;
@@ -2712,7 +3278,7 @@ export function createPortal(options = {}) {
     );
   }
 
-  async function handleAdminSessionDetail(req, res, sess, accountId, ip) {
+  function handleAdminAccountThreads(req, res, sess, accountId) {
     const target = isValidUsername(accountId) ? accounts[accountId] : undefined;
     if (!target) {
       sendHtml(
@@ -2727,26 +3293,68 @@ export function createPortal(options = {}) {
       );
       return;
     }
+    sendHtml(
+      res,
+      200,
+      renderAdminAccountThreadsPage({
+        account: sess.account,
+        csrf: sess.csrf,
+        target,
+        threads: sortedThreadsFor(target),
+      }),
+    );
+  }
+
+  async function handleAdminThreadDetail(req, res, sess, accountId, threadId, ip) {
+    const target = isValidUsername(accountId) ? accounts[accountId] : undefined;
+    if (!target) {
+      sendHtml(
+        res,
+        404,
+        renderStatusPage({
+          account: sess.account,
+          csrf: sess.csrf,
+          title: 'Introuvable',
+          message: 'Compte introuvable.',
+        }),
+      );
+      return;
+    }
+    const thread = findThreadById(target, threadId);
+    if (!thread) {
+      sendHtml(
+        res,
+        404,
+        renderStatusPage({
+          account: sess.account,
+          csrf: sess.csrf,
+          title: 'Introuvable',
+          message: 'Discussion introuvable.',
+        }),
+      );
+      return;
+    }
     let messages = [];
     let error = '';
-    if (!target.opencodeSessionId) {
-      error = "Aucune session OpenCode n'est associée à ce compte.";
+    if (!thread.opencodeSessionId) {
+      error = "Aucune session OpenCode n'est associée à cette discussion.";
     } else {
       try {
-        messages = await fetchOpencodeMessages(target.opencodeSessionId, 100);
-        logAuth({ event: 'admin_view_session', actor: sess.account.username, account: accountId, result: 'ok', ip });
+        messages = await fetchOpencodeMessages(thread.opencodeSessionId, 100);
+        logAuth({ event: 'admin_view_thread', actor: sess.account.username, account: accountId, result: 'ok', ip });
       } catch (err) {
         error = taskErrorMessage(err);
-        logAuth({ event: 'admin_view_session', actor: sess.account.username, account: accountId, result: 'error', ip });
+        logAuth({ event: 'admin_view_thread', actor: sess.account.username, account: accountId, result: 'error', ip });
       }
     }
     sendHtml(
       res,
       200,
-      renderAdminSessionDetailPage({
+      renderAdminThreadDetailPage({
         account: sess.account,
         csrf: sess.csrf,
         target,
+        thread,
         messages,
         error,
       }),
@@ -2933,7 +3541,7 @@ export function createPortal(options = {}) {
         sendText(res, 405, 'Méthode non autorisée');
         return;
       }
-      handleAppGet(req, res, sess);
+      handleAppGet(req, res, sess, url);
       return;
     }
 
@@ -2991,6 +3599,65 @@ export function createPortal(options = {}) {
       return;
     }
 
+    if (pathname === '/api/me/threads') {
+      if (method === 'GET') {
+        handleMeThreadsList(req, res, sess);
+        return;
+      }
+      if (method === 'POST') {
+        await handleMeThreadsCreate(req, res, sess, ip);
+        return;
+      }
+      sendJson(res, 405, { ok: false, error: 'Méthode non autorisée.' });
+      return;
+    }
+
+    if (pathname.startsWith('/api/me/threads/')) {
+      const rest = pathname.slice('/api/me/threads/'.length);
+      const segments = rest.split('/');
+      if (segments.length === 2 && segments[1] === 'state') {
+        if (method !== 'GET') {
+          sendJson(res, 405, { ok: false, error: 'Méthode non autorisée.' });
+          return;
+        }
+        const threadId = decodePathSegment(segments[0]);
+        if (threadId === null) {
+          sendJson(res, 404, { ok: false, error: 'Discussion introuvable.' });
+          return;
+        }
+        handleMeThreadState(req, res, sess, threadId);
+        return;
+      }
+      if (segments.length === 2 && segments[1] === 'messages') {
+        if (method !== 'POST') {
+          sendJson(res, 405, { ok: false, error: 'Méthode non autorisée.' });
+          return;
+        }
+        const threadId = decodePathSegment(segments[0]);
+        if (threadId === null) {
+          sendJson(res, 404, { ok: false, error: 'Discussion introuvable.' });
+          return;
+        }
+        await handleMeThreadMessages(req, res, sess, threadId, ip);
+        return;
+      }
+      if (segments.length === 1) {
+        if (method !== 'DELETE') {
+          sendJson(res, 405, { ok: false, error: 'Méthode non autorisée.' });
+          return;
+        }
+        const threadId = decodePathSegment(segments[0]);
+        if (threadId === null) {
+          sendJson(res, 404, { ok: false, error: 'Discussion introuvable.' });
+          return;
+        }
+        await handleMeThreadDelete(req, res, sess, threadId, ip);
+        return;
+      }
+      sendJson(res, 404, { ok: false, error: 'Introuvable.' });
+      return;
+    }
+
     if (pathname === '/admin') {
       if (method !== 'GET') {
         sendText(res, 405, 'Méthode non autorisée');
@@ -3031,17 +3698,34 @@ export function createPortal(options = {}) {
       }
       const authed = requireAdminPage(sess, res);
       if (!authed) return;
-      let rawId;
-      try {
-        rawId = decodeURIComponent(pathname.slice('/admin/sessions/'.length));
-      } catch {
-        rawId = '';
-      }
-      if (!isValidUsername(rawId) || rawId.includes('/')) {
-        sendText(res, 404, 'Introuvable');
+      const rest = pathname.slice('/admin/sessions/'.length);
+      const segments = rest.split('/');
+      if (segments.length === 1) {
+        const rawId = decodePathSegment(segments[0]);
+        if (rawId === null || !isValidUsername(rawId) || rawId.includes('/')) {
+          sendText(res, 404, 'Introuvable');
+          return;
+        }
+        handleAdminAccountThreads(req, res, authed, rawId);
         return;
       }
-      await handleAdminSessionDetail(req, res, authed, rawId, ip);
+      if (segments.length === 2) {
+        const rawId = decodePathSegment(segments[0]);
+        const threadId = decodePathSegment(segments[1]);
+        if (
+          rawId === null ||
+          threadId === null ||
+          !isValidUsername(rawId) ||
+          rawId.includes('/') ||
+          !THREAD_ID_RE.test(threadId)
+        ) {
+          sendText(res, 404, 'Introuvable');
+          return;
+        }
+        await handleAdminThreadDetail(req, res, authed, rawId, threadId, ip);
+        return;
+      }
+      sendText(res, 404, 'Introuvable');
       return;
     }
 

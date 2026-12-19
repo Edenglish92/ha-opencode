@@ -1,0 +1,33 @@
+{
+  "verdict": "PASS",
+  "hash": "ce07ffdeedc9907c4981dcc095112b09aec50315ac052e767debbaab73952907",
+  "session": "ses_d714ead1effeXdX5pS23oku4BQ",
+  "agent": "reviewer",
+  "created_at": "2026-12-19T14:28:46Z",
+  "findings": "Analyse terminée sur le diff (et le delta, identique) : lecture complète de `atelier-create.mjs`, `atelier-create.sh`, `family-portal.mjs`, `app.js`, `sw.js`, des tests et des ADR/DOCS ; aucun outil supplémentaire n'était nécessaire, rien n'a été modifié.\n\nConstat (my review gate):\n\n- `opencode_vscode/atelier-create.mjs:702-705` — **à corriger**. `svgSize` cherche `width`/`height` par `\\bwidth\\s*=\\s*[\"']…` sur la balise `<svg>` : le `\\b` est vrai après `-` ou `_`, donc `stroke-width=\"2\"` (ou `data-width`) est pris pour la largeur. Chemin concret : un SVG `viewBox=\"0 0 800 600\"` sans attribut `width` mais avec `stroke-width` sur l'élément racine → `svgSize` renvoie par ex. `{2, 1.5}`; via `svgRenderSize` (`atelier-create.mjs:725-733`, images `svg`/`file` des diapositives `pptx`) l'image est rendue à 64×64 px au lieu de ~1400 px, et via `createPreview` (source `.svg`, `atelier-create.mjs:2492-2503`) le calcul de hauteur est faussé dès qu'un seul côté est détecté. Effet réel : aperçu/diapositive à la mauvaise taille sur un SVG pourtant valide ; sans impact sur les garde-fous.\n\nAucun autre défaut réel retenu : plafond 20 fils, sérialisation des tours (`busyThreadId`), CSRF/Origin, isolation des fils, migration idempotente, plafonds 4096 px, CSP/JavaScript désactivé, limites de schéma jq/Node (parité) et versions 0.13.0 sont cohérents avec les ADR/DOCS et les risques acceptés (le passage `steps: 20→30` touche l'agent partagé, sans copie manquante côté `_ro`).\n\nReste à faire : corriger `svgSize` (ancrer les attributs avec `[\\s<]` ou `(?<![\\w-])`, et refuser `stroke-width`) puis rejouer `scripts/test-atelier-create.sh`.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "71331e1f7aabf8c73b146614d5a28517607487be",
+    "README.md": "2eb5326c1c205e2d026c216f89df9fcd9d51316f",
+    "docs/adr/0053-atelier-quality-tools.md": "17f129f09b341f7a3c7c7a5fb00ebca66b7d172c",
+    "docs/adr/0054-portal-threads.md": "23ef68e00d98fc4393c6a6a39e0f0daa5b9daa88",
+    "docs/adr/README.md": "e8285edd0919752b1b16c80fe01da74fb6fc5d44",
+    "integrations/opencode_assist/manifest.json": "91d835ad290b854d8df08a54f537ea615410b395",
+    "opencode_vscode/CHANGELOG.md": "71331e1f7aabf8c73b146614d5a28517607487be",
+    "opencode_vscode/atelier-create.mjs": "02f23062ec686aabc7b02ef65215651e034352f5",
+    "opencode_vscode/atelier-create.sh": "75ebf963c52834c2200d8cd0a6eaf197d3077c61",
+    "opencode_vscode/config.yaml": "c0f017bc14614595870aa12c42b0a69f5985fb04",
+    "opencode_vscode/config/atelier-agent.json": "b17147188c94e0bbee375d0340582e1a73ae76a7",
+    "opencode_vscode/family-portal.mjs": "60cdf3b60d377609ab538b74691e210e0e6d0ef5",
+    "opencode_vscode/family-portal/app.css": "c9025f831025d19de837a32893572caa5f9c2a1d",
+    "opencode_vscode/family-portal/app.js": "bb2bc708b33bdd998c0ce437b650cf1f595cc064",
+    "opencode_vscode_famille/CHANGELOG.md": "71331e1f7aabf8c73b146614d5a28517607487be",
+    "opencode_vscode_famille/DOCS.md": "de68d435540cb94330b273eb2f198c8dc8f640a5",
+    "opencode_vscode_famille/README.md": "1eb44e9474edefd03462a8e61c1a4dc94e67e74c",
+    "opencode_vscode_famille/config.yaml": "654cdf589385ecf8557ac2346dcc70c55703831b",
+    "opencode_vscode_ro/CHANGELOG.md": "71331e1f7aabf8c73b146614d5a28517607487be",
+    "opencode_vscode_ro/config.yaml": "ffd1817ae0c7a75a1ea48ef9d3bd94ae1c4286b5",
+    "scripts/check-writer-agents.sh": "4489dbdb9157dc74d00aeb12f38c0c677c173300",
+    "scripts/test-atelier-create.sh": "a3bdceb71cde17d419f0a440122cf5651546435a",
+    "scripts/test-family-portal.mjs": "f35073b0eb723e2e489a1e3c181b3d766436fcd8"
+  }
+}

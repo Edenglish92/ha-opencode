@@ -1156,8 +1156,8 @@ if [ "$fail" -eq 0 ]; then
   # --- atelier : agent du profil famille, wrapper unique ------------------
   jq -e '.mode == "primary"' "$atelier" >/dev/null \
     || err "atelier: mode primary attendu"
-  jq -e '.steps == 20' "$atelier" >/dev/null \
-    || err "atelier: steps 20 attendu"
+  jq -e '.steps == 30' "$atelier" >/dev/null \
+    || err "atelier: steps 30 attendu"
   jq -e '.permissions[0] == {"action":"*","resource":"*","effect":"deny"}' "$atelier" >/dev/null \
     || err "atelier: deny global absent en tete"
   jq -e '[.permissions[] | select(.action == "shell" and .effect == "allow")] | length == 2' "$atelier" >/dev/null \

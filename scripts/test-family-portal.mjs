@@ -171,6 +171,9 @@ async function startPortal(overrides = {}) {
   const atelierRoot = path.join(root, 'atelier');
   const fake = overrides.fake || (await startFakeOpencode());
   const clock = { time: overrides.startTime ?? TEST_TIME };
+  if (typeof overrides.seed === 'function') {
+    overrides.seed({ root, dataDir, atelierRoot });
+  }
   const portalOptions = {
     dataDir,
     opencodeBase: fake.url,
@@ -443,6 +446,82 @@ async function sendMessage(client, text, opts = {}) {
     origin: opts.origin,
     headers: opts.headers,
   });
+}
+
+async function pageCsrf(client) {
+  const app = await client.get('/app');
+  assert.equal(app.status, 200);
+  return extractCsrf(app.text);
+}
+
+async function createThread(client, opts = {}) {
+  const csrf = opts.csrf === undefined ? await pageCsrf(client) : opts.csrf;
+  return client.post('/api/me/threads', {
+    json: opts.json ?? {},
+    csrf: csrf === null ? '' : csrf,
+    origin: opts.origin,
+    headers: opts.headers,
+  });
+}
+
+async function sendThreadMessage(client, threadId, text, opts = {}) {
+  const csrf = opts.csrf === undefined ? await pageCsrf(client) : opts.csrf;
+  return client.post(`/api/me/threads/${encodeURIComponent(threadId)}/messages`, {
+    json: opts.json ?? { text },
+    csrf: csrf === null ? '' : csrf,
+    origin: opts.origin,
+    headers: opts.headers,
+  });
+}
+
+async function deleteThread(client, threadId, opts = {}) {
+  const csrf = opts.csrf === undefined ? await pageCsrf(client) : opts.csrf;
+  return client.request(`/api/me/threads/${encodeURIComponent(threadId)}`, {
+    method: 'DELETE',
+    csrf: csrf === null ? '' : csrf,
+    origin: opts.origin,
+    headers: opts.headers,
+  });
+}
+
+async function getThreadState(client, threadId) {
+  return client.get(`/api/me/threads/${encodeURIComponent(threadId)}/state`);
+}
+
+async function waitForThreadState(
+  client,
+  threadId,
+  predicate = (state) => !state.busy && !state.accountBusy,
+  timeoutMs = 4000,
+) {
+  const end = Date.now() + timeoutMs;
+  let last = null;
+  while (Date.now() < end) {
+    const res = await getThreadState(client, threadId);
+    if (res.status !== 200) throw new Error(`thread state HTTP ${res.status}`);
+    last = res.data;
+    if (predicate(last)) return last;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  throw new Error(`thread state non atteint: ${JSON.stringify(last)}`);
+}
+
+function scryptRecord(password) {
+  const salt = crypto.randomBytes(16);
+  const N = 16384;
+  const r = 8;
+  const p = 1;
+  const keylen = 64;
+  const hash = crypto.scryptSync(password, salt, keylen, { N, r, p });
+  return {
+    alg: 'scrypt',
+    N,
+    r,
+    p,
+    keylen,
+    salt: salt.toString('hex'),
+    hash: hash.toString('hex'),
+  };
 }
 
 function readAccounts(harness) {
@@ -1058,19 +1137,38 @@ test('membres : admin seul, 403 admin, OpenCode impose agent/dossier, sessions e
     assert.equal(tomState.messages[1].text, 'Réponse de Tom');
     assert.equal(readAccounts(harness).accounts.tom.opencodeSessionId, 'ses_test_2');
 
+    const leaThreads = await lea.get('/api/me/threads');
+    assert.equal(leaThreads.status, 200);
+    assert.equal(leaThreads.data.threads.length, 1);
+    const leaThreadId = leaThreads.data.threads[0].id;
+    const tomThreads = await tom.get('/api/me/threads');
+    assert.equal(tomThreads.status, 200);
+    assert.equal(tomThreads.data.threads.length, 1);
+    const tomThreadId = tomThreads.data.threads[0].id;
+
     const sessionsPage = await admin.get('/admin/sessions');
     assert.equal(sessionsPage.status, 200);
-    assert.ok(sessionsPage.text.includes('ses_test_1'));
-    assert.ok(sessionsPage.text.includes('ses_test_2'));
+    assert.ok(sessionsPage.text.includes('Bonjour atelier'));
+    assert.ok(sessionsPage.text.includes('Salut Tom'));
+    assert.ok(!sessionsPage.text.includes('ses_test_1'), 'id OpenCode non expose');
+    assert.ok(!sessionsPage.text.includes('ses_test_2'), 'id OpenCode non expose');
     const leaSessionPage = await admin.get('/admin/sessions/lea');
     assert.equal(leaSessionPage.status, 200);
-    assert.ok(leaSessionPage.text.includes('&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;'));
-    assert.ok(!leaSessionPage.text.includes(hostileAssistant));
     assert.ok(leaSessionPage.text.includes('Bonjour atelier'));
+    assert.ok(!leaSessionPage.text.includes('ses_test_1'), 'id OpenCode non expose');
+    const leaThreadPage = await admin.get(`/admin/sessions/lea/${leaThreadId}`);
+    assert.equal(leaThreadPage.status, 200);
+    assert.ok(leaThreadPage.text.includes('&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;'));
+    assert.ok(!leaThreadPage.text.includes(hostileAssistant));
+    assert.ok(leaThreadPage.text.includes('Bonjour atelier'));
+    assert.ok(!leaThreadPage.text.includes('ses_test_1'));
     const tomSessionPage = await admin.get('/admin/sessions/tom');
     assert.equal(tomSessionPage.status, 200);
-    assert.ok(tomSessionPage.text.includes('Réponse de Tom'));
     assert.ok(tomSessionPage.text.includes('Salut Tom'));
+    const tomThreadPage = await admin.get(`/admin/sessions/tom/${tomThreadId}`);
+    assert.equal(tomThreadPage.status, 200);
+    assert.ok(tomThreadPage.text.includes('Réponse de Tom'));
+    assert.ok(tomThreadPage.text.includes('Salut Tom'));
     const missingSession = await admin.get('/admin/sessions/inconnu');
     assert.equal(missingSession.status, 404);
 
@@ -1452,8 +1550,14 @@ test('OpenCode : delai depasse, erreur reseau et session inexistante', async () 
     const state = await waitForState(lea, undefined, 3000);
     assert.match(state.lastError, /injoignable/);
     assert.equal(state.busy, false);
-    // Lecture admin d'une session : aucune session associee, message clair.
-    const adminPage = await admin.get('/admin/sessions/lea');
+    // Lecture admin d'une discussion : aucune session associee, message clair.
+    const leaThreads = await lea.get('/api/me/threads');
+    assert.equal(leaThreads.status, 200);
+    assert.equal(leaThreads.data.threads.length, 1);
+    const adminThreadsPage = await admin.get('/admin/sessions/lea');
+    assert.equal(adminThreadsPage.status, 200);
+    assert.ok(adminThreadsPage.text.includes('Reseau coupe'));
+    const adminPage = await admin.get(`/admin/sessions/lea/${leaThreads.data.threads[0].id}`);
     assert.equal(adminPage.status, 200);
     assert.ok(adminPage.text.includes('Aucune session OpenCode'));
   } finally {
@@ -2184,6 +2288,819 @@ test('OpenCode API : Accept JSON et Basic sur tous les appels du portail', async
         `${call.method} ${call.path} : Accept: application/json attendu`,
       );
     }
+  } finally {
+    await harness.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 11. Discussions multiples par compte (fils, migration, isolation, admin)
+// ---------------------------------------------------------------------------
+
+test('discussions : migration de la session OpenCode existante en premier fil', async () => {
+  const legacyPassword = 'lea-password-12345';
+  const harness = await startPortal({
+    seed({ dataDir }) {
+      fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+      fs.chmodSync(dataDir, 0o700);
+      const ts = new Date(TEST_TIME).toISOString();
+      const account = {
+        username: 'lea',
+        displayName: 'Lea',
+        role: 'member',
+        active: true,
+        password: scryptRecord(legacyPassword),
+        totp: null,
+        backupCodes: [],
+        sessionEpoch: 1,
+        opencodeSessionId: 'ses_legacy_1',
+        createdAt: ts,
+        updatedAt: ts,
+      };
+      fs.writeFileSync(
+        path.join(dataDir, 'accounts.json'),
+        JSON.stringify({ version: 1, accounts: { lea: account } }, null, 2) + '\n',
+        { mode: 0o600 },
+      );
+      fs.chmodSync(path.join(dataDir, 'accounts.json'), 0o600);
+    },
+  });
+  let secondPortal = null;
+  try {
+    const lea = makeClient(harness.baseUrl);
+    const leaEnroll = await loginAndEnroll(lea, 'lea', legacyPassword, harness.clock.time);
+
+    const threads = await lea.get('/api/me/threads');
+    assert.equal(threads.status, 200);
+    assert.equal(threads.data.threads.length, 1, 'session existante migree en premier fil');
+    const thread = threads.data.threads[0];
+    assert.equal(thread.title, 'Discussion');
+    assert.ok(thread.id && thread.id !== 'ses_legacy_1');
+    assert.ok(!threads.text.includes('ses_legacy_1'), 'id OpenCode jamais expose');
+    assert.ok(!/opencodeSessionId/.test(threads.text), 'mapping OpenCode non expose');
+
+    const stored = readAccounts(harness).accounts.lea;
+    assert.equal(stored.threads.length, 1);
+    assert.equal(stored.threads[0].opencodeSessionId, 'ses_legacy_1');
+    assert.equal(stored.threads[0].title, 'Discussion');
+    assert.equal(fs.statSync(path.join(harness.dataDir, 'accounts.json')).mode & 0o777, 0o600);
+
+    harness.fake.messageData = [];
+    const sent = await sendThreadMessage(lea, thread.id, 'Bonjour apres migration');
+    assert.equal(sent.status, 202);
+    await waitForThreadState(lea, thread.id);
+    const createCalls = harness.fake.requests.filter(
+      (r) => r.method === 'POST' && r.path === '/api/session',
+    );
+    assert.equal(createCalls.length, 0, 'session existante reutilisee sans recreation');
+    const promptCalls = harness.fake.requests.filter(
+      (r) => r.method === 'POST' && /\/prompt$/.test(r.path),
+    );
+    assert.equal(promptCalls.length, 1);
+    assert.equal(promptCalls[0].path, '/api/session/ses_legacy_1/prompt');
+    assert.equal(readAccounts(harness).accounts.lea.threads[0].title, 'Discussion');
+    assert.ok(!readLog(harness).includes('ses_legacy_1'), 'id OpenCode jamais journalise');
+
+    // Deuxieme demarrage sur le meme dataDir : pas de duplication ni de perte.
+    await harness.portal.stop();
+    secondPortal = createPortal({
+      dataDir: harness.dataDir,
+      opencodeBase: harness.fake.url,
+      opencodePassword: FAKE_PASSWORD,
+      adminPassword: ADMIN_PASSWORD,
+      port: 0,
+      host: '127.0.0.1',
+      secureCookies: true,
+      now: () => harness.clock.time,
+      atelierRoot: harness.atelierRoot,
+      busyDelayMs: 5,
+      busyRetries: 1,
+      taskTimeoutMs: 5000,
+    });
+    const info2 = await secondPortal.start();
+    const base2 = `http://127.0.0.1:${info2.port}`;
+    harness.clock.time += 30_000;
+    const lea2 = makeClient(base2);
+    const relogin = await loginWithTotp(lea2, 'lea', legacyPassword, harness.clock.time, {
+      secret: leaEnroll.secret,
+    });
+    assert.equal(relogin.res.status, 303);
+
+    const threads2 = await lea2.get('/api/me/threads');
+    assert.equal(threads2.status, 200);
+    assert.equal(threads2.data.threads.length, 1, 'aucune duplication au redemarrage');
+    assert.equal(threads2.data.threads[0].id, thread.id, 'meme id de fil');
+    assert.ok(!threads2.text.includes('ses_legacy_1'));
+    const stored2 = readAccounts(harness).accounts.lea;
+    assert.equal(stored2.threads.length, 1);
+    assert.equal(stored2.threads[0].opencodeSessionId, 'ses_legacy_1', 'meme session conservee');
+
+    assert.equal((await sendThreadMessage(lea2, thread.id, 'Apres redemarrage')).status, 202);
+    await waitForThreadState(lea2, thread.id);
+    const createCalls2 = harness.fake.requests.filter(
+      (r) => r.method === 'POST' && r.path === '/api/session',
+    );
+    assert.equal(createCalls2.length, 0, 'toujours aucune session recreee');
+    const promptCalls2 = harness.fake.requests.filter(
+      (r) => r.method === 'POST' && /\/prompt$/.test(r.path),
+    );
+    assert.equal(promptCalls2.length, 2);
+    assert.ok(promptCalls2.every((r) => r.path === '/api/session/ses_legacy_1/prompt'));
+    assert.ok(!readLog(harness).includes('ses_legacy_1'), 'auth.log sans id OpenCode');
+    assert.ok(!/ses_test_/.test(readLog(harness)), 'auth.log sans id OpenCode');
+  } finally {
+    if (secondPortal) await secondPortal.stop();
+    await harness.close();
+  }
+});
+
+test('discussions : creer, lister, envoyer, supprimer, plafond et CSRF/Origin', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+
+    // Aucune session OpenCode creee a la connexion : creation paresseuse.
+    const initial = await lea.get('/api/me/threads');
+    assert.equal(initial.status, 200);
+    assert.deepEqual(initial.data.threads, []);
+    assert.equal(
+      harness.fake.requests.filter((r) => r.method === 'POST' && r.path === '/api/session').length,
+      0,
+    );
+
+    // Auth requise sur les routes de fils.
+    const anon = makeClient(harness.baseUrl);
+    assert.equal((await anon.get('/api/me/threads')).status, 401);
+    assert.equal((await anon.post('/api/me/threads', { json: {} })).status, 401);
+    assert.equal((await anon.get('/api/me/threads/abcdefgh/state')).status, 401);
+    assert.equal((await anon.post('/api/me/threads/abcdefgh/messages', { json: { text: 'x' } })).status, 401);
+    assert.equal((await anon.request('/api/me/threads/abcdefgh', { method: 'DELETE' })).status, 401);
+
+    // CSRF / Origin refuses sur POST /api/me/threads, sans creer de session.
+    assert.equal((await createThread(lea, { csrf: 'mauvais' })).status, 403);
+    assert.equal((await createThread(lea, { csrf: null })).status, 403);
+    assert.equal((await createThread(lea, { origin: 'https://evil.example' })).status, 403);
+    assert.equal(
+      harness.fake.requests.filter((r) => r.method === 'POST' && r.path === '/api/session').length,
+      0,
+    );
+
+    // Creation : agent atelier et dossier imposes par le serveur, champs client ignores.
+    const created = await createThread(lea, {
+      json: { opencodeSessionId: 'evil', agent: 'evil', directory: '/etc', location: { directory: '/etc' } },
+    });
+    assert.equal(created.status, 201);
+    assert.equal(created.data.ok, true);
+    const thread = created.data.thread;
+    assert.ok(thread && typeof thread.id === 'string' && thread.id.length >= 8);
+    assert.equal(thread.title, 'Nouvelle discussion');
+    assert.ok(!created.text.includes('ses_test_'), 'id OpenCode absent de la reponse');
+    assert.ok(!/opencodeSessionId/.test(created.text));
+    const createCall = harness.fake.requests.find(
+      (r) => r.method === 'POST' && r.path === '/api/session',
+    );
+    assert.deepEqual(createCall.body, {
+      agent: 'atelier',
+      location: { directory: fs.realpathSync(path.join(harness.atelierRoot, 'lea')) },
+    });
+    assert.equal(fs.statSync(path.join(harness.atelierRoot, 'lea')).mode & 0o777, 0o700);
+
+    const listed = await lea.get('/api/me/threads');
+    assert.equal(listed.status, 200);
+    assert.equal(listed.data.threads.length, 1);
+    assert.equal(listed.data.threads[0].id, thread.id);
+    assert.ok(!listed.text.includes('ses_test_'));
+    assert.ok(!/opencodeSessionId/.test(listed.text));
+
+    // CSRF/Origin/validation sur l'envoi dans un fil.
+    assert.equal((await sendThreadMessage(lea, thread.id, 'test', { csrf: 'mauvais' })).status, 403);
+    assert.equal(
+      (await sendThreadMessage(lea, thread.id, 'test', { origin: 'https://evil.example' })).status,
+      403,
+    );
+    assert.equal((await sendThreadMessage(lea, thread.id, '   ')).status, 400);
+    assert.equal((await sendThreadMessage(lea, thread.id, 'x'.repeat(4001))).status, 400);
+    assert.equal(
+      harness.fake.requests.filter((r) => r.method === 'POST' && /\/prompt$/.test(r.path)).length,
+      0,
+    );
+
+    // Envoi : le titre derive du premier message.
+    harness.fake.messageData = [];
+    const text = '   Bonjour   atelier\nsur deux lignes   ';
+    const sent = await sendThreadMessage(lea, thread.id, text);
+    assert.equal(sent.status, 202);
+    assert.equal(sent.data.busy, true);
+    const done = await waitForThreadState(lea, thread.id);
+    assert.equal(done.messages[0].role, 'user');
+    assert.equal(done.messages[0].text, text);
+    const promptCall = harness.fake.requests.find(
+      (r) => r.method === 'POST' && r.path.endsWith('/prompt'),
+    );
+    assert.deepEqual(promptCall.body, { text });
+    assert.equal(promptCall.path, '/api/session/ses_test_1/prompt');
+    const titled = await lea.get('/api/me/threads');
+    assert.equal(titled.data.threads[0].title, 'Bonjour atelier sur deux lignes');
+
+    // Suppression : CSRF/Origin requis.
+    assert.equal((await deleteThread(lea, thread.id, { csrf: 'mauvais' })).status, 403);
+    assert.equal((await deleteThread(lea, thread.id, { csrf: null })).status, 403);
+    assert.equal(
+      (await deleteThread(lea, thread.id, { origin: 'https://evil.example' })).status,
+      403,
+    );
+    assert.equal((await lea.get('/api/me/threads')).data.threads.length, 1);
+
+    // Suppression reelle : DELETE OpenCode best effort et mapping retire.
+    const deleted = await deleteThread(lea, thread.id);
+    assert.equal(deleted.status, 200);
+    assert.equal(deleted.data.ok, true);
+    await waitForCondition(
+      () =>
+        harness.fake.requests.some(
+          (r) => r.method === 'DELETE' && r.path === '/api/session/ses_test_1',
+        ),
+      3000,
+    );
+    assert.deepEqual((await lea.get('/api/me/threads')).data.threads, []);
+    assert.equal((await getThreadState(lea, thread.id)).status, 404);
+    assert.ok(!readAccounts(harness).accounts.lea.threads.some((t) => t.id === thread.id));
+
+    // Plafond de 20 fils par compte ; la suppression libere une place.
+    const createdIds = [];
+    for (let i = 0; i < 20; i += 1) {
+      const res = await createThread(lea);
+      assert.equal(res.status, 201, `creation fil ${i + 1}`);
+      createdIds.push(res.data.thread.id);
+    }
+    assert.equal((await lea.get('/api/me/threads')).data.threads.length, 20);
+    const beforeCap = harness.fake.requests.filter(
+      (r) => r.method === 'POST' && r.path === '/api/session',
+    ).length;
+    const overCap = await createThread(lea);
+    assert.equal(overCap.status, 409);
+    assert.match(overCap.data.error, /Limite de 20 discussions/);
+    assert.equal(
+      harness.fake.requests.filter((r) => r.method === 'POST' && r.path === '/api/session').length,
+      beforeCap,
+      'aucune session OpenCode creee au-dela du plafond',
+    );
+    assert.equal((await deleteThread(lea, createdIds[0])).status, 200);
+    assert.equal((await createThread(lea)).status, 201);
+    assert.equal((await lea.get('/api/me/threads')).data.threads.length, 20);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('discussions : titres derives (60 max), echappes dans /app et /admin, app.js sans innerHTML', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    harness.fake.messageData = [];
+
+    const hostile = '  <img src=x onerror=alert(1)>  ';
+    const first = await createThread(lea);
+    const firstId = first.data.thread.id;
+    assert.equal((await sendThreadMessage(lea, firstId, hostile)).status, 202);
+    await waitForThreadState(lea, firstId);
+    let list = await lea.get('/api/me/threads');
+    let t = list.data.threads.find((item) => item.id === firstId);
+    assert.equal(t.title, '<img src=x onerror=alert(1)>');
+
+    const appPage = await lea.get(`/app?thread=${encodeURIComponent(firstId)}`);
+    assert.equal(appPage.status, 200);
+    assert.ok(appPage.text.includes('&lt;img src=x onerror=alert(1)&gt;'));
+    assert.ok(!appPage.text.includes('<img src=x onerror=alert(1)>'));
+    const adminList = await admin.get('/admin/sessions/lea');
+    assert.equal(adminList.status, 200);
+    assert.ok(adminList.text.includes('&lt;img src=x onerror=alert(1)&gt;'));
+    assert.ok(!adminList.text.includes('<img src=x onerror=alert(1)>'));
+    const adminDetail = await admin.get(`/admin/sessions/lea/${firstId}`);
+    assert.equal(adminDetail.status, 200);
+    assert.ok(adminDetail.text.includes('&lt;img src=x onerror=alert(1)&gt;'));
+    assert.ok(!adminDetail.text.includes('<img src=x onerror=alert(1)>'));
+
+    const second = await createThread(lea);
+    const secondId = second.data.thread.id;
+    const longText = `  ${'a'.repeat(100)}\n`;
+    assert.equal((await sendThreadMessage(lea, secondId, longText)).status, 202);
+    await waitForThreadState(lea, secondId);
+    list = await lea.get('/api/me/threads');
+    t = list.data.threads.find((item) => item.id === secondId);
+    assert.equal(t.title, `${'a'.repeat(59)}…`);
+    assert.equal(Array.from(t.title).length, 60);
+    assert.equal((await sendThreadMessage(lea, secondId, 'Autre sujet')).status, 202);
+    await waitForThreadState(lea, secondId);
+    list = await lea.get('/api/me/threads');
+    t = list.data.threads.find((item) => item.id === secondId);
+    assert.equal(t.title, `${'a'.repeat(59)}…`, 'titre fixe apres le premier message');
+
+    const js = await lea.get('/static/app.js');
+    assert.equal(js.status, 200);
+    assert.ok(!js.text.includes('innerHTML'), 'aucun innerHTML dans app.js');
+    assert.ok(js.text.includes('textContent'));
+    assert.ok(js.text.includes('Nouvelle discussion'));
+  } finally {
+    await harness.close();
+  }
+});
+
+test('discussions : un seul tour actif par compte, 409 autre fil, suppression refusee pendant un tour', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+
+    const threadA = (await createThread(lea)).data.thread;
+    const threadB = (await createThread(lea)).data.thread;
+    harness.fake.messageData = (sessionId) =>
+      sessionId === 'ses_test_1'
+        ? [
+            { type: 'assistant', content: [{ type: 'text', text: 'Reponse A' }] },
+            { type: 'user', content: [{ type: 'text', text: 'Question A' }] },
+          ]
+        : [
+            { type: 'assistant', content: [{ type: 'text', text: 'Reponse B' }] },
+            { type: 'user', content: [{ type: 'text', text: 'Question B' }] },
+          ];
+
+    let releaseWait;
+    harness.fake.waitGate = new Promise((resolve) => {
+      releaseWait = resolve;
+    });
+    const sendA = await sendThreadMessage(lea, threadA.id, 'Question A');
+    assert.equal(sendA.status, 202);
+    const stateA = await getThreadState(lea, threadA.id);
+    assert.equal(stateA.status, 200);
+    assert.equal(stateA.data.busy, true);
+    assert.equal(stateA.data.accountBusy, true);
+    const stateB = await getThreadState(lea, threadB.id);
+    assert.equal(stateB.status, 200);
+    assert.equal(stateB.data.busy, false);
+    assert.equal(stateB.data.accountBusy, true);
+
+    const sendB = await sendThreadMessage(lea, threadB.id, 'Question B');
+    assert.equal(sendB.status, 409);
+    assert.equal(sendB.data.error, 'Une réponse est déjà en cours dans une autre discussion.');
+    const sendA2 = await sendThreadMessage(lea, threadA.id, 'Encore A');
+    assert.equal(sendA2.status, 409);
+    assert.match(sendA2.data.error, /travaille encore/);
+    const deleteBusy = await deleteThread(lea, threadA.id);
+    assert.equal(deleteBusy.status, 409);
+    assert.match(deleteBusy.data.error, /déjà en cours/);
+
+    // Creer un fil pendant un tour est autorise sans perturber le fil occupe.
+    const createDuring = await createThread(lea);
+    assert.equal(createDuring.status, 201);
+    const threadC = createDuring.data.thread;
+    const stateADuring = await getThreadState(lea, threadA.id);
+    assert.equal(stateADuring.data.busy, true, 'fil occupe toujours actif apres creation');
+    assert.equal(stateADuring.data.accountBusy, true);
+    const stateCDuring = await getThreadState(lea, threadC.id);
+    assert.equal(stateCDuring.data.busy, false);
+    assert.equal(stateCDuring.data.accountBusy, true);
+
+    // Supprimer un autre fil pendant un tour est autorise ; le tour occupe continue.
+    const deleteOther = await deleteThread(lea, threadC.id);
+    assert.equal(deleteOther.status, 200);
+    await waitForCondition(
+      () =>
+        harness.fake.requests.some(
+          (r) => r.method === 'DELETE' && r.path === '/api/session/ses_test_3',
+        ),
+      3000,
+    );
+    const stateAAfterOtherDelete = await getThreadState(lea, threadA.id);
+    assert.equal(stateAAfterOtherDelete.data.busy, true, 'tour du fil occupe non perturbe');
+    const threadsDuring = await lea.get('/api/me/threads');
+    assert.ok(!threadsDuring.data.threads.some((t) => t.id === threadC.id));
+    assert.ok(threadsDuring.data.threads.some((t) => t.id === threadA.id && t.busy === true));
+
+    const promptPaths = harness.fake.requests
+      .filter((r) => r.method === 'POST' && /\/prompt$/.test(r.path))
+      .map((r) => r.path);
+    assert.deepEqual(promptPaths, ['/api/session/ses_test_1/prompt'], 'aucun prompt concurrent');
+
+    releaseWait();
+    harness.fake.waitGate = null;
+    const doneA = await waitForThreadState(lea, threadA.id, undefined, 5000);
+    assert.equal(doneA.busy, false);
+    assert.equal(doneA.accountBusy, false);
+    assert.equal(doneA.messages[1].text, 'Reponse A');
+
+    const sendB2 = await sendThreadMessage(lea, threadB.id, 'Question B');
+    assert.equal(sendB2.status, 202);
+    const doneB = await waitForThreadState(lea, threadB.id, undefined, 5000);
+    assert.equal(doneB.messages[1].text, 'Reponse B');
+    const allPrompts = harness.fake.requests
+      .filter((r) => r.method === 'POST' && /\/prompt$/.test(r.path))
+      .map((r) => r.path);
+    assert.ok(allPrompts.includes('/api/session/ses_test_2/prompt'));
+  } finally {
+    await harness.close();
+  }
+});
+
+test('discussions : 404 recree la session dans le bon fil et suppression retire le mapping', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    harness.fake.messageData = [];
+
+    const threadA = (await createThread(lea)).data.thread;
+    const threadB = (await createThread(lea)).data.thread;
+    let stored = readAccounts(harness).accounts.lea;
+    assert.equal(stored.threads.find((t) => t.id === threadA.id).opencodeSessionId, 'ses_test_1');
+    assert.equal(stored.threads.find((t) => t.id === threadB.id).opencodeSessionId, 'ses_test_2');
+
+    harness.fake.promptHandler = async (sessionId) => {
+      if (sessionId === 'ses_test_1') return { status: 404, body: { error: 'gone' } };
+      return null;
+    };
+    assert.equal((await sendThreadMessage(lea, threadA.id, 'Message A')).status, 202);
+    const doneA = await waitForThreadState(lea, threadA.id);
+    assert.equal(doneA.lastError, null);
+    stored = readAccounts(harness).accounts.lea;
+    assert.equal(stored.threads.find((t) => t.id === threadA.id).opencodeSessionId, 'ses_test_3');
+    assert.equal(stored.threads.find((t) => t.id === threadB.id).opencodeSessionId, 'ses_test_2');
+    const createdCalls = harness.fake.requests.filter(
+      (r) => r.method === 'POST' && r.path === '/api/session',
+    );
+    assert.equal(createdCalls.length, 3, 'une seule session recreee pour le fil A');
+    const promptsA = harness.fake.requests
+      .filter((r) => r.method === 'POST' && /\/prompt$/.test(r.path))
+      .map((r) => r.path);
+    assert.deepEqual(promptsA, [
+      '/api/session/ses_test_1/prompt',
+      '/api/session/ses_test_3/prompt',
+    ]);
+
+    harness.fake.promptHandler = null;
+    assert.equal((await sendThreadMessage(lea, threadB.id, 'Message B')).status, 202);
+    await waitForThreadState(lea, threadB.id);
+    stored = readAccounts(harness).accounts.lea;
+    assert.equal(stored.threads.find((t) => t.id === threadB.id).opencodeSessionId, 'ses_test_2');
+    const promptsB = harness.fake.requests
+      .filter((r) => r.method === 'POST' && /\/prompt$/.test(r.path))
+      .map((r) => r.path);
+    assert.equal(promptsB[promptsB.length - 1], '/api/session/ses_test_2/prompt');
+
+    // Suppression : DELETE best effort et mapping retire.
+    assert.equal((await deleteThread(lea, threadA.id)).status, 200);
+    await waitForCondition(
+      () =>
+        harness.fake.requests.some(
+          (r) => r.method === 'DELETE' && r.path === '/api/session/ses_test_3',
+        ),
+      3000,
+    );
+    stored = readAccounts(harness).accounts.lea;
+    assert.equal(stored.threads.length, 1);
+    assert.equal(stored.threads[0].id, threadB.id);
+    assert.equal(stored.threads.find((t) => t.id === threadA.id), undefined);
+    assert.equal((await getThreadState(lea, threadA.id)).status, 404);
+    assert.equal((await deleteThread(lea, threadB.id)).status, 200);
+    await waitForCondition(
+      () =>
+        harness.fake.requests.some(
+          (r) => r.method === 'DELETE' && r.path === '/api/session/ses_test_2',
+        ),
+      3000,
+    );
+    assert.equal((await lea.get('/api/me/threads')).data.threads.length, 0);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('discussions : isolation entre membres, admin voit tout, jamais d id OpenCode', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    assert.equal((await adminCreateMember(admin, 'tom', 'tom-password-12345', 'Tom')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    const tom = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    await loginAndEnroll(tom, 'tom', 'tom-password-12345', harness.clock.time);
+
+    const hostileAssistant = '<script>alert("xss")</script>';
+    harness.fake.messageData = (sessionId) =>
+      sessionId === 'ses_test_1'
+        ? [
+            { type: 'assistant', content: [{ type: 'text', text: hostileAssistant }] },
+            { type: 'user', content: [{ type: 'text', text: 'Message de Lea' }] },
+          ]
+        : [
+            { type: 'assistant', content: [{ type: 'text', text: 'Reponse Tom' }] },
+            { type: 'user', content: [{ type: 'text', text: 'Message de Tom' }] },
+          ];
+
+    const leaThread = (await createThread(lea)).data.thread;
+    const tomThread = (await createThread(tom)).data.thread;
+    assert.equal((await sendThreadMessage(lea, leaThread.id, 'Message de Lea')).status, 202);
+    await waitForThreadState(lea, leaThread.id);
+    assert.equal((await sendThreadMessage(tom, tomThread.id, 'Message de Tom')).status, 202);
+    await waitForThreadState(tom, tomThread.id);
+
+    const leaList = await lea.get('/api/me/threads');
+    assert.deepEqual(leaList.data.threads.map((t) => t.id), [leaThread.id]);
+    assert.ok(!/ses_test_/.test(leaList.text));
+    assert.ok(!/opencodeSessionId/.test(leaList.text));
+    const tomList = await tom.get('/api/me/threads');
+    assert.deepEqual(tomList.data.threads.map((t) => t.id), [tomThread.id]);
+    assert.ok(!/ses_test_/.test(tomList.text));
+
+    const tomReadsLea = await getThreadState(tom, leaThread.id);
+    assert.equal(tomReadsLea.status, 404);
+    assert.ok(!/ses_test_|Message de Lea/.test(tomReadsLea.text));
+    const beforePrompts = harness.fake.requests.filter(
+      (r) => r.method === 'POST' && /\/prompt$/.test(r.path),
+    ).length;
+    const tomWritesLea = await sendThreadMessage(tom, leaThread.id, 'Intrusion');
+    assert.equal(tomWritesLea.status, 404);
+    assert.equal(
+      harness.fake.requests.filter((r) => r.method === 'POST' && /\/prompt$/.test(r.path)).length,
+      beforePrompts,
+      'aucun prompt declenche sur le fil d autrui',
+    );
+    assert.equal((await deleteThread(tom, leaThread.id)).status, 404);
+    assert.equal((await lea.get('/api/me/threads')).data.threads.length, 1);
+    assert.equal((await getThreadState(tom, 'ses_test_1')).status, 404, 'id OpenCode refuse comme id de fil');
+    assert.equal(
+      (await sendThreadMessage(tom, tomThread.id, 'Test', {
+        json: { text: 'Test', opencodeSessionId: 'ses_test_1', threadId: leaThread.id },
+      })).status,
+      202,
+    );
+    await waitForThreadState(tom, tomThread.id);
+
+    // Admin : lecture de tous les comptes et fils, aucun id OpenCode, membre 403.
+    const adminSessions = await admin.get('/admin/sessions');
+    assert.equal(adminSessions.status, 200);
+    assert.ok(adminSessions.text.includes('Message de Lea'));
+    assert.ok(adminSessions.text.includes('Message de Tom'));
+    assert.ok(!/ses_test_/.test(adminSessions.text));
+    const adminLea = await admin.get('/admin/sessions/lea');
+    assert.equal(adminLea.status, 200);
+    assert.ok(adminLea.text.includes('Message de Lea'));
+    assert.ok(!/ses_test_/.test(adminLea.text));
+    const adminLeaThread = await admin.get(`/admin/sessions/lea/${leaThread.id}`);
+    assert.equal(adminLeaThread.status, 200);
+    assert.ok(adminLeaThread.text.includes('&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;'));
+    assert.ok(!adminLeaThread.text.includes(hostileAssistant));
+    assert.ok(adminLeaThread.text.includes('Message de Lea'));
+    assert.ok(!/ses_test_/.test(adminLeaThread.text));
+    assert.ok(!adminLeaThread.text.includes('<textarea'));
+    const adminTomThread = await admin.get(`/admin/sessions/tom/${tomThread.id}`);
+    assert.equal(adminTomThread.status, 200);
+    assert.ok(adminTomThread.text.includes('Reponse Tom'));
+    assert.ok(adminTomThread.text.includes('Message de Tom'));
+    assert.equal((await admin.get('/admin/sessions/lea/ses_test_1')).status, 404);
+    assert.equal((await admin.get('/admin/sessions/lea/inconnu12')).status, 404);
+
+    for (const route of [
+      '/admin/sessions',
+      '/admin/sessions/lea',
+      `/admin/sessions/lea/${leaThread.id}`,
+      `/admin/sessions/tom/${tomThread.id}`,
+    ]) {
+      const res = await tom.get(route);
+      assert.equal(res.status, 403, `membre ${route} doit recevoir 403`);
+    }
+  } finally {
+    await harness.close();
+  }
+});
+
+test('discussions : timeout au prompt ou apres prompt libere le busy, efface le mapping et supprime la session', async () => {
+  // Cas 1 : depassement du delai de tache juste apres la reponse du prompt.
+  const harness1 = await startPortal({
+    portal: { taskTimeoutMs: 300, requestTimeoutMs: 5000 },
+  });
+  try {
+    const admin = makeClient(harness1.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness1.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness1.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness1.clock.time);
+    harness1.fake.messageData = [];
+    const thread = (await createThread(lea)).data.thread;
+    harness1.fake.promptHandler = async () => ({ delay: 400, status: 200, body: {} });
+
+    const sent = await sendThreadMessage(lea, thread.id, 'Trop lent');
+    assert.equal(sent.status, 202);
+    const failed = await waitForThreadState(lea, thread.id, undefined, 4000);
+    assert.equal(failed.busy, false);
+    assert.equal(failed.accountBusy, false);
+    assert.match(failed.lastError, /trop de temps/);
+    assert.equal(
+      readAccounts(harness1).accounts.lea.threads[0].opencodeSessionId,
+      null,
+      'mapping de session efface apres timeout',
+    );
+    await waitForCondition(
+      () =>
+        harness1.fake.requests.some(
+          (r) => r.method === 'DELETE' && r.path === '/api/session/ses_test_1',
+        ),
+      3000,
+    );
+
+    harness1.fake.promptHandler = null;
+    const retry = await sendThreadMessage(lea, thread.id, 'Nouvel essai');
+    assert.equal(retry.status, 202, 'le fil peut renvoyer apres timeout');
+    const done = await waitForThreadState(lea, thread.id, undefined, 4000);
+    assert.equal(done.busy, false);
+    assert.equal(done.lastError, null);
+    assert.equal(
+      readAccounts(harness1).accounts.lea.threads[0].opencodeSessionId,
+      'ses_test_2',
+      'nouvelle session creee au renvoi',
+    );
+    const prompts = harness1.fake.requests
+      .filter((r) => r.method === 'POST' && /\/prompt$/.test(r.path))
+      .map((r) => r.path);
+    assert.deepEqual(prompts, ['/api/session/ses_test_1/prompt', '/api/session/ses_test_2/prompt']);
+  } finally {
+    await harness1.close();
+  }
+
+  // Cas 2 : timeout de la requete prompt elle-meme.
+  const harness2 = await startPortal({
+    portal: { taskTimeoutMs: 5000, requestTimeoutMs: 150 },
+  });
+  try {
+    const admin = makeClient(harness2.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness2.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness2.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness2.clock.time);
+    harness2.fake.messageData = [];
+    const thread = (await createThread(lea)).data.thread;
+    harness2.fake.promptHandler = async () => ({ delay: 400, status: 200, body: {} });
+
+    assert.equal((await sendThreadMessage(lea, thread.id, 'Prompt bloque')).status, 202);
+    const failed = await waitForThreadState(lea, thread.id, undefined, 4000);
+    assert.equal(failed.busy, false);
+    assert.equal(failed.accountBusy, false);
+    assert.match(failed.lastError, /trop de temps/);
+    assert.equal(readAccounts(harness2).accounts.lea.threads[0].opencodeSessionId, null);
+    await waitForCondition(
+      () =>
+        harness2.fake.requests.some(
+          (r) => r.method === 'DELETE' && r.path === '/api/session/ses_test_1',
+        ),
+      3000,
+    );
+    harness2.fake.promptHandler = null;
+    assert.equal((await sendThreadMessage(lea, thread.id, 'Apres timeout prompt')).status, 202);
+    const done = await waitForThreadState(lea, thread.id, undefined, 4000);
+    assert.equal(done.lastError, null);
+    assert.equal(done.busy, false);
+  } finally {
+    await harness2.close();
+  }
+});
+
+test('discussions : echec de sauvegarde ne bloque pas le busy et renvoie 500 clair', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    harness.fake.messageData = [];
+    const thread = (await createThread(lea)).data.thread;
+
+    const originalRenameSync = fs.renameSync;
+    let failAccountsWrite = true;
+    fs.renameSync = function (src, dst) {
+      if (failAccountsWrite && String(dst).endsWith('accounts.json')) {
+        failAccountsWrite = false;
+        throw new Error('disque plein');
+      }
+      return originalRenameSync.call(fs, src, dst);
+    };
+    let failed;
+    try {
+      failed = await sendThreadMessage(lea, thread.id, 'Echec sauvegarde');
+    } finally {
+      fs.renameSync = originalRenameSync;
+    }
+    assert.equal(failed.status, 500);
+    assert.match(failed.data.error, /Enregistrement de la discussion impossible/);
+
+    const stateAfter = await getThreadState(lea, thread.id);
+    assert.equal(stateAfter.status, 200);
+    assert.equal(stateAfter.data.busy, false, 'busy libere apres echec de sauvegarde');
+    assert.equal(stateAfter.data.accountBusy, false);
+    assert.equal(stateAfter.data.messages.length, 0, 'message non conserve apres rollback');
+    assert.equal(stateAfter.data.lastError, null);
+    const threadsAfter = await lea.get('/api/me/threads');
+    assert.equal(threadsAfter.data.threads[0].title, 'Nouvelle discussion', 'titre non modifie');
+    assert.equal(
+      harness.fake.requests.filter((r) => r.method === 'POST' && /\/prompt$/.test(r.path)).length,
+      0,
+      'aucune tache OpenCode lancee',
+    );
+
+    const retry = await sendThreadMessage(lea, thread.id, 'Apres echec');
+    assert.equal(retry.status, 202, 'le POST suivant peut repartir');
+    const done = await waitForThreadState(lea, thread.id);
+    assert.equal(done.busy, false);
+    assert.equal(done.lastError, null);
+    assert.equal(done.messages[0].text, 'Apres echec');
+    assert.equal(
+      (await lea.get('/api/me/threads')).data.threads[0].title,
+      'Apres echec',
+    );
+    assert.equal(
+      harness.fake.requests.filter((r) => r.method === 'POST' && r.path === '/api/session').length,
+      1,
+      'la session existante du fil est reutilisee',
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
+test('admin : desactivation refusee pendant un tour, puis propre apres la fin', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    const leaEnroll = await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    harness.fake.messageData = [];
+    const thread = (await createThread(lea)).data.thread;
+
+    let releaseWait;
+    harness.fake.waitGate = new Promise((resolve) => {
+      releaseWait = resolve;
+    });
+    assert.equal((await sendThreadMessage(lea, thread.id, 'Tour long')).status, 202);
+    const busyState = await getThreadState(lea, thread.id);
+    assert.equal(busyState.data.busy, true);
+
+    const refused = await adminAction(admin, 'lea', 'disable');
+    assert.equal(refused.status, 409);
+    assert.ok(refused.text.includes('travaille encore pour ce compte'));
+    assert.equal(readAccounts(harness).accounts.lea.active, true, 'compte toujours actif');
+    assert.equal((await getThreadState(lea, thread.id)).data.busy, true);
+
+    releaseWait();
+    harness.fake.waitGate = null;
+    const done = await waitForThreadState(lea, thread.id, undefined, 5000);
+    assert.equal(done.busy, false);
+    assert.equal(done.accountBusy, false);
+
+    const disabled = await adminAction(admin, 'lea', 'disable');
+    assert.equal(disabled.status, 303);
+    assert.equal(disabled.headers.get('location'), '/admin?ok=disabled');
+    await waitForCondition(
+      () =>
+        harness.fake.requests.some(
+          (r) => r.method === 'DELETE' && r.path === '/api/session/ses_test_1',
+        ),
+      3000,
+    );
+    const stored = readAccounts(harness).accounts.lea;
+    assert.equal(stored.active, false);
+    assert.equal(stored.threads[0].opencodeSessionId, null, 'aucune session orpheline conservee');
+
+    const enabled = await adminAction(admin, 'lea', 'enable');
+    assert.equal(enabled.status, 303);
+    assert.equal(readAccounts(harness).accounts.lea.active, true);
+    harness.clock.time += 30_000;
+    const lea2 = makeClient(harness.baseUrl);
+    const relogin = await loginWithTotp(lea2, 'lea', MEMBER_PASSWORD, harness.clock.time, {
+      secret: leaEnroll.secret,
+    });
+    assert.equal(relogin.res.status, 303);
+    const stateAfter = await getThreadState(lea2, thread.id);
+    assert.equal(stateAfter.status, 200);
+    assert.equal(stateAfter.data.busy, false);
+    assert.equal(stateAfter.data.accountBusy, false);
   } finally {
     await harness.close();
   }
