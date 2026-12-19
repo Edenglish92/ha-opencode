@@ -19,7 +19,7 @@ validated write path, bounded in size, memory, concurrency and quota, without
 turning the portal into a general file host or a relay to OpenCode.
 
 `/app` is the only member entry point, and OpenCode's gallery previously listed
-only `.pptx`, `.png`, `.svg` and `.html` (`family-portal.mjs:115-125,1887-1895`).
+only `.pptx`, `.png`, `.svg` and `.html` (`family-portal.mjs:115-125,1933-1941`).
 A file dropped into the account directory must not become an executable web
 surface: SVG/HTML/PDF/Office/archives were explicitly unsupported.
 
@@ -27,13 +27,13 @@ surface: SVG/HTML/PDF/Office/archives were explicitly unsupported.
 
 ### Upload route and validation
 
-Add `POST /api/me/threads/<id>/attachments` (`family-portal.mjs:3692-3809`,
-routing `4466-4477`). It requires an authenticated session, checks `Origin` and
-`X-CSRF-Token` (`guardOriginAndCsrfJson`, `2971-2986`), and restricts the thread
-to the authenticated account (`findThreadById`, `2303-2307`; `404` otherwise).
+Add `POST /api/me/threads/<id>/attachments` (`family-portal.mjs:3867-3984`,
+routing `4641-4652`). It requires an authenticated session, checks `Origin` and
+`X-CSRF-Token` (`guardOriginAndCsrfJson`, `3149-3164`), and restricts the thread
+to the authenticated account (`findThreadById`, `2349-2353`; `404` otherwise).
 The request body is the raw file; the original name comes from `?name=…`
 (`URLSearchParams` decoded) or the encoded `X-File-Name` header
-(`3708-3725`). It is validated as untrusted input: 1–255 characters, no
+(`3883-3900`). It is validated as untrusted input: 1–255 characters, no
 control characters, no slash/backslash, no `..`, no leading dot, basename only
 (`parseUploadName`, `230-258`, `400` otherwise). Only these extensions are
 accepted (`74-85`):
@@ -51,56 +51,56 @@ UTF-8 and contain no NUL or forbidden control byte (`isValidTextUpload`,
 (`415`) are refused before any write.
 
 The body is limited to **5 Mio** (`MAX_ATTACHMENT_BYTES`, `66`): an announced
-`Content-Length` above the limit is rejected immediately (`413`, `3741-3748`)
+`Content-Length` above the limit is rejected immediately (`413`, `3916-3923`)
 and `readBodyBuffer` enforces the same limit on the actual bytes for a missing or
-understated `Content-Length` (`1204-1277`, `3762-3778`). Errors on this route are
+understated `Content-Length` (`1246-1319`, `3937-3953`). Errors on this route are
 returned as JSON `{ok:false,error:…}`; the `HttpError` raised while reading the
-body is caught in the route itself (`3766-3777`) instead of falling through to
-the plain-text generic handler (`4595-4609`).
+body is caught in the route itself (`3941-3952`) instead of falling through to
+the plain-text generic handler (`4770-4784`).
 
 `readBodyBuffer` also listens to `aborted` and `close`, rejects an incomplete
 body (`400`) and enforces a per-upload global timeout
 (`UPLOAD_BODY_TIMEOUT_MS = 15000`, override `uploadBodyTimeoutMs` for tests,
-`70,1397,1204-1277`). All listeners and the timer are removed in every exit
-(`cleanup`, `1204-1277`); on timeout the request is destroyed. The route wraps
+`70,1443,1246-1319`). All listeners and the timer are removed in every exit
+(`cleanup`, `1246-1319`); on timeout the request is destroyed. The route wraps
 every path after acquiring the account slot in `try … finally` so the slot is
-released even on an aborted or timed-out upload (`3726-3808`).
+released even on an aborted or timed-out upload (`3901-3983`).
 
 ### Storage, quota and concurrency
 
 The file is written in the account directory, resolved with `realpath`
-(`ensureAccountDir`, `1863-1885`), under a server-generated name
-`upload-<16 hex>.<ext>` (8 random bytes, `writeAttachmentFile`, `2064-2100`),
+(`ensureAccountDir`, `1909-1931`), under a server-generated name
+`upload-<16 hex>.<ext>` (8 random bytes, `writeAttachmentFile`, `2110-2146`),
 never the client name. Creation is exclusive (`wx`), regular file checked by
-`fstat`, mode `644`, with a path containment check (`2065-2081`). The response
+`fstat`, mode `644`, with a path containment check (`2111-2127`). The response
 is JSON `{ok:true,name,size,kind}` with `kind` `"image"` or `"document"`
-(`3799-3805`).
+(`3974-3980`).
 
 Quota is per account, checked **before reading the body** and re-checked after
 reading before writing (`accountAttachmentStats` / `attachmentQuotaExceeded`,
-`2016-2049`, `3750-3759,3784-3787`): at most **100 `upload-*` files** or
+`2062-2095`, `3925-3934,3959-3962`): at most **100 `upload-*` files** or
 **100 Mio** cumulated in the account directory (`67-68`); exceeding it returns
 `409` JSON. At most **one upload is in flight per account**
 (`MAX_CONCURRENT_UPLOADS_PER_ACCOUNT = 1`, `69`, `acquireUploadSlot` /
-`releaseUploadSlot`, `2051-2062`); a concurrent attempt gets `429` JSON
-(`3726-3733`), bounding memory to 5 Mio per account rather than N × 5 Mio.
+`releaseUploadSlot`, `2097-2108`); a concurrent attempt gets `429` JSON
+(`3901-3908`), bounding memory to 5 Mio per account rather than N × 5 Mio.
 
 `auth.log` records only `attachment` with result `uploaded` or `quota`, never the
-original name or content (`3757,3785,3799`).
+original name or content (`3932,3960,3974`).
 
 ### Gallery and UI
 
 Uploaded raster images are listed and served inline by the existing gallery:
 `ALLOWED_FILE_EXTS` gains `.jpg/.jpeg/.webp/.gif` (`115-125`),
 `rasterImageType`/`logicalFileType`/`downloadFileSpec` map them to
-`image/jpeg`, `image/webp`, `image/gif` and inline disposition (`828-864`).
+`image/jpeg`, `image/webp`, `image/gif` and inline disposition (`870-906`).
 `.txt/.md/.csv` are intentionally absent from `ALLOWED_FILE_EXTS`: they are
 readable by the agent with `read` but are not listed or downloadable through
-the gallery (`1887-1895`).
+the gallery (`1933-1941`).
 
 `/app` adds a « Joindre » file input (`accept` images, `.txt,.md,.csv`,
 `multiple`) and a list of selected files with a remove button
-(`family-portal.mjs:790-798`). The client keeps at most **3** files per message
+(`family-portal.mjs:832-840`). The client keeps at most **3** files per message
 (`app.js:157,267-310`), uploads them sequentially with the session CSRF token,
 appends one technical line per stored attachment to the user text
 `[Pièce jointe : upload-….ext — utilise read pour la consulter]`
@@ -122,9 +122,9 @@ Uploaded files live in `/data/atelier/<compte>/` alongside the files produced
 by the agent. Deleting a thread removes only its `accounts.json` record, its
 in-memory state and its OpenCode session (best effort); it does **not** delete
 any file of the account directory (`handleMeThreadDelete`,
-`family-portal.mjs:3811-3842`). Disabling an account clears its session
+`family-portal.mjs:3986-4017`). Disabling an account clears its session
 mappings and invalidates sessions, without deleting files
-(`3982-3994`); there is no account-deletion route. Attachments therefore
+(`4157-4169`); there is no account-deletion route. Attachments therefore
 survive thread deletion and account disabling, remain in `/data` backups, and
 count against the account quota until removed from the filesystem.
 

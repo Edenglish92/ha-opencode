@@ -93,3 +93,4 @@ Four digits, assigned at creation, never reused. No file is deleted.
 | [0055](0055-portal-attachments.md) | Family portal: validated image and text attachments per thread, bounded memory, quota and concurrency | accepted | 2026-12-19 |
 | [0056](0056-portal-thread-titles.md) | Family portal: OpenCode thread titles and manual rename with `titleManual` | accepted | 2026-12-19 |
 | [0057](0057-portal-history-timeout.md) | Family portal: thread history reloaded from OpenCode and non-destructive turn timeout | accepted | 2026-12-19 |
+| [0058](0058-atelier-step-budget-no-reply-warning.md) | Atelier : budget d'étapes et avertissement de tour sans réponse | accepted | 2026-12-19 |

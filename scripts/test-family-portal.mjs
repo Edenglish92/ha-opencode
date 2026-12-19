@@ -71,6 +71,7 @@ async function startFakeOpencode() {
     waitDelayMs: 0,
     waitGate: null,
     promptHandler: null,
+    sessionInfo: null,
     messageData: null,
     messageHandler: null,
     messageGate: null,
@@ -176,6 +177,17 @@ async function startFakeOpencode() {
     if (req.method === 'GET' && sessionMatch) {
       if (fake.sessionTitleGate) await fake.sessionTitleGate;
       const sessionId = sessionMatch[1];
+      if (fake.sessionInfo) {
+        let info;
+        if (typeof fake.sessionInfo === 'function') info = fake.sessionInfo(sessionId);
+        else if (Object.prototype.hasOwnProperty.call(fake.sessionInfo, sessionId)) {
+          info = fake.sessionInfo[sessionId];
+        }
+        if (info !== undefined && info !== null) {
+          send(200, { data: info });
+          return;
+        }
+      }
       let entry;
       if (typeof fake.sessionTitle === 'function') entry = fake.sessionTitle(sessionId);
       else if (
@@ -2860,7 +2872,10 @@ test('discussions : 404 recree la session dans le bon fil et suppression retire 
     assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
     const lea = makeClient(harness.baseUrl);
     await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
-    harness.fake.messageData = [];
+    harness.fake.messageData = (sessionId) => [
+      { type: 'assistant', content: [{ type: 'text', text: `Reponse ${sessionId}` }] },
+      { type: 'user', content: [{ type: 'text', text: 'Question' }] },
+    ];
 
     const threadA = (await createThread(lea)).data.thread;
     const threadB = (await createThread(lea)).data.thread;
@@ -3106,7 +3121,10 @@ test('discussions : timeout non destructif conserve le mapping, libere le busy e
     );
 
     // Un nouvel envoi utilise toujours la meme session (pas de recreation).
-    harness1.fake.messageData = [];
+    harness1.fake.messageData = [
+      { type: 'assistant', content: [{ type: 'text', text: 'Reponse au nouvel essai' }] },
+      { type: 'user', content: [{ type: 'text', text: 'Nouvel essai' }] },
+    ];
     const retry = await sendThreadMessage(lea, thread.id, 'Nouvel essai');
     assert.equal(retry.status, 202, 'le fil peut renvoyer apres timeout');
     const done = await waitForThreadState(lea, thread.id, undefined, 4000);
@@ -3156,6 +3174,10 @@ test('discussions : timeout non destructif conserve le mapping, libere le busy e
       'aucun DELETE de session apres timeout du prompt',
     );
     harness2.fake.promptHandler = null;
+    harness2.fake.messageData = [
+      { type: 'assistant', content: [{ type: 'text', text: 'Reponse apres timeout' }] },
+      { type: 'user', content: [{ type: 'text', text: 'Apres timeout prompt' }] },
+    ];
     assert.equal((await sendThreadMessage(lea, thread.id, 'Apres timeout prompt')).status, 202);
     const done = await waitForThreadState(lea, thread.id, undefined, 4000);
     assert.equal(done.lastError, null);
@@ -3249,6 +3271,10 @@ test('discussions : echec de sauvegarde ne bloque pas le busy et renvoie 500 cla
       'aucune tache OpenCode lancee',
     );
 
+    harness.fake.messageData = [
+      { type: 'assistant', content: [{ type: 'text', text: 'Reponse apres echec' }] },
+      { type: 'user', content: [{ type: 'text', text: 'Apres echec' }] },
+    ];
     const retry = await sendThreadMessage(lea, thread.id, 'Apres echec');
     assert.equal(retry.status, 202, 'le POST suivant peut repartir');
     const done = await waitForThreadState(lea, thread.id);
@@ -3557,7 +3583,10 @@ test('titres : reprise du title OpenCode, troncature, repli et echappement', asy
     assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
     const lea = makeClient(harness.baseUrl);
     await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
-    harness.fake.messageData = [];
+    harness.fake.messageData = (sessionId) => [
+      { type: 'assistant', content: [{ type: 'text', text: `Reponse ${sessionId}` }] },
+      { type: 'user', content: [{ type: 'text', text: 'Question' }] },
+    ];
     harness.fake.sessionTitles = {};
 
     const thread1 = (await createThread(lea)).data.thread;
@@ -4615,6 +4644,520 @@ test('discussions : un POST pendant une hydratation lente ne perd pas le message
   } finally {
     if (releaseGate) releaseGate();
     harness.fake.messageHandler = null;
+    await harness.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 20. Tour sans reponse assistant (limite d'etapes / outil bloque)
+// ---------------------------------------------------------------------------
+
+test('discussions : un tour termine sans reponse assistant pose un avertissement clair', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    harness.fake.messageData = [
+      { type: 'user', content: [{ type: 'text', text: 'Identifie cette voiture' }] },
+    ];
+    const thread = (await createThread(lea)).data.thread;
+    assert.equal(
+      (await sendThreadMessage(lea, thread.id, 'Identifie cette voiture')).status,
+      202,
+    );
+    const done = await waitForThreadState(lea, thread.id, undefined, 4000);
+    assert.equal(done.busy, false);
+    assert.equal(done.recovering, false, 'recovering reste faux apres un tour termine');
+    assert.match(done.lastError, /s'est arrêté sans répondre/);
+    assert.match(done.lastError, /limite d'étapes ou outil bloqué/);
+    assert.match(done.lastError, /Reformulez ou simplifiez la demande/);
+    assert.equal(done.messages.length, 1);
+    assert.equal(done.messages[0].role, 'user');
+
+    const app = await lea.get(`/app?thread=${encodeURIComponent(thread.id)}`);
+    assert.equal(app.status, 200);
+    assert.ok(app.text.includes('outil bloqué'));
+    assert.ok(app.text.includes('arrêté sans répondre'));
+  } finally {
+    await harness.close();
+  }
+});
+
+test('discussions : un tour avec reponse assistant ne pose aucun avertissement', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    harness.fake.messageData = [
+      { type: 'assistant', content: [{ type: 'text', text: "C'est une Citroën 2CV." }] },
+      { type: 'user', content: [{ type: 'text', text: 'Identifie cette voiture' }] },
+    ];
+    const thread = (await createThread(lea)).data.thread;
+    assert.equal(
+      (await sendThreadMessage(lea, thread.id, 'Identifie cette voiture')).status,
+      202,
+    );
+    const done = await waitForThreadState(lea, thread.id, undefined, 4000);
+    assert.equal(done.busy, false);
+    assert.equal(done.recovering, false);
+    assert.equal(done.lastError, null);
+    assert.equal(done.messages.length, 2);
+    assert.equal(done.messages[1].role, 'assistant');
+  } finally {
+    await harness.close();
+  }
+});
+
+test('discussions : hydratation sans reponse assistant pose l avertissement, pas pour un fil repondu ou vide', async () => {
+  const harness = await startPortal({ portal: { historyRefreshMs: 50 } });
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const emptyThread = (await createThread(lea)).data.thread;
+    const brokenThread = (await createThread(lea)).data.thread;
+    const okThread = (await createThread(lea)).data.thread;
+    const sessions = readAccounts(harness).accounts.lea.threads;
+    const sessionOf = (id) => sessions.find((t) => t.id === id).opencodeSessionId;
+    const emptySession = sessionOf(emptyThread.id);
+    const brokenSession = sessionOf(brokenThread.id);
+    const okSession = sessionOf(okThread.id);
+    harness.fake.messageData = (sessionId) => {
+      if (sessionId === brokenSession) {
+        return [{ type: 'user', content: [{ type: 'text', text: 'Identifie cette voiture' }] }];
+      }
+      if (sessionId === okSession) {
+        return [
+          { type: 'assistant', content: [{ type: 'text', text: "C'est une 2CV." }] },
+          { type: 'user', content: [{ type: 'text', text: 'Et celle-ci ?' }] },
+        ];
+      }
+      return [];
+    };
+
+    const empty = await getThreadState(lea, emptyThread.id);
+    assert.equal(empty.status, 200);
+    assert.deepEqual(empty.data.messages, []);
+    assert.equal(empty.data.lastError, null, 'fil vide : aucun avertissement');
+    assert.equal(empty.data.busy, false);
+
+    const broken = await getThreadState(lea, brokenThread.id);
+    assert.equal(broken.status, 200);
+    assert.equal(broken.data.messages.length, 1);
+    assert.equal(broken.data.messages[0].role, 'user');
+    assert.equal(broken.data.recovering, false);
+    assert.equal(broken.data.busy, false);
+    assert.match(broken.data.lastError, /s'est arrêté sans répondre/);
+    assert.match(broken.data.lastError, /Reformulez ou simplifiez la demande/);
+
+    const ok = await getThreadState(lea, okThread.id);
+    assert.equal(ok.status, 200);
+    assert.equal(ok.data.messages.length, 2);
+    assert.equal(ok.data.messages[1].role, 'assistant');
+    assert.equal(ok.data.lastError, null, 'fil repondu : aucun avertissement');
+    assert.equal(ok.data.recovering, false);
+    assert.ok(emptySession && brokenSession && okSession);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('discussions : une reponse arrivee apres l avertissement d hydratation remplace le fil', async () => {
+  const harness = await startPortal({ portal: { historyRefreshMs: 50 } });
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const thread = (await createThread(lea)).data.thread;
+    const countMessageCalls = () =>
+      harness.fake.requests.filter(
+        (r) => r.method === 'GET' && /\/message$/.test(r.path),
+      ).length;
+
+    harness.fake.messageData = [
+      { type: 'user', content: [{ type: 'text', text: 'Identifie cette voiture' }] },
+    ];
+    const warned = await getThreadState(lea, thread.id);
+    assert.equal(warned.status, 200);
+    assert.equal(warned.data.messages.length, 1);
+    assert.equal(warned.data.recovering, false);
+    assert.match(warned.data.lastError, /s'est arrêté sans répondre/);
+    const callsAfterWarning = countMessageCalls();
+
+    // La vraie reponse arrive plus tard : au-dela du TTL, l'hydratation doit
+    // reinterroger OpenCode malgre l'avertissement et remplacer le fil.
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    harness.fake.messageData = [
+      { type: 'assistant', content: [{ type: 'text', text: "C'est une Citroën 2CV." }] },
+      { type: 'user', content: [{ type: 'text', text: 'Identifie cette voiture' }] },
+    ];
+    const replied = await getThreadState(lea, thread.id);
+    assert.equal(replied.status, 200);
+    assert.ok(countMessageCalls() > callsAfterWarning, 'hydratation reinterrogee apres TTL');
+    assert.equal(replied.data.messages.length, 2);
+    assert.equal(replied.data.messages[0].role, 'user');
+    assert.equal(replied.data.messages[1].role, 'assistant');
+    assert.equal(replied.data.messages[1].text, "C'est une Citroën 2CV.");
+    assert.equal(replied.data.lastError, null, 'avertissement efface par la reponse');
+    assert.equal(replied.data.recovering, false);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('discussions : reprise, session encore occupee garde l erreur existante ; idle sans texte pose l avertissement', async () => {
+  const harness = await startPortal({
+    portal: { taskTimeoutMs: 250, requestTimeoutMs: 5000, historyRefreshMs: 120 },
+  });
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const thread = (await createThread(lea)).data.thread;
+    const sid = readAccounts(harness).accounts.lea.threads[0].opencodeSessionId;
+    harness.fake.messageData = [
+      { type: 'user', content: [{ type: 'text', text: 'Tour long' }] },
+    ];
+    harness.fake.sessionInfo = {
+      [sid]: { id: sid, time: { created: 1000, updated: 2000, busy: 3000, idle: 2000 } },
+    };
+    harness.fake.waitDelayMs = 1000;
+
+    assert.equal((await sendThreadMessage(lea, thread.id, 'Tour long')).status, 202);
+    const failed = await waitForThreadState(lea, thread.id, undefined, 4000);
+    assert.equal(failed.busy, false);
+    assert.equal(failed.recovering, true);
+    assert.match(failed.lastError, /plus de temps/);
+
+    // Session encore occupee : la reprise continue et l'erreur existante
+    // n'est pas remplacee par l'avertissement d'hydratation.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const busy = await getThreadState(lea, thread.id);
+    assert.equal(busy.status, 200);
+    assert.equal(busy.data.recovering, true, 'session occupee : reprise maintenue');
+    assert.match(busy.data.lastError, /plus de temps/, 'erreur existante non ecrasee');
+    assert.ok(!/s'est arrêté sans répondre/.test(busy.data.lastError));
+
+    // Session au repos et toujours aucun texte assistant : on conclut.
+    harness.fake.sessionInfo[sid] = {
+      id: sid,
+      time: { created: 1000, updated: 4000, busy: 2000, idle: 4000 },
+    };
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const finished = await waitForThreadState(
+      lea,
+      thread.id,
+      (state) => state.recovering === false && !state.busy,
+      4000,
+    );
+    assert.equal(finished.recovering, false);
+    assert.match(finished.lastError, /s'est arrêté sans répondre/);
+    assert.equal(finished.messages.length, 1);
+    assert.equal(finished.messages[0].role, 'user');
+  } finally {
+    await harness.close();
+  }
+});
+
+test('discussions : reprise, session idle avec reponse assistant donne un fil complet sans avertissement', async () => {
+  const harness = await startPortal({
+    portal: { taskTimeoutMs: 250, requestTimeoutMs: 5000, historyRefreshMs: 120 },
+  });
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const thread = (await createThread(lea)).data.thread;
+    const sid = readAccounts(harness).accounts.lea.threads[0].opencodeSessionId;
+    harness.fake.messageData = [
+      { type: 'user', content: [{ type: 'text', text: 'Tour long' }] },
+    ];
+    harness.fake.sessionInfo = {
+      [sid]: { id: sid, time: { created: 1000, updated: 2000, busy: 3000, idle: 2000 } },
+    };
+    harness.fake.waitDelayMs = 1000;
+
+    assert.equal((await sendThreadMessage(lea, thread.id, 'Tour long')).status, 202);
+    const failed = await waitForThreadState(lea, thread.id, undefined, 4000);
+    assert.equal(failed.recovering, true);
+    assert.match(failed.lastError, /plus de temps/);
+
+    harness.fake.messageData = [
+      { type: 'assistant', content: [{ type: 'text', text: 'Reponse enfin' }] },
+      { type: 'user', content: [{ type: 'text', text: 'Tour long' }] },
+    ];
+    harness.fake.sessionInfo[sid] = {
+      id: sid,
+      time: { created: 1000, updated: 4000, busy: 2000, idle: 4000 },
+    };
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const recovered = await waitForThreadState(
+      lea,
+      thread.id,
+      (state) => state.recovering === false && !state.busy,
+      4000,
+    );
+    assert.equal(recovered.messages.length, 2);
+    assert.equal(recovered.messages[0].role, 'user');
+    assert.equal(recovered.messages[1].role, 'assistant');
+    assert.equal(recovered.messages[1].text, 'Reponse enfin');
+    assert.equal(recovered.recovering, false);
+    assert.equal(recovered.lastError, null);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('discussions : reprise bornee quand l etat occupee de la session reste indeterminable', async () => {
+  const harness = await startPortal({
+    portal: {
+      taskTimeoutMs: 250,
+      requestTimeoutMs: 5000,
+      historyRefreshMs: 60,
+      recoveryMaxProbes: 2,
+    },
+  });
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const thread = (await createThread(lea)).data.thread;
+    harness.fake.messageData = [
+      { type: 'user', content: [{ type: 'text', text: 'Tour long' }] },
+    ];
+    // Aucune sessionInfo : GET /api/session/<id> repond 404 (etat indetermine).
+    harness.fake.waitDelayMs = 1000;
+
+    assert.equal((await sendThreadMessage(lea, thread.id, 'Tour long')).status, 202);
+    const failed = await waitForThreadState(lea, thread.id, undefined, 4000);
+    assert.equal(failed.recovering, true);
+
+    const finished = await waitForThreadState(
+      lea,
+      thread.id,
+      (state) => state.recovering === false && !state.busy,
+      5000,
+    );
+    assert.equal(finished.recovering, false, 'reprise bornee : pas d attente infinie');
+    assert.match(finished.lastError, /s'est arrêté sans répondre/);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('discussions : reprise, reponse publiee entre la lecture precedente et la sonde : aucun faux avertissement', async () => {
+  const harness = await startPortal({
+    portal: { taskTimeoutMs: 250, requestTimeoutMs: 5000, historyRefreshMs: 120 },
+  });
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const thread = (await createThread(lea)).data.thread;
+    const sid = readAccounts(harness).accounts.lea.threads[0].opencodeSessionId;
+    const userOnly = [{ type: 'user', content: [{ type: 'text', text: 'Tour long' }] }];
+    const withReply = [
+      { type: 'assistant', content: [{ type: 'text', text: 'Reponse juste a temps' }] },
+      { type: 'user', content: [{ type: 'text', text: 'Tour long' }] },
+    ];
+    harness.fake.messageData = userOnly;
+    harness.fake.sessionInfo = {
+      [sid]: { id: sid, time: { created: 1000, updated: 2000, busy: 3000, idle: 2000 } },
+    };
+    harness.fake.waitDelayMs = 1000;
+
+    assert.equal((await sendThreadMessage(lea, thread.id, 'Tour long')).status, 202);
+    const failed = await waitForThreadState(lea, thread.id, undefined, 4000);
+    assert.equal(failed.recovering, true);
+    assert.match(failed.lastError, /plus de temps/);
+
+    // La reponse devient disponible au moment exact de la sonde de session
+    // (qui repond "au repos") : la relecture des messages posterieure a la
+    // sonde doit la voir et ne jamais poser l'avertissement.
+    let replyReady = false;
+    let probeCalls = 0;
+    harness.fake.sessionInfo = (sessionId) => {
+      if (sessionId !== sid) return undefined;
+      probeCalls += 1;
+      replyReady = true;
+      return { id: sid, time: { created: 1000, updated: 4000, busy: 2000, idle: 4000 } };
+    };
+    harness.fake.messageData = () => (replyReady ? withReply : userOnly);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const state = await getThreadState(lea, thread.id);
+    assert.equal(state.status, 200);
+    assert.ok(probeCalls > 0, 'sonde de session interrogee');
+    assert.equal(state.data.messages.length, 2);
+    assert.equal(state.data.messages[0].role, 'user');
+    assert.equal(state.data.messages[1].role, 'assistant');
+    assert.equal(state.data.messages[1].text, 'Reponse juste a temps');
+    assert.equal(state.data.lastError, null, 'aucun avertissement sur instantane perime');
+    assert.equal(state.data.recovering, false);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('discussions : fil sans reponse et session idle : plus aucun appel GET /message apres conclusion', async () => {
+  const harness = await startPortal({ portal: { historyRefreshMs: 50 } });
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const thread = (await createThread(lea)).data.thread;
+    const sid = readAccounts(harness).accounts.lea.threads[0].opencodeSessionId;
+    harness.fake.messageData = [
+      { type: 'user', content: [{ type: 'text', text: 'Identifie cette voiture' }] },
+    ];
+    harness.fake.sessionInfo = {
+      [sid]: { id: sid, time: { created: 1000, updated: 4000, busy: 2000, idle: 4000 } },
+    };
+    const countMessageCalls = () =>
+      harness.fake.requests.filter(
+        (r) => r.method === 'GET' && /\/message$/.test(r.path),
+      ).length;
+
+    const first = await getThreadState(lea, thread.id);
+    assert.equal(first.status, 200);
+    assert.match(first.data.lastError, /s'est arrêté sans répondre/);
+    const afterFirst = countMessageCalls();
+    assert.equal(afterFirst, 1);
+
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const second = await getThreadState(lea, thread.id);
+    assert.match(second.data.lastError, /s'est arrêté sans répondre/);
+    assert.equal(second.data.messages.length, 1);
+    assert.equal(second.data.recovering, false);
+    const afterSecond = countMessageCalls();
+    assert.ok(afterSecond > afterFirst, 'une relecture apres TTL avant conclusion');
+
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const third = await getThreadState(lea, thread.id);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const fourth = await getThreadState(lea, thread.id);
+    assert.equal(
+      countMessageCalls(),
+      afterSecond,
+      'session idle constatee : plus aucun GET /message aux requetes suivantes',
+    );
+    assert.match(third.data.lastError, /s'est arrêté sans répondre/);
+    assert.match(fourth.data.lastError, /s'est arrêté sans répondre/);
+    assert.equal(fourth.data.messages.length, 1);
+    assert.equal(fourth.data.recovering, false);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('discussions : fil sans reponse et session encore occupee : les essais continuent', async () => {
+  const harness = await startPortal({ portal: { historyRefreshMs: 50 } });
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const thread = (await createThread(lea)).data.thread;
+    const sid = readAccounts(harness).accounts.lea.threads[0].opencodeSessionId;
+    harness.fake.messageData = [
+      { type: 'user', content: [{ type: 'text', text: 'Identifie cette voiture' }] },
+    ];
+    harness.fake.sessionInfo = {
+      [sid]: { id: sid, time: { created: 1000, updated: 2000, busy: 3000, idle: 2000 } },
+    };
+    const countMessageCalls = () =>
+      harness.fake.requests.filter(
+        (r) => r.method === 'GET' && /\/message$/.test(r.path),
+      ).length;
+
+    const first = await getThreadState(lea, thread.id);
+    assert.match(first.data.lastError, /s'est arrêté sans répondre/);
+    const afterFirst = countMessageCalls();
+
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const second = await getThreadState(lea, thread.id);
+    const afterSecond = countMessageCalls();
+    assert.ok(afterSecond > afterFirst, 'session occupee : nouvel essai apres TTL');
+    assert.match(second.data.lastError, /s'est arrêté sans répondre/);
+
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const third = await getThreadState(lea, thread.id);
+    assert.ok(
+      countMessageCalls() > afterSecond,
+      'session encore occupee : les essais continuent',
+    );
+    assert.match(third.data.lastError, /s'est arrêté sans répondre/);
+    assert.equal(third.data.recovering, false);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('discussions : nouvelle session remet a zero tout l etat du fil (messages, erreurs, reprise, compteurs)', async () => {
+  const harness = await startPortal({ portal: { historyRefreshMs: 50 } });
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const thread = (await createThread(lea)).data.thread;
+    const sid = readAccounts(harness).accounts.lea.threads[0].opencodeSessionId;
+    harness.fake.messageData = [
+      { type: 'user', content: [{ type: 'text', text: 'Identifie cette voiture' }] },
+    ];
+    harness.fake.sessionInfo = {
+      [sid]: { id: sid, time: { created: 1000, updated: 4000, busy: 2000, idle: 4000 } },
+    };
+    // Amene le fil dans l'etat avertissement pose + session idle constatee.
+    await getThreadState(lea, thread.id);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const settled = await getThreadState(lea, thread.id);
+    assert.match(settled.data.lastError, /s'est arrêté sans répondre/);
+    assert.equal(settled.data.messages.length, 1);
+
+    const csrf = await pageCsrf(lea);
+    const reset = await lea.post('/api/me/new-session', { json: {}, csrf });
+    assert.equal(reset.status, 200);
+    assert.equal(
+      readAccounts(harness).accounts.lea.threads[0].opencodeSessionId,
+      null,
+      'mapping OpenCode efface',
+    );
+
+    const state = await getThreadState(lea, thread.id);
+    assert.equal(state.status, 200);
+    assert.deepEqual(state.data.messages, []);
+    assert.equal(state.data.lastError, null, 'avertissement efface');
+    assert.equal(state.data.recovering, false);
+    assert.equal(state.data.historyUnavailable, false);
+    assert.equal(state.data.busy, false);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const again = await getThreadState(lea, thread.id);
+    assert.equal(again.data.lastError, null);
+    assert.deepEqual(again.data.messages, []);
+    assert.equal(again.data.recovering, false);
+  } finally {
     await harness.close();
   }
 });

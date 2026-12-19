@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.13.3
+
+- **Agent `atelier` — budget d'étapes et consignes anti-gaspillage** : `steps`
+  passe de 30 à 45 ; le prompt (`system`) gagne une section « Budget d'étapes
+  (impératif) » : seuls `/etc/atelier-create.sh` et `/etc/atelier-web.sh` sont
+  autorisés en shell (jamais `magick`, `convert`, `identify`, `python3`, `ls`,
+  `cat`…), au plus 2 appels web par réponse, noms exacts
+  `.atelier-request.json` / `.atelier-web-request.json` sans suffixe `-2`,
+  aucun réessai identique après une erreur ou un refus, toujours terminer par
+  une réponse texte, une lecture d'image suffit le plus souvent. Permissions
+  inchangées. ADR: 0058.
+- **Portail famille — tour sans réponse assistant** : quand un tour se termine
+  sans texte assistant après le dernier message user (limite d'étapes ou outil
+  bloqué), le portail pose un `lastError` non fatal « L'agent s'est arrêté sans
+  répondre (limite d'étapes ou outil bloqué). Reformulez ou simplifiez la
+  demande. » au lieu de laisser « Prêt. » sans explication ; même détection à
+  l'hydratation d'un fil non occupé contenant au moins un message user, sans
+  écraser une erreur existante. ADR: 0058.
+- **Portail famille — reprise et avertissement bornés** : tant qu'un fil ne
+  porte que cet avertissement, l'hydratation réinterroge OpenCode au TTL ; en
+  reprise comme sous avertissement, une sonde `GET /api/session/<id>`
+  (`time.busy` / `time.idle`, schéma `Session.Info` d'OpenCode 2.6.4) précède
+  la relecture des messages, avec garde de course ; une session au repos sans
+  réponse arrête les relectures périodiques (`warningSettled`, avertissement
+  conservé) et une session encore occupée continue d'être interrogée ; un état
+  indéterminable est borné par `recoveryMaxProbes` (30 essais par défaut). Le
+  fil `recovering` qui se termine sans texte sort de l'attente avec
+  l'avertissement. ADR: 0058.
+- **Portail famille — remise à zéro de l'état du fil** :
+  `resetThreadRuntimeState` remet à zéro messages, `lastError`, `recovering`,
+  `historyUnavailable` et les compteurs de sonde/avertissement sur
+  `new-session` et sur session disparue (`gone`) ; un tour qui démarre
+  réinitialise ces compteurs et les restaure si l'enregistrement échoue.
+  ADR: 0058.
+- **`check-writer-agents.sh`** : assertions sur l'agent `atelier` mises à jour
+  (`steps == 45` et présence des sous-chaînes clés de la section « Budget
+  d'étapes » dans le prompt). ADR: 0058.
+
 ## 0.13.2
 
 - **Portail famille — historique des fils rechargé depuis OpenCode** : les
