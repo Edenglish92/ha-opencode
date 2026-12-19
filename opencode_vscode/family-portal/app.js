@@ -216,8 +216,9 @@
       });
     }
 
-    function renderMessages(messages) {
-      var copy = JSON.stringify(messages || []);
+    function renderMessages(messages, emptyText) {
+      var label = typeof emptyText === 'string' ? emptyText : 'Aucun message.';
+      var copy = JSON.stringify({ messages: messages || [], empty: label });
       if (copy === lastMessages) return;
       lastMessages = copy;
       messagesEl.replaceChildren();
@@ -225,20 +226,20 @@
         var article = document.createElement('article');
         var role = msg && msg.role === 'assistant' ? 'assistant' : 'user';
         article.className = 'msg msg-' + role;
-        var label = document.createElement('span');
-        label.className = 'role';
-        label.textContent = role === 'assistant' ? 'Atelier' : 'Vous';
+        var labelEl = document.createElement('span');
+        labelEl.className = 'role';
+        labelEl.textContent = role === 'assistant' ? 'Atelier' : 'Vous';
         var text = document.createElement('div');
         text.className = 'text';
         text.textContent = msg && typeof msg.text === 'string' ? msg.text : '';
-        article.appendChild(label);
+        article.appendChild(labelEl);
         article.appendChild(text);
         messagesEl.appendChild(article);
       });
       if (!messages || messages.length === 0) {
         var empty = document.createElement('p');
         empty.className = 'empty';
-        empty.textContent = 'Aucun message.';
+        empty.textContent = label;
         messagesEl.appendChild(empty);
       }
     }
@@ -406,7 +407,12 @@
     }
 
     function renderState(data) {
-      renderMessages(data.messages);
+      renderMessages(
+        data.messages,
+        data.historyUnavailable && !data.lastError
+          ? 'Historique indisponible pour le moment.'
+          : 'Aucun message.',
+      );
       if (data.title && threadTitleEl && selectedThreadId === data.threadId) {
         threadTitleEl.textContent = String(data.title);
       }
@@ -416,6 +422,7 @@
       if (statusEl) {
         if (busy) statusEl.textContent = "L'agent travaille encore…";
         else if (accountBusy) statusEl.textContent = 'Une réponse est déjà en cours dans une autre discussion.';
+        else if (data.recovering) statusEl.textContent = "Réponse en attente de l'agent…";
         else statusEl.textContent = 'Prêt.';
       }
       if (errorEl) {

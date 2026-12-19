@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.13.2
+
+- **Portail famille — historique des fils rechargé depuis OpenCode** : les
+  messages d'un fil ne sont plus perdus à l'affichage après un redémarrage du
+  portail ; `GET /api/me/threads/<id>/state` et `GET /api/me/state` hydratent
+  depuis OpenCode quand `messages` est vide ou `recovering`, le fil n'est pas
+  occupé et une session est associée, avec timeout borné `historyTimeoutMs`
+  (4 s par défaut, plafonné par `requestTimeoutMs`), mémoire par fil
+  `historyRefreshMs` (10 s) et déduplication des appels en vol ; garde
+  `generation`/`busy`/session après l'`await` pour ne jamais écraser un tour
+  démarré entre-temps ; `messagesHaveAssistantReply` maintient la reprise tant
+  qu'aucune réponse assistant n'a suivi le dernier message user ; une session
+  disparue (`404`/`sessionGone`) efface le mapping, supprime la session best
+  effort et vide les messages sans boucle ; en cas d'échec d'hydratation, l'UI
+  affiche « Historique indisponible pour le moment. » au lieu de « Aucun
+  message. ». ADR: 0057.
+- **Portail famille — timeout de tour non destructif** : un timeout ou une
+  erreur transitoire ne supprime plus la session OpenCode ni le mapping (seul
+  `sessionGone`/`404` le fait) ; sur un timeout, le fil passe en
+  `recovering: true` avec un `lastError` non fatal et la reprise par hydratation
+  récupère la réponse dès que la session la produit ; une erreur transitoire
+  non-timeout (`unavailable`/HTTP/409) conserve la session, le mapping et les
+  messages avec un `lastError` non fatal mais n'arme pas de reprise automatique ;
+  le comportement `409` borné est conservé et `recovering` reste vrai pendant un
+  renvoi en 409/indisponible lorsque le fil était déjà en reprise. ADR: 0057.
+- **Portail famille — plafond de tour porté de 180 s à 600 s** (10 min,
+  `DEFAULT_TASK_TIMEOUT_MS`, surchargeable par `taskTimeoutMs`) pour laisser le
+  temps aux créations vision + aperçus ; `requestTimeoutMs` (15 s par appel)
+  et le `wait` borné par le temps restant sont inchangés. ADR: 0057.
+- **Portail famille — libellé d'attente** : « Réponse en attente de l'agent… »
+  s'affiche discrètement tant que le fil est en reprise (`recovering`). ADR:
+  0057.
+
 ## 0.13.1
 
 - **Portail famille — pièces jointes** : images (`.png/.jpg/.jpeg/.webp/.gif`)

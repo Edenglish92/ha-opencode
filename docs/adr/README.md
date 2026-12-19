@@ -92,3 +92,4 @@ Four digits, assigned at creation, never reused. No file is deleted.
 | [0054](0054-portal-threads.md) | Family portal: several discussion threads per account, one active turn | accepted | 2026-12-19 |
 | [0055](0055-portal-attachments.md) | Family portal: validated image and text attachments per thread, bounded memory, quota and concurrency | accepted | 2026-12-19 |
 | [0056](0056-portal-thread-titles.md) | Family portal: OpenCode thread titles and manual rename with `titleManual` | accepted | 2026-12-19 |
+| [0057](0057-portal-history-timeout.md) | Family portal: thread history reloaded from OpenCode and non-destructive turn timeout | accepted | 2026-12-19 |

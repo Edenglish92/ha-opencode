@@ -1,0 +1,27 @@
+{
+  "verdict": "PASS",
+  "hash": "ac89d282e007477a4e44f0d3b47b514e851610f753a877fa24a842fe5373e9ef",
+  "session": "ses_d7046b0cfffelAKK1XOdf3Mcfb",
+  "agent": "reviewer",
+  "created_at": "2026-12-19T19:18:14Z",
+  "findings": "- `opencode_vscode/family-portal.mjs:2587-2593` — **à corriger** — Affirmé : en reprise, `recovering`/`lastError` ne sont effacés que lorsqu’une réponse assistant a suivi le dernier message utilisateur, et un message en attente n’est pas perdu.\n  Vrai : `messagesHaveAssistantReply(list)` ne regarde que la liste OpenCode récupérée ; si un fil avait déjà `[user, assistant]`, qu’un nouvel envoi tombe en timeout avant que sa session ne contienne ce nouveau message, l’ancien `assistant` suffit à effacer `recovering`/`lastError` et `state.messages = list` supprime le message utilisateur local.\n  Pourquoi : le message de l’utilisateur disparaît silencieusement et la réponse ultérieure n’est plus hydratée (messages non vides, `recovering` faux), contrairement à la reprise non destructive annoncée.\n\n- `opencode_vscode/family-portal.mjs:2566-2574` — **à corriger** — Affirmé : sur `404` d’hydratation, le mapping est effacé, la session supprimée, `messages` vidés et `lastError` posé.\n  Vrai : `clearThreadSessionMapping(account, thread)` peut lever dans `saveAccounts()` (cas d’échec d’écriture déjà simulé par les tests) ; l’exception n’est pas rattrapée dans la tâche d’hydratation, donc `deleteOpencodeSessionBestEffort`, le vidage des messages, `lastError` et `recovering` sont sautés, tandis que le mapping mémoire a déjà été mis à `null`.\n  Pourquoi : état mémoire divergent du disque et réponse `200` avec ancien état, sans erreur signalée, après un échec de sauvegarde.\n\n- `opencode_vscode/family-portal.mjs:3393-3405` — **à corriger** — Affirmé : `GET /api/me/state` hydrate l’état puis renvoie l’état courant (`busy`, `accountBusy`, messages).\n  Vrai : `busy` est calculé avant l’`await hydrateThreadHistory` (ligne 3393) ; si un tour démarre ou se termine pendant l’hydratation, la réponse renvoie un `busy` périmé (par exemple `busy:false` et `accountBusy:true`, donc « une autre discussion » alors que c’est ce fil).\n  Pourquoi : régression de cohérence de la réponse API introduite par l’await, avec mauvais affichage/état d’activation temporaire côté client.\n\n- `opencode_vscode/family-portal.mjs:2554-2555` — **mineur** — Affirmé : `dropThreadRuntime` et `clearAccountHistoryAttempts` nettoient les entrées `historyAttempts`.\n  Vrai : une hydratation en vol réinsère systématiquement la clé avec `historyAttempts.set(key, Date.now())` après sa fin, même si le fil a été supprimé ou le compte désactivé/réinitialisé entre-temps.\n  Pourquoi : entrées orphelines jamais purgées dans une Map non bornée, sur des suppressions de fils pendant une fenêtre d’hydratation.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "c8b1c7720299c0fd975fe30f5102169c21892412",
+    "docs/adr/0055-portal-attachments.md": "0710712cb8ef5bf7813b63cf959bd8b24445eb70",
+    "docs/adr/0056-portal-thread-titles.md": "c483a00df92d02055ee64b1532c9eef0a3f98b3d",
+    "docs/adr/0057-portal-history-timeout.md": "6dee408acd6ef2e93c2f4f8714606c6eb512157b",
+    "docs/adr/README.md": "02ee965a756317a3df29f6a3fe28efbbdeb7371f",
+    "integrations/opencode_assist/manifest.json": "c0bbe9b13bf5c22b81eda16b3d2b76cd7609476e",
+    "opencode_vscode/CHANGELOG.md": "c8b1c7720299c0fd975fe30f5102169c21892412",
+    "opencode_vscode/config.yaml": "7d41fe7b20ce23c141deb596fda52581f1e6beba",
+    "opencode_vscode/family-portal.mjs": "f9bce556cb23008b944e79f7490a6cee213b41af",
+    "opencode_vscode/family-portal/app.js": "a986a0760a9e00552f9867e0bbb919360681bff8",
+    "opencode_vscode_famille/CHANGELOG.md": "c8b1c7720299c0fd975fe30f5102169c21892412",
+    "opencode_vscode_famille/DOCS.md": "ffa0a30b412abe6a83600b4bf57466e324cc1d38",
+    "opencode_vscode_famille/README.md": "23519002ab89788768bc9f41752251845895f746",
+    "opencode_vscode_famille/config.yaml": "0e145b7cb99706d8ee700b3caaa830946a5db0f1",
+    "opencode_vscode_ro/CHANGELOG.md": "c8b1c7720299c0fd975fe30f5102169c21892412",
+    "opencode_vscode_ro/config.yaml": "74f3657f2e875b44aa814dfd249e1623c480eff9",
+    "scripts/test-family-portal.mjs": "840002302a8760e19bf8bd7d303745d46e0a091c"
+  }
+}

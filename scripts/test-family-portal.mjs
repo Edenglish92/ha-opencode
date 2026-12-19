@@ -13,7 +13,13 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 
-import { createPortal, totpCode } from '../opencode_vscode/family-portal.mjs';
+import {
+  createPortal,
+  totpCode,
+  DEFAULT_TASK_TIMEOUT_MS,
+  DEFAULT_HISTORY_TIMEOUT_MS,
+  DEFAULT_HISTORY_REFRESH_MS,
+} from '../opencode_vscode/family-portal.mjs';
 
 const ADMIN_PASSWORD = 'admin-portal-password-123456';
 const FAKE_PASSWORD = 'opencode-fake-password-xyz';
@@ -66,6 +72,9 @@ async function startFakeOpencode() {
     waitGate: null,
     promptHandler: null,
     messageData: null,
+    messageHandler: null,
+    messageGate: null,
+    messageDelayMs: 0,
     sessionCounter: 0,
     sessionTitles: null,
     sessionTitle: null,
@@ -145,6 +154,18 @@ async function startFakeOpencode() {
     }
     const messageMatch = url.pathname.match(/^\/api\/session\/([^/]+)\/message$/);
     if (req.method === 'GET' && messageMatch) {
+      if (fake.messageGate) await fake.messageGate;
+      if (fake.messageDelayMs > 0) {
+        await new Promise((r) => setTimeout(r, fake.messageDelayMs));
+      }
+      if (fake.messageHandler) {
+        const outcome = await fake.messageHandler(messageMatch[1], record, fake);
+        if (outcome) {
+          if (outcome.delay) await new Promise((r) => setTimeout(r, outcome.delay));
+          send(outcome.status ?? 200, outcome.body ?? {});
+          return;
+        }
+      }
       let data = [];
       if (typeof fake.messageData === 'function') data = fake.messageData(messageMatch[1]);
       else if (Array.isArray(fake.messageData)) data = fake.messageData;
@@ -1629,21 +1650,18 @@ test('OpenCode : delai depasse, erreur reseau et session inexistante', async () 
     const send = await sendMessage(lea, 'Trop long');
     assert.equal(send.status, 202);
     const state = await waitForState(lea, undefined, 3000);
-    assert.match(state.lastError, /trop de temps/);
+    assert.match(state.lastError, /plus de temps/);
     assert.equal(state.busy, false);
-    assert.equal(readAccounts(timeoutHarness).accounts.lea.opencodeSessionId, null);
-    await waitForCondition(
-      () =>
-        timeoutHarness.fake.requests.some(
-          (r) => r.method === 'DELETE' && r.path.startsWith('/api/session/'),
-        ),
-      3000,
+    assert.equal(
+      readAccounts(timeoutHarness).accounts.lea.opencodeSessionId,
+      'ses_test_1',
+      'mapping conserve apres timeout',
     );
     assert.ok(
-      timeoutHarness.fake.requests.some(
+      !timeoutHarness.fake.requests.some(
         (r) => r.method === 'DELETE' && r.path.startsWith('/api/session/'),
       ),
-      'session abandonnee supprimee best effort',
+      'aucun DELETE de session apres timeout',
     );
   } finally {
     await timeoutHarness.close();
@@ -3011,10 +3029,10 @@ test('discussions : isolation entre membres, admin voit tout, jamais d id OpenCo
   }
 });
 
-test('discussions : timeout au prompt ou apres prompt libere le busy, efface le mapping et supprime la session', async () => {
+test('discussions : timeout non destructif conserve le mapping, libere le busy et reprend par hydratation', async () => {
   // Cas 1 : depassement du delai de tache juste apres la reponse du prompt.
   const harness1 = await startPortal({
-    portal: { taskTimeoutMs: 300, requestTimeoutMs: 5000 },
+    portal: { taskTimeoutMs: 300, requestTimeoutMs: 5000, historyRefreshMs: 80 },
   });
   try {
     const admin = makeClient(harness1.baseUrl);
@@ -3031,21 +3049,64 @@ test('discussions : timeout au prompt ou apres prompt libere le busy, efface le 
     const failed = await waitForThreadState(lea, thread.id, undefined, 4000);
     assert.equal(failed.busy, false);
     assert.equal(failed.accountBusy, false);
-    assert.match(failed.lastError, /trop de temps/);
+    assert.match(failed.lastError, /plus de temps/);
+    assert.equal(failed.recovering, true, 'fil marque en reprise apres timeout');
     assert.equal(
       readAccounts(harness1).accounts.lea.threads[0].opencodeSessionId,
-      null,
-      'mapping de session efface apres timeout',
+      'ses_test_1',
+      'mapping de session conserve apres timeout',
     );
-    await waitForCondition(
-      () =>
-        harness1.fake.requests.some(
-          (r) => r.method === 'DELETE' && r.path === '/api/session/ses_test_1',
-        ),
-      3000,
+    assert.ok(
+      !harness1.fake.requests.some(
+        (r) => r.method === 'DELETE' && r.path.startsWith('/api/session/'),
+      ),
+      'aucun DELETE de session apres timeout',
     );
 
+    // Liste partielle : seul le message user est publie, la reponse assistant
+    // n'est pas encore la -> recovering reste vrai et l'hydratation continue.
     harness1.fake.promptHandler = null;
+    harness1.fake.messageData = [
+      { type: 'user', content: [{ type: 'text', text: 'Trop lent' }] },
+    ];
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    const partial = await waitForThreadState(
+      lea,
+      thread.id,
+      (state) => state.messages.length === 1 && state.messages[0].role === 'user',
+      3000,
+    );
+    assert.equal(partial.messages[0].text, 'Trop lent');
+    assert.equal(partial.recovering, true, 'liste partielle : reprise maintenue');
+    assert.match(partial.lastError, /plus de temps/);
+
+    // Puis la reponse assistant arrive ; apres le TTL, GET state l'hydrate
+    // depuis OpenCode sans renvoyer de message.
+    harness1.fake.messageData = [
+      { type: 'assistant', content: [{ type: 'text', text: 'Reponse tardive' }] },
+      { type: 'user', content: [{ type: 'text', text: 'Trop lent' }] },
+    ];
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    const recovered = await waitForThreadState(
+      lea,
+      thread.id,
+      (state) => state.messages.length === 2 && state.recovering === false,
+      3000,
+    );
+    assert.equal(recovered.messages[0].role, 'user');
+    assert.equal(recovered.messages[0].text, 'Trop lent');
+    assert.equal(recovered.messages[1].role, 'assistant');
+    assert.equal(recovered.messages[1].text, 'Reponse tardive');
+    assert.equal(recovered.recovering, false, 'reprise effacee apres hydratation');
+    assert.equal(recovered.lastError, null);
+    assert.equal(
+      readAccounts(harness1).accounts.lea.threads[0].opencodeSessionId,
+      'ses_test_1',
+      'meme session conservee apres reprise',
+    );
+
+    // Un nouvel envoi utilise toujours la meme session (pas de recreation).
+    harness1.fake.messageData = [];
     const retry = await sendThreadMessage(lea, thread.id, 'Nouvel essai');
     assert.equal(retry.status, 202, 'le fil peut renvoyer apres timeout');
     const done = await waitForThreadState(lea, thread.id, undefined, 4000);
@@ -3053,18 +3114,18 @@ test('discussions : timeout au prompt ou apres prompt libere le busy, efface le 
     assert.equal(done.lastError, null);
     assert.equal(
       readAccounts(harness1).accounts.lea.threads[0].opencodeSessionId,
-      'ses_test_2',
-      'nouvelle session creee au renvoi',
+      'ses_test_1',
+      'pas de nouvelle session au renvoi',
     );
     const prompts = harness1.fake.requests
       .filter((r) => r.method === 'POST' && /\/prompt$/.test(r.path))
       .map((r) => r.path);
-    assert.deepEqual(prompts, ['/api/session/ses_test_1/prompt', '/api/session/ses_test_2/prompt']);
+    assert.deepEqual(prompts, ['/api/session/ses_test_1/prompt', '/api/session/ses_test_1/prompt']);
   } finally {
     await harness1.close();
   }
 
-  // Cas 2 : timeout de la requete prompt elle-meme.
+  // Cas 2 : timeout de la requete prompt elle-meme : mapping conserve.
   const harness2 = await startPortal({
     portal: { taskTimeoutMs: 5000, requestTimeoutMs: 150 },
   });
@@ -3082,14 +3143,17 @@ test('discussions : timeout au prompt ou apres prompt libere le busy, efface le 
     const failed = await waitForThreadState(lea, thread.id, undefined, 4000);
     assert.equal(failed.busy, false);
     assert.equal(failed.accountBusy, false);
-    assert.match(failed.lastError, /trop de temps/);
-    assert.equal(readAccounts(harness2).accounts.lea.threads[0].opencodeSessionId, null);
-    await waitForCondition(
-      () =>
-        harness2.fake.requests.some(
-          (r) => r.method === 'DELETE' && r.path === '/api/session/ses_test_1',
-        ),
-      3000,
+    assert.match(failed.lastError, /plus de temps/);
+    assert.equal(
+      readAccounts(harness2).accounts.lea.threads[0].opencodeSessionId,
+      'ses_test_1',
+      'mapping conserve apres timeout du prompt',
+    );
+    assert.ok(
+      !harness2.fake.requests.some(
+        (r) => r.method === 'DELETE' && r.path.startsWith('/api/session/'),
+      ),
+      'aucun DELETE de session apres timeout du prompt',
     );
     harness2.fake.promptHandler = null;
     assert.equal((await sendThreadMessage(lea, thread.id, 'Apres timeout prompt')).status, 202);
@@ -3098,6 +3162,47 @@ test('discussions : timeout au prompt ou apres prompt libere le busy, efface le 
     assert.equal(done.busy, false);
   } finally {
     await harness2.close();
+  }
+});
+
+test('discussions : session disparue (404) efface le mapping et supprime best effort', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    harness.fake.messageData = [];
+    const thread = (await createThread(lea)).data.thread;
+    // La session disparait cote OpenCode (404 au prompt, y compris recreee).
+    harness.fake.promptHandler = async () => ({ status: 404, body: { error: 'gone' } });
+
+    assert.equal((await sendThreadMessage(lea, thread.id, 'Session perdue')).status, 202);
+    const failed = await waitForThreadState(lea, thread.id, undefined, 4000);
+    assert.equal(failed.busy, false);
+    assert.equal(failed.accountBusy, false);
+    assert.match(failed.lastError, /disparu/i);
+    assert.equal(
+      readAccounts(harness).accounts.lea.threads[0].opencodeSessionId,
+      null,
+      'mapping efface quand la session a disparu',
+    );
+    await waitForCondition(
+      () =>
+        harness.fake.requests.some(
+          (r) => r.method === 'DELETE' && r.path === '/api/session/ses_test_1',
+        ),
+      3000,
+    );
+    assert.ok(
+      harness.fake.requests.some(
+        (r) => r.method === 'DELETE' && r.path === '/api/session/ses_test_2',
+      ),
+      'session recreee puis disparue supprimee best effort',
+    );
+  } finally {
+    await harness.close();
   }
 });
 
@@ -4094,6 +4199,422 @@ test('titres : backoff d erreur par fil, autres fils et autres comptes non bloqu
     assert.equal(afterById[leaA.id].title, 'Titre Lea 1');
     assert.ok(countCallsFor('ses_test_1') >= 2, 'retry apres expiration du backoff');
   } finally {
+    await harness.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 19. Revue 0.13.2 : hydratation apres redemarrage, TTL, timeout non destructif
+// ---------------------------------------------------------------------------
+
+test('discussions : redemarrage recharge l historique depuis OpenCode (fil et admin)', async () => {
+  const harness = await startPortal();
+  let secondPortal = null;
+  try {
+    const admin = makeClient(harness.baseUrl);
+    const adminEnroll = await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    const leaEnroll = await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    harness.fake.messageData = (sessionId) =>
+      sessionId === 'ses_test_1'
+        ? [
+            { type: 'assistant', content: [{ type: 'text', text: 'Reponse persistee' }] },
+            { type: 'user', content: [{ type: 'text', text: 'Question persistee' }] },
+          ]
+        : [];
+    const thread = (await createThread(lea)).data.thread;
+    assert.equal((await sendThreadMessage(lea, thread.id, 'Question persistee')).status, 202);
+    const done = await waitForThreadState(lea, thread.id);
+    assert.equal(done.messages.length, 2);
+
+    // Redemarrage : nouvelle instance du portail sur le meme dataDir, etat
+    // memoire appStates vide ; le faux OpenCode garde les messages.
+    await harness.portal.stop();
+    secondPortal = createPortal({
+      dataDir: harness.dataDir,
+      opencodeBase: harness.fake.url,
+      opencodePassword: FAKE_PASSWORD,
+      adminPassword: ADMIN_PASSWORD,
+      port: 0,
+      host: '127.0.0.1',
+      secureCookies: true,
+      now: () => harness.clock.time,
+      atelierRoot: harness.atelierRoot,
+      busyDelayMs: 5,
+      busyRetries: 1,
+      taskTimeoutMs: 5000,
+    });
+    const info2 = await secondPortal.start();
+    const base2 = `http://127.0.0.1:${info2.port}`;
+    harness.clock.time += 30_000;
+
+    const lea2 = makeClient(base2);
+    assert.equal(
+      (
+        await loginWithTotp(lea2, 'lea', MEMBER_PASSWORD, harness.clock.time, {
+          secret: leaEnroll.secret,
+        })
+      ).res.status,
+      303,
+    );
+    const messageCallsBefore = harness.fake.requests.filter(
+      (r) => r.method === 'GET' && /\/message$/.test(r.path),
+    ).length;
+    const state = await getThreadState(lea2, thread.id);
+    assert.equal(state.status, 200);
+    assert.equal(state.data.messages.length, 2);
+    assert.equal(state.data.messages[0].role, 'user');
+    assert.equal(state.data.messages[0].text, 'Question persistee');
+    assert.equal(state.data.messages[1].role, 'assistant');
+    assert.equal(state.data.messages[1].text, 'Reponse persistee');
+    assert.equal(state.data.historyUnavailable, false);
+    assert.equal(state.data.recovering, false);
+    const messageCallsAfter = harness.fake.requests.filter(
+      (r) => r.method === 'GET' && /\/message$/.test(r.path),
+    ).length;
+    assert.ok(messageCallsAfter > messageCallsBefore, 'historique recharge depuis OpenCode');
+
+    const admin2 = makeClient(base2);
+    assert.equal(
+      (
+        await loginWithTotp(admin2, 'admin', ADMIN_PASSWORD, harness.clock.time, {
+          secret: adminEnroll.secret,
+        })
+      ).res.status,
+      303,
+    );
+    const adminView = await admin2.get(`/admin/sessions/lea/${thread.id}`);
+    assert.equal(adminView.status, 200);
+    assert.ok(adminView.text.includes('Question persistee'));
+    assert.ok(adminView.text.includes('Reponse persistee'));
+    assert.ok(!/ses_test_/.test(adminView.text));
+  } finally {
+    if (secondPortal) await secondPortal.stop();
+    await harness.close();
+  }
+});
+
+test('discussions : session vide hydrate une fois puis respecte le TTL', async () => {
+  const harness = await startPortal({ portal: { historyRefreshMs: 120 } });
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    harness.fake.messageData = [];
+    const thread = (await createThread(lea)).data.thread;
+    const countMessageCalls = () =>
+      harness.fake.requests.filter(
+        (r) => r.method === 'GET' && /\/message$/.test(r.path),
+      ).length;
+
+    const first = await getThreadState(lea, thread.id);
+    assert.equal(first.status, 200);
+    assert.deepEqual(first.data.messages, []);
+    assert.equal(first.data.historyUnavailable, false);
+    assert.equal(countMessageCalls(), 1);
+    for (let i = 0; i < 5; i += 1) {
+      const again = await getThreadState(lea, thread.id);
+      assert.equal(again.status, 200);
+      assert.deepEqual(again.data.messages, []);
+    }
+    assert.equal(countMessageCalls(), 1, 'aucune rafale pendant le TTL');
+    await new Promise((resolve) => setTimeout(resolve, 160));
+    const later = await getThreadState(lea, thread.id);
+    assert.equal(later.status, 200);
+    assert.deepEqual(later.data.messages, []);
+    assert.equal(countMessageCalls(), 2, 'nouvel essai apres expiration du TTL');
+
+    const js = await lea.get('/static/app.js');
+    assert.equal(js.status, 200);
+    assert.ok(js.text.includes('Historique indisponible pour le moment.'));
+    assert.ok(js.text.includes("Réponse en attente de l'agent…"));
+  } finally {
+    await harness.close();
+  }
+});
+
+test('discussions : hydratation bornee par historyTimeoutMs et historyUnavailable si OpenCode lent ou injoignable', async () => {
+  // requestTimeoutMs volontairement grand : c'est historyTimeoutMs qui borne.
+  const harness = await startPortal({
+    portal: { historyTimeoutMs: 150, requestTimeoutMs: 5000, historyRefreshMs: 5000 },
+  });
+  let releaseGate = null;
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const thread = (await createThread(lea)).data.thread;
+    harness.fake.messageGate = new Promise((resolve) => {
+      releaseGate = resolve;
+    });
+
+    const t0 = Date.now();
+    const res = await getThreadState(lea, thread.id);
+    const elapsed = Date.now() - t0;
+    assert.equal(res.status, 200);
+    assert.ok(elapsed >= 100, `hydratation attendue ~historyTimeoutMs (${elapsed} ms)`);
+    assert.ok(elapsed < 1500, `hydratation bornee par historyTimeoutMs (${elapsed} ms)`);
+    assert.deepEqual(res.data.messages, []);
+    assert.equal(res.data.historyUnavailable, true);
+    assert.equal(res.data.lastError, null);
+    assert.equal(res.data.busy, false);
+    const app = await lea.get('/app');
+    assert.equal(app.status, 200);
+    assert.ok(app.text.includes('Historique indisponible pour le moment.'));
+  } finally {
+    if (releaseGate) releaseGate();
+    harness.fake.messageGate = null;
+    await harness.close();
+  }
+
+  // OpenCode injoignable : hydratation rapide en erreur, state intact.
+  const closedServer = http.createServer();
+  await new Promise((resolve) => closedServer.listen(0, '127.0.0.1', resolve));
+  const closedPort = closedServer.address().port;
+  await new Promise((resolve) => closedServer.close(() => resolve()));
+  const offline = await startPortal({
+    portal: { opencodeBase: `http://127.0.0.1:${closedPort}`, historyTimeoutMs: 150 },
+    seed({ dataDir }) {
+      fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+      fs.chmodSync(dataDir, 0o700);
+      const ts = new Date(TEST_TIME).toISOString();
+      const account = {
+        username: 'lea',
+        displayName: 'Lea',
+        role: 'member',
+        active: true,
+        password: scryptRecord(MEMBER_PASSWORD),
+        totp: null,
+        backupCodes: [],
+        sessionEpoch: 1,
+        createdAt: ts,
+        updatedAt: ts,
+        threads: [
+          {
+            id: 'thread0001',
+            opencodeSessionId: 'ses_offline_1',
+            title: 'Fil hors ligne',
+            createdAt: ts,
+            lastAt: ts,
+          },
+        ],
+      };
+      fs.writeFileSync(
+        path.join(dataDir, 'accounts.json'),
+        JSON.stringify({ version: 1, accounts: { lea: account } }, null, 2) + '\n',
+        { mode: 0o600 },
+      );
+      fs.chmodSync(path.join(dataDir, 'accounts.json'), 0o600);
+    },
+  });
+  try {
+    const lea = makeClient(offline.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, offline.clock.time);
+    const t0 = Date.now();
+    const res = await getThreadState(lea, 'thread0001');
+    const elapsed = Date.now() - t0;
+    assert.equal(res.status, 200);
+    assert.ok(elapsed < 2000, `hydratation hors ligne bornee (${elapsed} ms)`);
+    assert.deepEqual(res.data.messages, []);
+    assert.equal(res.data.historyUnavailable, true);
+    assert.equal(res.data.lastError, null);
+  } finally {
+    await offline.close();
+  }
+});
+
+test('discussions : delais par defaut 600000 ms et hydratation 4000/10000 ms', async () => {
+  assert.equal(DEFAULT_TASK_TIMEOUT_MS, 600000);
+  assert.equal(DEFAULT_HISTORY_TIMEOUT_MS, 4000);
+  assert.equal(DEFAULT_HISTORY_REFRESH_MS, 10000);
+});
+
+test('discussions : nouvel envoi pendant la reprise et OpenCode 409 : reessais bornes et reprise conservee', async () => {
+  const harness = await startPortal({
+    portal: { taskTimeoutMs: 250, historyRefreshMs: 400 },
+  });
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    harness.fake.messageData = [];
+    const thread = (await createThread(lea)).data.thread;
+    harness.fake.waitDelayMs = 1000;
+
+    assert.equal((await sendThreadMessage(lea, thread.id, 'Premier tour long')).status, 202);
+    const failed = await waitForThreadState(lea, thread.id, undefined, 4000);
+    assert.equal(failed.busy, false);
+    assert.equal(failed.recovering, true);
+    assert.equal(
+      readAccounts(harness).accounts.lea.threads[0].opencodeSessionId,
+      'ses_test_1',
+    );
+
+    // OpenCode est encore occupe (409) quand l'utilisateur renvoie aussitot.
+    harness.fake.waitDelayMs = 0;
+    harness.fake.promptHandler = async () => ({ status: 409, body: { error: 'busy' } });
+    const promptsBefore = harness.fake.requests.filter(
+      (r) => r.method === 'POST' && /\/prompt$/.test(r.path),
+    ).length;
+    assert.equal((await sendThreadMessage(lea, thread.id, 'Pendant la reprise')).status, 202);
+    const busy = await waitForThreadState(lea, thread.id, undefined, 4000);
+    assert.equal(busy.busy, false);
+    assert.equal(busy.accountBusy, false);
+    assert.match(busy.lastError, /travaille encore/);
+    assert.equal(busy.recovering, true, 'reprise conservee apres 409');
+    const promptsAfter = harness.fake.requests.filter(
+      (r) => r.method === 'POST' && /\/prompt$/.test(r.path),
+    ).length;
+    assert.equal(promptsAfter - promptsBefore, 2, 'busyRetries=1 : deux tentatives, pas de boucle');
+    assert.equal(
+      readAccounts(harness).accounts.lea.threads[0].opencodeSessionId,
+      'ses_test_1',
+      'mapping conserve apres 409',
+    );
+    assert.ok(
+      !harness.fake.requests.some(
+        (r) => r.method === 'DELETE' && r.path.startsWith('/api/session/'),
+      ),
+      'aucun DELETE de session apres 409',
+    );
+
+    // La reponse du tour initial arrive enfin : l'hydratation la recupere.
+    harness.fake.promptHandler = null;
+    harness.fake.messageData = [
+      { type: 'assistant', content: [{ type: 'text', text: 'Reponse initiale' }] },
+      { type: 'user', content: [{ type: 'text', text: 'Premier tour long' }] },
+    ];
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    const recovered = await waitForThreadState(
+      lea,
+      thread.id,
+      (state) => state.messages.length === 2 && state.recovering === false,
+      3000,
+    );
+    assert.equal(recovered.messages[0].role, 'user');
+    assert.equal(recovered.messages[0].text, 'Premier tour long');
+    assert.equal(recovered.messages[1].role, 'assistant');
+    assert.equal(recovered.messages[1].text, 'Reponse initiale');
+    assert.equal(recovered.recovering, false);
+    assert.equal(recovered.lastError, null);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('discussions : 404 sur GET message efface le mapping sans historyUnavailable en boucle', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const thread = (await createThread(lea)).data.thread;
+    assert.equal(
+      readAccounts(harness).accounts.lea.threads[0].opencodeSessionId,
+      'ses_test_1',
+    );
+    harness.fake.messageHandler = async () => ({ status: 404, body: { error: 'not found' } });
+    const countMessageCalls = () =>
+      harness.fake.requests.filter(
+        (r) => r.method === 'GET' && /\/message$/.test(r.path),
+      ).length;
+    const callsBefore = countMessageCalls();
+
+    const res = await getThreadState(lea, thread.id);
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.data.messages, []);
+    assert.equal(res.data.historyUnavailable, false, 'pas de boucle Historique indisponible');
+    assert.equal(res.data.recovering, false);
+    assert.match(res.data.lastError, /disparu/i);
+    assert.equal(
+      readAccounts(harness).accounts.lea.threads[0].opencodeSessionId,
+      null,
+      'mapping efface sur 404 d hydratation',
+    );
+    await waitForCondition(
+      () =>
+        harness.fake.requests.some(
+          (r) => r.method === 'DELETE' && r.path === '/api/session/ses_test_1',
+        ),
+      3000,
+    );
+    assert.equal(countMessageCalls(), callsBefore + 1);
+    const again = await getThreadState(lea, thread.id);
+    assert.equal(again.status, 200);
+    assert.deepEqual(again.data.messages, []);
+    assert.equal(again.data.historyUnavailable, false);
+    assert.equal(countMessageCalls(), callsBefore + 1, 'aucun nouvel appel apres effacement');
+  } finally {
+    await harness.close();
+  }
+});
+
+test('discussions : un POST pendant une hydratation lente ne perd pas le message utilisateur', async () => {
+  const harness = await startPortal({
+    portal: { requestTimeoutMs: 5000, historyTimeoutMs: 4000, historyRefreshMs: 5000 },
+  });
+  let releaseGate = null;
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const thread = (await createThread(lea)).data.thread;
+    const stale = [
+      { type: 'assistant', content: [{ type: 'text', text: 'Ancienne reponse' }] },
+      { type: 'user', content: [{ type: 'text', text: 'Ancien message' }] },
+    ];
+    let firstMessageRequest = true;
+    harness.fake.messageHandler = async () => {
+      if (firstMessageRequest) {
+        firstMessageRequest = false;
+        await new Promise((resolve) => {
+          releaseGate = resolve;
+        });
+        return { status: 200, body: { data: stale } };
+      }
+      return null;
+    };
+    harness.fake.messageData = [
+      { type: 'assistant', content: [{ type: 'text', text: 'Reponse finale' }] },
+      { type: 'user', content: [{ type: 'text', text: 'Message pendant hydratation' }] },
+    ];
+
+    // Hydratation lente declenchee par GET state sur un fil vide.
+    const pending = getThreadState(lea, thread.id);
+    await waitForCondition(() => typeof releaseGate === 'function', 3000);
+
+    // Un tour demarre et se termine pendant que l'hydratation est en vol.
+    assert.equal(
+      (await sendThreadMessage(lea, thread.id, 'Message pendant hydratation')).status,
+      202,
+    );
+    const done = await waitForThreadState(lea, thread.id, undefined, 4000);
+    assert.equal(done.messages.length, 2);
+    assert.equal(done.messages[0].text, 'Message pendant hydratation');
+    assert.equal(done.messages[1].text, 'Reponse finale');
+
+    // L'hydratation tardive (donnees perimees) ne doit rien ecraser.
+    releaseGate();
+    const late = await pending;
+    assert.equal(late.status, 200);
+    assert.equal(late.data.messages.length, 2);
+    assert.equal(late.data.messages[0].text, 'Message pendant hydratation');
+    assert.equal(late.data.messages[1].text, 'Reponse finale');
+    assert.ok(!late.text.includes('Ancien message'));
+  } finally {
+    if (releaseGate) releaseGate();
+    harness.fake.messageHandler = null;
     await harness.close();
   }
 });
