@@ -1,0 +1,29 @@
+{
+  "verdict": "PASS",
+  "hash": "efff90192f028a1eba74601544baad31dd99bcb15469fc8e13f46635751f5e6c",
+  "session": "ses_d70afe204ffek0yC68Zpb8H2s7",
+  "agent": "reviewer",
+  "created_at": "2026-12-19T17:23:45Z",
+  "findings": "Relecture du delta effectuée, sans modification.\n\n- `opencode_vscode/family-portal.mjs:1236-1240` — **à corriger**. Le timer rejette avec `HttpError(408)` puis appelle immédiatement `req.destroy()` avant que le handler puisse exécuter `sendJson`. Le client reçoit une connexion coupée ou une réponse vide, pas le rejet JSON `408` annoncé par ADR-0055/CHANGELOG (« rejets JSON »). Chemin atteignable par un membre qui cesse d’envoyer le corps ; le test de timeout tolère l’absence de réponse (`if (guarded.res)`), donc ne couvre pas ce contrat.\n- `opencode_vscode/family-portal/app.js:683-739` — **à corriger**. Les pièces jointes sont envoyées séquentiellement puis le message est posté ; si une pièce suivante ou le POST `/messages` échoue (`415`, `409`, réseau), les fichiers déjà stockés restent orphelins, `selectedFiles` est conservé, et un nouvel essai les renvoie en double. Ces fichiers consomment le quota `100 fichiers / 100 Mio` sans être référencés par un message.\n- `opencode_vscode/family-portal.mjs:3454-3458` — **à corriger**. `readBody`/`parseBodyData` peuvent lever une `HttpError` (JSON invalide, corps trop volumineux, type refusé) hors du `try/catch` de la route ; `handleError` répond alors en `text/plain`, alors que le client `requestJson` attend du JSON. Le membre voit « Erreur HTTP 400 » au lieu du message explicite, et le contrat d’erreur de l’API de renommage n’est pas homogène avec les autres routes JSON.\n- `opencode_vscode/family-portal.mjs:288` — **mineur**. `isValidTextUpload` rejette les contrôles ASCII mais omet `\\u0080-\\u009f` (C1), alors que `parseUploadName` les refuse et que l’ADR-0055 parle de « forbidden control byte ». Un fichier texte contenant ces caractères de contrôle est donc accepté malgré la règle documentée.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "f2dcbeb4a4d00d037ad0933d246e87a68a6f98b2",
+    "docs/adr/0055-portal-attachments.md": "5816fe339dcf903a34d5d597280a0828fe359878",
+    "docs/adr/0056-portal-thread-titles.md": "4d22b9a70c3334acfc50b692c8ecea9cc9a7bc7f",
+    "docs/adr/README.md": "a6f6769f28087b17349a02b29397b422972fd91d",
+    "integrations/opencode_assist/manifest.json": "2c9857de2eb25fd48e2fd9cf3213b1a6046a2e27",
+    "opencode_vscode/CHANGELOG.md": "f2dcbeb4a4d00d037ad0933d246e87a68a6f98b2",
+    "opencode_vscode/config.yaml": "5b633370834d52b26ea6ec936f4a425ab4d29f38",
+    "opencode_vscode/config/atelier-agent.json": "6e2ba84c580acb49204473bd370fead656343f4d",
+    "opencode_vscode/family-portal.mjs": "5dc61e279d5ce2706cfdab70ddbad4b53d63a97e",
+    "opencode_vscode/family-portal/app.css": "0c8e822b8d0b86a2046d27e50153459f7a16e885",
+    "opencode_vscode/family-portal/app.js": "75e1bbf597069ef96307ec869d9355a2dbae7142",
+    "opencode_vscode/run.sh": "a60c13420632915cfc5cbc560ad25cb1afd3eeea",
+    "opencode_vscode_famille/CHANGELOG.md": "f2dcbeb4a4d00d037ad0933d246e87a68a6f98b2",
+    "opencode_vscode_famille/DOCS.md": "b67888471dd1332a76a947607c2765d0ad2d00ab",
+    "opencode_vscode_famille/README.md": "60f1df6e05638373686c0a426cb507ebab4f5319",
+    "opencode_vscode_famille/config.yaml": "09d3125b46774b14fe8707800d52fa60f00f6704",
+    "opencode_vscode_ro/CHANGELOG.md": "f2dcbeb4a4d00d037ad0933d246e87a68a6f98b2",
+    "opencode_vscode_ro/config.yaml": "cbfad4f8e63b81467a531e4ce6d137cccda8f200",
+    "scripts/test-family-portal.mjs": "a77d8d43335568b065b15cea9299e0058f1465c8"
+  }
+}

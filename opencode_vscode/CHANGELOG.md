@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.13.1
+
+- **Portail famille — pièces jointes** : images (`.png/.jpg/.jpeg/.webp/.gif`)
+  et documents texte (`.txt/.md/.csv`) attachés dans une discussion via
+  `POST /api/me/threads/<id>/attachments` (corps binaire brut, auth, CSRF/Origin
+  et appartenance du fil, 5 Mio, extension + magic bytes PNG/JPEG/WEBP/GIF,
+  texte UTF-8 sans NUL/contrôle, nom stocké `upload-<16 hex>.<ext>` créé en `wx`
+  mode 644 dans le dossier du compte, quota 100 fichiers `upload-*` / 100 Mio,
+  1 upload en vol par compte, timeout de corps 15 s, rejets JSON) ; UI `/app`
+  « Joindre » (3 fichiers max, retrait, ligne technique
+  `[Pièce jointe : … — utilise read pour la consulter]` ajoutée au message,
+  limite 4 000 caractères respectée) ; prompt `atelier` complété (lire les
+  pièces jointes avec `read`, citer leur nom, ne pas les renommer/supprimer) ;
+  galerie étendue aux images raster uploadées, textes hors galerie. ADR: 0055.
+- **Portail famille — titres des discussions** : reprise du `title` OpenCode
+  (`GET /api/session/<id>` côté serveur uniquement, nettoyé/tronqué à 60 car.)
+  après chaque tour terminé et au chargement/liste pour les fils vides ou par
+  défaut (repli sur la dérivation du premier message en cas d'échec), budget
+  de synchronisation 800 ms / 2 appels par requête et backoff par fil 60 s ;
+  renommage manuel via `POST /api/me/threads/<id>/rename` (1–60 car.,
+  contrôles remplacés par des espaces puis blancs compactés,
+  `titleManual: true` prioritaire sur la synchro OpenCode), bouton
+  « Renommer » par fil ; aucun id OpenCode exposé. ADR: 0056.
+- **OpenCode : le pin passe de 2.5.1 à 2.6.4** dans `OC_PIN`
+  (`opencode_vscode/run.sh`) ; une option `opencode_version` vide continue de
+  suivre ce pin (ADR-0037). ADR: 0014, 0018.
+
 ## 0.13.0
 
 - **Atelier — création enrichie et aperçus locaux** : `atelier-create` accepte

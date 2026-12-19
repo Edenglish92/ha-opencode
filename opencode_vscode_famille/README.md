@@ -11,17 +11,26 @@ portal on port `4097` (browser access HTTPS only, through the Cloudflare route).
   plus member accounts created from `/admin` (in practice `lea`, `tom`,
   `maman`). Passwords are hashed with scrypt; TOTP is mandatory at first login
   and comes with 10 one-time backup codes
-  (`opencode_vscode/family-portal.mjs:1236-1259,2437-2473,180-230`).
+  (`opencode_vscode/family-portal.mjs:1486-1517,2878-2913,321-377`).
 - **Several discussions per person** — each account keeps persisted discussion
   threads (up to 20), each with its own OpenCode session (created immediately by
   `POST /api/me/threads`, or on the first prompt for a legacy/default thread
   without one) with agent `atelier` and directory `/data/atelier/<compte>`
-  imposed by the portal; one active turn per account, and the admin reads every
+  imposed by the portal; one active turn per account, titles followed from
+  OpenCode with a manual rename when wanted, and the admin reads every
   account's threads
-  (`opencode_vscode/family-portal.mjs:56-60,1894-1904,2052-2063,2209-2260,2910-2939,3308-3362`).
+  (`opencode_vscode/family-portal.mjs:56-60,2229-2239,2412-2428,2650-2711,3337-3385,3912-3965`).
+- **Attachments** — `/app` can join up to 3 images (`.png`, `.jpg`, `.jpeg`,
+  `.webp`, `.gif`) or text documents (`.txt`, `.md`, `.csv`) per message; each
+  file is validated (extension + magic bytes/UTF-8, 5 Mio max, account quota
+  100 `upload-*` files or 100 Mio, one upload in flight) and stored under
+  `upload-<16 hex>.<ext>` in `/data/atelier/<compte>`
+  (`opencode_vscode/family-portal.mjs:61-65,225-313,1980-2064,3493-3609`).
 - **Per-person gallery** — `/app/files` lists the account's `.pptx`, `.png`,
-  `.svg` and `.html` files; the admin sees every account's files
-  (`opencode_vscode/family-portal.mjs:90,1602-1611,1731-1893`).
+  `.svg`, `.html`, `.jpg`, `.jpeg`, `.webp` and `.gif` files (uploaded raster
+  images included; `.txt/.md/.csv` attachments stay outside the gallery); the
+  admin sees every account's files
+  (`opencode_vscode/family-portal.mjs:110-120,1851-1860,2137-2227`).
 - **Creation and filtered web** — the agent calls only two argument-free
   wrappers: `/etc/atelier-create.sh` (laid-out PPTX, charts, images, structured
   HTML and local PNG previews) and `/etc/atelier-web.sh` (HTTPS fetch and search
@@ -45,7 +54,7 @@ portal on port `4097` (browser access HTTPS only, through the Cloudflare route).
 4. Start the app, open the **HTTPS** Cloudflare route you created for the
    container on port `4097`, e.g. `https://famille.orcel.org` (browser access
    is HTTPS only: cookies are `Secure`, `secureCookies: true` at
-   `opencode_vscode/family-portal.mjs:3861`; direct HTTP is not supported),
+   `opencode_vscode/family-portal.mjs:4491`; direct HTTP is not supported),
    log in as `admin`, enrol TOTP and store the 10 backup codes, then create the
    member accounts (password ≥ 12 characters).
 5. Members log in, enrol TOTP once and land on `/app`.
@@ -59,6 +68,7 @@ No Home Assistant access: `/config` and `/share` are not mounted, no tunnel and
 no MCP server. All accounts share the same `atelier` agent inside the container
 and are separated by directory under `/data/atelier` and by the portal, not by
 OS users (`docs/adr/0048-family-profile.md`, `docs/adr/0050-family-portal.md`,
-`docs/adr/0054-portal-threads.md`).
+`docs/adr/0054-portal-threads.md`, `docs/adr/0055-portal-attachments.md`,
+`docs/adr/0056-portal-thread-titles.md`).
 The web filter is a domain/resolver filter, not a content filter
 (`docs/adr/0049-atelier-wrappers.md`).
