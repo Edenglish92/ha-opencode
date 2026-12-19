@@ -31,6 +31,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
 const DEFAULT_PORT = 4097;
+// Delai par defaut d'un tour (creation vision + previews peut depasser 3 min).
+export const DEFAULT_TASK_TIMEOUT_MS = 600000;
+// Hydratation de l'historique : delai court et memoire par fil.
+export const DEFAULT_HISTORY_TIMEOUT_MS = 4000;
+export const DEFAULT_HISTORY_REFRESH_MS = 10000;
 const MIN_PORT = 1024;
 const MAX_PORT = 65535;
 const RESERVED_USERNAMES = new Set(['__proto__', 'prototype', 'constructor']);
@@ -540,6 +545,23 @@ function extractOpencodeMessages(data) {
   return out;
 }
 
+function messagesHaveAssistantReply(messages) {
+  if (!Array.isArray(messages)) return false;
+  let lastUser = -1;
+  for (let i = 0; i < messages.length; i += 1) {
+    const message = messages[i];
+    if (message && message.role === 'user') lastUser = i;
+  }
+  for (let i = lastUser + 1; i < messages.length; i += 1) {
+    const message = messages[i];
+    if (message && message.role === 'assistant') return true;
+  }
+  if (lastUser === -1) {
+    return messages.some((message) => message && message.role === 'assistant');
+  }
+  return false;
+}
+
 function extractOpencodeTitle(data) {
   const candidates = [
     data?.title,
@@ -686,9 +708,9 @@ ${codesHtml}
   });
 }
 
-function renderMessagesHtml(messages) {
+function renderMessagesHtml(messages, emptyText = 'Aucun message.') {
   if (!Array.isArray(messages) || messages.length === 0) {
-    return '<p class="empty">Aucun message.</p>';
+    return `<p class="empty">${escapeHtml(emptyText)}</p>`;
   }
   return messages
     .map((message) => {
@@ -729,12 +751,15 @@ function renderAppPage({
   busy,
   accountBusy = false,
   lastError,
+  historyUnavailable = false,
+  recovering = false,
 }) {
   const currentId = currentThread ? currentThread.id : '';
   const currentTitle = currentThread ? currentThread.title || DEFAULT_THREAD_TITLE : 'Nouvelle discussion';
   let statusText = 'Prêt.';
   if (busy) statusText = "L'agent travaille encore…";
   else if (accountBusy) statusText = 'Une réponse est déjà en cours dans une autre discussion.';
+  else if (recovering) statusText = "Réponse en attente de l'agent…";
   return layout({
     title: currentTitle,
     csrf,
@@ -754,7 +779,12 @@ function renderAppPage({
 </div>
 </details>
 <h2 id="thread-title" class="thread-title">${escapeHtml(currentTitle)}</h2>
-<div id="messages" class="messages" aria-live="polite">${renderMessagesHtml(messages)}</div>
+<div id="messages" class="messages" aria-live="polite">${renderMessagesHtml(
+      messages,
+      historyUnavailable && !lastError
+        ? 'Historique indisponible pour le moment.'
+        : 'Aucun message.',
+    )}</div>
 <p id="status" class="status" role="status">${statusText}</p>
 <p id="error" class="error" role="alert">${lastError ? escapeHtml(lastError) : ''}</p>
 <form id="chat-form" class="composer">
@@ -1341,7 +1371,11 @@ export function createPortal(options = {}) {
   const staticDir =
     options.staticDir || fileURLToPath(new URL('./family-portal/', import.meta.url));
   const atelierRoot = path.resolve(String(options.atelierRoot || '/data/atelier'));
-  const taskTimeoutMs = isPositiveInt(options.taskTimeoutMs, 180000);
+  const taskTimeoutMs = isPositiveInt(options.taskTimeoutMs, DEFAULT_TASK_TIMEOUT_MS);
+  // Hydratation de l'historique apres redemarrage : appel court borne et
+  // memoire par fil pour ne pas marteler OpenCode au polling.
+  const historyTimeoutMs = isPositiveInt(options.historyTimeoutMs, DEFAULT_HISTORY_TIMEOUT_MS);
+  const historyRefreshMs = isPositiveInt(options.historyRefreshMs, DEFAULT_HISTORY_REFRESH_MS);
   const busyRetries = Number.isInteger(options.busyRetries) && options.busyRetries >= 0
     ? options.busyRetries
     : 2;
@@ -1378,6 +1412,8 @@ export function createPortal(options = {}) {
   const rateSockets = new Map();
   const uploadInFlight = new Map();
   const titleSyncFailures = new Map();
+  const historyAttempts = new Map();
+  const historyInFlight = new Map();
   let server = null;
   let actualPort = configuredPort;
 
@@ -2364,15 +2400,37 @@ export function createPortal(options = {}) {
     const runtime = getAccountRuntime(username);
     let state = runtime.threads.get(threadId);
     if (!state) {
-      state = { messages: [], lastError: null };
+      state = {
+        messages: [],
+        lastError: null,
+        recovering: false,
+        historyUnavailable: false,
+        generation: 0,
+      };
       runtime.threads.set(threadId, state);
     }
     return state;
   }
 
+  function touchThreadState(state) {
+    state.generation = (Number.isInteger(state.generation) ? state.generation : 0) + 1;
+  }
+
+  function historyKey(username, threadId) {
+    return `${username}:${threadId}`;
+  }
+
   function dropThreadRuntime(username, threadId) {
     const runtime = appStates.get(username);
     if (runtime) runtime.threads.delete(threadId);
+    historyAttempts.delete(historyKey(username, threadId));
+  }
+
+  function clearAccountHistoryAttempts(username) {
+    const prefix = `${username}:`;
+    for (const key of [...historyAttempts.keys()]) {
+      if (key.startsWith(prefix)) historyAttempts.delete(key);
+    }
   }
 
   function isAccountBusy(username) {
@@ -2437,12 +2495,115 @@ export function createPortal(options = {}) {
     });
   }
 
-  async function fetchOpencodeMessages(sessionId, limit = 50) {
+  async function fetchOpencodeMessages(sessionId, limit = 50, timeoutMs, sessionGone = false) {
+    const options = {};
+    if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+      options.timeoutMs = Math.max(1, Math.min(opencodeRequestTimeoutMs, timeoutMs));
+    }
+    if (sessionGone) options.sessionGone = true;
     const data = await opencodeRequest(
       'GET',
       `/api/session/${encodeURIComponent(sessionId)}/message?order=desc&limit=${limit}`,
+      options,
     );
     return extractOpencodeMessages(data);
+  }
+
+  // Recharge l'historique d'un fil depuis OpenCode apres un redemarrage ou un
+  // timeout de tour, avec un delai court borne et une memoire par fil (TTL)
+  // pour eviter qu'un polling de 1,2 s n'appelle OpenCode a chaque requete.
+  async function hydrateThreadHistory(account, thread, state) {
+    if (!account || !thread || !state) return;
+    if (typeof thread.opencodeSessionId !== 'string' || !thread.opencodeSessionId) {
+      state.historyUnavailable = false;
+      return;
+    }
+    const username = account.username;
+    if (isThreadBusy(username, thread.id)) return;
+    const messages = Array.isArray(state.messages) ? state.messages : [];
+    const recovering = state.recovering === true;
+    if (messages.length > 0 && !recovering) return;
+    const key = historyKey(username, thread.id);
+    const existing = historyInFlight.get(key);
+    if (existing) {
+      try {
+        await existing;
+      } catch {
+        /* deja traite par la requete en cours */
+      }
+      return;
+    }
+    const lastAt = historyAttempts.get(key);
+    if (typeof lastAt === 'number' && Date.now() - lastAt < historyRefreshMs) return;
+    historyAttempts.set(key, Date.now());
+    const sessionId = thread.opencodeSessionId;
+    const startGeneration = Number.isInteger(state.generation) ? state.generation : 0;
+    const task = (async () => {
+      let fetched = null;
+      let error = null;
+      try {
+        fetched = await fetchOpencodeMessages(
+          sessionId,
+          50,
+          Math.min(opencodeRequestTimeoutMs, historyTimeoutMs),
+          true,
+        );
+      } catch (err) {
+        error = err;
+      }
+      historyInFlight.delete(key);
+      historyAttempts.set(key, Date.now());
+      // Course avec un tour demarre pendant l'appel : ne jamais ecraser le
+      // message utilisateur pousse ni l'etat/erreur du tour en cours.
+      const sameThread = findThreadById(account, thread.id) === thread;
+      const safeToApply =
+        sameThread &&
+        thread.opencodeSessionId === sessionId &&
+        !isThreadBusy(username, thread.id) &&
+        (Number.isInteger(state.generation) ? state.generation : 0) === startGeneration;
+      if (error) {
+        if (!safeToApply) return;
+        if (error instanceof OpencodeError && error.kind === 'gone') {
+          const dropped = clearThreadSessionMapping(account, thread);
+          deleteOpencodeSessionBestEffort(dropped);
+          state.messages = [];
+          state.recovering = false;
+          state.historyUnavailable = false;
+          state.lastError = taskErrorMessage(error);
+          touchThreadState(state);
+          historyAttempts.delete(key);
+          return;
+        }
+        if (state.historyUnavailable !== true) {
+          state.historyUnavailable = true;
+          touchThreadState(state);
+        }
+        return;
+      }
+      if (!safeToApply) return;
+      const list = Array.isArray(fetched) ? fetched : [];
+      const wasRecovering = state.recovering === true;
+      if (state.historyUnavailable !== false) state.historyUnavailable = false;
+      if (list.length > 0) {
+        state.messages = list;
+        if (wasRecovering) {
+          if (messagesHaveAssistantReply(list)) {
+            state.recovering = false;
+            state.lastError = null;
+          }
+        } else {
+          state.recovering = false;
+          state.lastError = null;
+        }
+      } else if (!wasRecovering) {
+        state.messages = [];
+      }
+      touchThreadState(state);
+      // En reprise, on continue a interroger OpenCode (TTL) tant que la liste
+      // ne contient pas de reponse assistant apres le dernier message user.
+    })();
+    historyInFlight.set(key, task);
+    await task;
   }
 
   async function fetchOpencodeTitle(sessionId, timeoutMs) {
@@ -2553,7 +2714,7 @@ export function createPortal(options = {}) {
         case 'unavailable':
           return 'Le service OpenCode est injoignable. Réessayez dans un instant.';
         case 'timeout':
-          return "L'agent met trop de temps à répondre. Réessayez.";
+          return 'La réponse met plus de temps que prévu. Réessayez ou rouvrez la discussion dans un instant.';
         case 'busy':
           return "L'agent travaille encore, réessayez dans un instant.";
         case 'gone':
@@ -2623,25 +2784,40 @@ export function createPortal(options = {}) {
       );
       const fetched = await fetchOpencodeMessages(sessionId, 50);
       if (fetched.length > 0) state.messages = fetched;
+      state.recovering = false;
+      state.historyUnavailable = false;
+      state.lastError = null;
+      touchThreadState(state);
+      historyAttempts.delete(historyKey(username, threadId));
       try {
         await syncThreadTitle(account, thread);
       } catch {
         /* titre OpenCode best effort : le titre derive reste en repli */
       }
     } catch (err) {
-      // Tout echec de tour (timeout prompt/wait, 409, reseau, erreur HTTP)
-      // abandonne la session OpenCode du fil : le mapping est oublie et la
-      // session supprimee best effort pour eviter une session orpheline.
-      if (account && thread) {
-        const dropped = thread.opencodeSessionId;
-        try {
-          clearThreadSessionMapping(account, thread);
-        } catch {
-          /* le mapping en memoire est deja efface avant la sauvegarde */
+      // Seule une session explicitement disparue (404/sessionGone) efface le
+      // mapping et supprime la session. Un timeout ou une erreur transitoire
+      // conserve la correspondance et les messages ; un timeout marque le fil
+      // `recovering` pour que l'hydratation recupere la reponse plus tard.
+      const isGone = err instanceof OpencodeError && err.kind === 'gone';
+      if (isGone) {
+        if (account && thread) {
+          const dropped = thread.opencodeSessionId;
+          try {
+            clearThreadSessionMapping(account, thread);
+          } catch {
+            /* le mapping en memoire est deja efface avant la sauvegarde */
+          }
+          deleteOpencodeSessionBestEffort(dropped);
         }
-        deleteOpencodeSessionBestEffort(dropped);
+        state.recovering = false;
+      } else if (err instanceof OpencodeError && err.kind === 'timeout') {
+        state.recovering = true;
       }
+      // Un 409 ou une erreur transitoire apres un envoi pendant une reprise
+      // conserve l'etat `recovering` tant que la reponse attendue n'est pas la.
       state.lastError = taskErrorMessage(err);
+      touchThreadState(state);
     } finally {
       if (runtime.busyThreadId === threadId) runtime.busyThreadId = null;
     }
@@ -2658,16 +2834,22 @@ export function createPortal(options = {}) {
     const prevTitle = thread.title;
     const prevLastAt = thread.lastAt;
     const prevLastError = state.lastError;
+    const prevRecovering = state.recovering;
+    const prevHistoryUnavailable = state.historyUnavailable;
     const prevMessagesLength = state.messages.length;
     const prevUpdatedAt = account ? account.updatedAt : undefined;
     const prevMirror = account ? account.opencodeSessionId : undefined;
     runtime.busyThreadId = thread.id;
     try {
       state.lastError = null;
+      // Ne pas effacer `recovering` au demarrage : si le prompt echoue en 409
+      // ou indisponible, la reponse d'un tour precedent reste a recuperer.
+      state.historyUnavailable = false;
       if (firstMessage && thread.titleManual !== true && thread.title === DEFAULT_THREAD_TITLE) {
         thread.title = deriveThreadTitle(text);
       }
       state.messages.push({ role: 'user', text });
+      touchThreadState(state);
       thread.lastAt = ts;
       if (account) {
         account.updatedAt = ts;
@@ -2677,7 +2859,10 @@ export function createPortal(options = {}) {
     } catch (err) {
       if (runtime.busyThreadId === thread.id) runtime.busyThreadId = null;
       state.lastError = prevLastError;
+      state.recovering = prevRecovering;
+      state.historyUnavailable = prevHistoryUnavailable;
       state.messages.length = prevMessagesLength;
+      touchThreadState(state);
       thread.title = prevTitle;
       thread.lastAt = prevLastAt;
       if (account) {
@@ -3171,7 +3356,7 @@ export function createPortal(options = {}) {
     if (!current) current = latestThreadFor(authed.account);
     const state = current
       ? getThreadRuntime(username, current.id)
-      : { messages: [], lastError: null };
+      : { messages: [], lastError: null, recovering: false, historyUnavailable: false };
     const busy = current ? isThreadBusy(username, current.id) : false;
     const accountBusy = isAccountBusy(username);
     sendHtml(
@@ -3191,6 +3376,8 @@ export function createPortal(options = {}) {
         busy,
         accountBusy,
         lastError: state.lastError,
+        historyUnavailable: state.historyUnavailable === true,
+        recovering: state.recovering === true,
       }),
     );
   }
@@ -3202,8 +3389,11 @@ export function createPortal(options = {}) {
     const current = latestThreadFor(authed.account);
     const state = current
       ? getThreadRuntime(username, current.id)
-      : { messages: [], lastError: null };
+      : { messages: [], lastError: null, recovering: false, historyUnavailable: false };
     const busy = current ? isThreadBusy(username, current.id) : false;
+    if (current) {
+      await hydrateThreadHistory(authed.account, current, state).catch(() => {});
+    }
     sendJson(res, 200, {
       ok: true,
       account: username,
@@ -3215,6 +3405,8 @@ export function createPortal(options = {}) {
       accountBusy: isAccountBusy(username),
       messages: state.messages,
       lastError: state.lastError,
+      recovering: Boolean(state.recovering),
+      historyUnavailable: state.historyUnavailable === true,
     });
   }
 
@@ -3310,6 +3502,10 @@ export function createPortal(options = {}) {
       const state = getThreadRuntime(username, current.id);
       state.messages = [];
       state.lastError = null;
+      state.recovering = false;
+      state.historyUnavailable = false;
+      touchThreadState(state);
+      historyAttempts.delete(historyKey(username, current.id));
     }
     logAuth({ event: 'new_session', account: username, result: 'ok', ip });
     if (wantsHtml) redirect(res, 303, '/app');
@@ -3383,7 +3579,7 @@ export function createPortal(options = {}) {
     sendJson(res, 201, { ok: true, thread: serializeThread(thread, false) });
   }
 
-  function handleMeThreadState(req, res, sess, threadId) {
+  async function handleMeThreadState(req, res, sess, threadId) {
     const authed = requireAuthApi(sess, res);
     if (!authed) return;
     const thread = findThreadById(authed.account, threadId);
@@ -3393,6 +3589,7 @@ export function createPortal(options = {}) {
     }
     const username = authed.account.username;
     const state = getThreadRuntime(username, thread.id);
+    await hydrateThreadHistory(authed.account, thread, state).catch(() => {});
     sendJson(res, 200, {
       ok: true,
       account: username,
@@ -3404,6 +3601,8 @@ export function createPortal(options = {}) {
       accountBusy: isAccountBusy(username),
       messages: state.messages,
       lastError: state.lastError,
+      recovering: Boolean(state.recovering),
+      historyUnavailable: state.historyUnavailable === true,
     });
   }
 
@@ -3792,6 +3991,7 @@ export function createPortal(options = {}) {
       invalidateAccount(target);
       const runtime = appStates.get(accountId);
       if (runtime) runtime.threads.clear();
+      clearAccountHistoryAttempts(accountId);
       logAuth({ event: 'admin_disable', actor: sess.account.username, account: accountId, result: 'ok', ip });
       redirect(res, 303, '/admin?ok=disabled');
       return;
@@ -3829,6 +4029,7 @@ export function createPortal(options = {}) {
       saveAccounts();
       const runtime = appStates.get(accountId);
       if (runtime) runtime.threads.clear();
+      clearAccountHistoryAttempts(accountId);
       logAuth({ event: 'admin_reset_session', actor: sess.account.username, account: accountId, result: 'ok', ip });
       redirect(res, 303, '/admin?ok=session_reset');
       return;
@@ -3944,7 +4145,11 @@ export function createPortal(options = {}) {
       error = "Aucune session OpenCode n'est associée à cette discussion.";
     } else {
       try {
-        messages = await fetchOpencodeMessages(thread.opencodeSessionId, 100);
+        messages = await fetchOpencodeMessages(
+          thread.opencodeSessionId,
+          100,
+          Math.min(opencodeRequestTimeoutMs, historyTimeoutMs),
+        );
         logAuth({ event: 'admin_view_thread', actor: sess.account.username, account: accountId, result: 'ok', ip });
       } catch (err) {
         error = taskErrorMessage(err);
@@ -4229,7 +4434,7 @@ export function createPortal(options = {}) {
           sendJson(res, 404, { ok: false, error: 'Discussion introuvable.' });
           return;
         }
-        handleMeThreadState(req, res, sess, threadId);
+        await handleMeThreadState(req, res, sess, threadId);
         return;
       }
       if (segments.length === 2 && segments[1] === 'messages') {
