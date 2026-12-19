@@ -20,10 +20,25 @@
     }
   }
 
+  function isRasterName(name) {
+    return /\.(png|jpe?g|webp|gif)$/i.test(String(name || ''));
+  }
+
+  function isRasterFile(file) {
+    var type = file && typeof file.type === 'string' ? file.type : '';
+    var name = file && typeof file.name === 'string' ? file.name : '';
+    return (
+      /^image\/(png|jpeg|webp|gif)$/.test(type) ||
+      /\.(png|jpe?g|webp|gif)$/i.test(name)
+    );
+  }
+
   function iconFor(file) {
     var type = file && typeof file.type === 'string' ? file.type : '';
     var name = file && typeof file.name === 'string' ? file.name.toLowerCase() : '';
-    if (type === 'image/png' || /\.png$/.test(name)) return '🖼';
+    if (/^image\/(png|jpeg|webp|gif)$/.test(type) || /\.(png|jpe?g|webp|gif)$/.test(name)) {
+      return '🖼';
+    }
     if (type === 'image/svg+xml' || /\.svg$/.test(name)) return '◆';
     if (type === 'text/html' || /\.html$/.test(name)) return '🌐';
     if (/\.pptx$/.test(name)) return '📊';
@@ -59,7 +74,7 @@
       item.appendChild(head);
       item.appendChild(meta);
 
-      if (file.type === 'image/png' || /\.png$/i.test(name)) {
+      if (isRasterName(name) || isRasterFile(file)) {
         var img = document.createElement('img');
         img.className = 'file-preview';
         img.src = filesUrl + '/' + encodeURIComponent(name);
@@ -127,6 +142,10 @@
     var threadsStatusEl = document.getElementById('threads-status');
     var threadsErrorEl = document.getElementById('threads-error');
     var newThreadBtn = document.getElementById('new-thread');
+    var attachInput = document.getElementById('attach-input');
+    var attachListEl = document.getElementById('attach-list');
+    var selectedFiles = [];
+    var uploading = false;
     var threads = [];
     var selectedThreadId = initialThreadId;
     var lastMessages = null;
@@ -135,6 +154,8 @@
     var polling = false;
     var timer = null;
     var pollGeneration = 0;
+    var MAX_ATTACHMENTS = 3;
+    var MAX_MESSAGE_CHARS = 4000;
 
     function locationThreadId() {
       var hash = window.location.hash || '';
@@ -222,6 +243,71 @@
       }
     }
 
+    function charLength(value) {
+      return Array.from(String(value || '')).length;
+    }
+
+    function attachmentLine(name) {
+      return '[Pièce jointe : ' + name + ' — utilise read pour la consulter]';
+    }
+
+    function extensionOf(name) {
+      var value = String(name || '');
+      var index = value.lastIndexOf('.');
+      if (index <= 0) return '';
+      return value.slice(index).toLowerCase();
+    }
+
+    function updateSubmitDisabled() {
+      if (!submitBtn) return;
+      submitBtn.disabled = Boolean(uploading || lastBusy || lastAccountBusy);
+    }
+
+    function renderAttachList() {
+      if (!attachListEl) return;
+      attachListEl.replaceChildren();
+      selectedFiles.forEach(function (file, index) {
+        var item = document.createElement('li');
+        item.className = 'attach-item';
+        var label = document.createElement('span');
+        label.className = 'attach-name';
+        label.textContent = file && typeof file.name === 'string' ? file.name : 'Fichier';
+        var remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'attach-remove';
+        remove.setAttribute(
+          'aria-label',
+          'Retirer ' + (file && file.name ? file.name : 'le fichier'),
+        );
+        remove.textContent = 'Retirer';
+        remove.disabled = uploading;
+        remove.addEventListener('click', function () {
+          selectedFiles.splice(index, 1);
+          renderAttachList();
+        });
+        item.appendChild(label);
+        item.appendChild(remove);
+        attachListEl.appendChild(item);
+      });
+    }
+
+    function addSelectedFiles(fileList) {
+      if (!fileList || fileList.length === 0) return;
+      var overflow = false;
+      for (var i = 0; i < fileList.length; i += 1) {
+        if (selectedFiles.length >= MAX_ATTACHMENTS) {
+          overflow = true;
+          break;
+        }
+        selectedFiles.push(fileList[i]);
+      }
+      if (overflow && errorEl) {
+        errorEl.textContent = MAX_ATTACHMENTS + ' pièces jointes maximum par message.';
+      }
+      if (attachInput) attachInput.value = '';
+      renderAttachList();
+    }
+
     function renderNoThreadState() {
       lastMessages = null;
       messagesEl.replaceChildren();
@@ -231,7 +317,7 @@
       messagesEl.appendChild(empty);
       if (statusEl) statusEl.textContent = 'Prêt.';
       if (errorEl) errorEl.textContent = '';
-      if (submitBtn) submitBtn.disabled = false;
+      if (submitBtn) submitBtn.disabled = Boolean(uploading);
       if (threadTitleEl) threadTitleEl.textContent = 'Nouvelle discussion';
       lastBusy = false;
       lastAccountBusy = false;
@@ -277,6 +363,16 @@
           selectThread(thread.id, false);
         });
 
+        var renameBtn = document.createElement('button');
+        renameBtn.type = 'button';
+        renameBtn.className = 'thread-rename';
+        renameBtn.setAttribute('data-thread-id', thread.id);
+        renameBtn.setAttribute('aria-label', 'Renommer ' + title);
+        renameBtn.textContent = 'Renommer';
+        renameBtn.addEventListener('click', function () {
+          renameThread(thread);
+        });
+
         var del = document.createElement('button');
         del.type = 'button';
         del.className = 'thread-delete';
@@ -289,6 +385,7 @@
         });
 
         item.appendChild(open);
+        item.appendChild(renameBtn);
         item.appendChild(del);
         threadsListEl.appendChild(item);
       });
@@ -305,7 +402,7 @@
       messagesEl.appendChild(empty);
       if (statusEl) statusEl.textContent = 'Prêt.';
       if (errorEl) errorEl.textContent = '';
-      if (submitBtn) submitBtn.disabled = false;
+      if (submitBtn) submitBtn.disabled = Boolean(uploading);
     }
 
     function renderState(data) {
@@ -324,9 +421,9 @@
       if (errorEl) {
         errorEl.textContent = data.lastError ? String(data.lastError) : '';
       }
-      if (submitBtn) submitBtn.disabled = busy || accountBusy;
       lastBusy = busy;
       lastAccountBusy = accountBusy;
+      if (submitBtn) submitBtn.disabled = busy || accountBusy || uploading;
       return wasBusy && !busy && !accountBusy;
     }
 
@@ -463,6 +560,41 @@
         });
     }
 
+    function renameThread(thread) {
+      if (!thread || !thread.id) return;
+      var current = thread.title || 'Nouvelle discussion';
+      var proposal = window.prompt('Nouveau titre pour cette discussion', current);
+      if (proposal === null) return;
+      if (!String(proposal).trim()) {
+        if (threadsErrorEl) threadsErrorEl.textContent = 'Le titre ne peut pas être vide.';
+        return;
+      }
+      if (threadsErrorEl) threadsErrorEl.textContent = '';
+      requestJson(threadsUrl + '/' + encodeURIComponent(thread.id) + '/rename', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': csrf,
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({ title: proposal }),
+      })
+        .then(function (data) {
+          var updated = data && data.thread ? data.thread : null;
+          if (updated && typeof updated.title === 'string') {
+            thread.title = updated.title;
+            if (thread.id === selectedThreadId) updateThreadTitle();
+          }
+          return refreshThreads();
+        })
+        .catch(function (err) {
+          if (err && err.message !== 'auth' && threadsErrorEl) {
+            threadsErrorEl.textContent = err.message;
+          }
+        });
+    }
+
     function deleteThread(thread) {
       if (!thread || !thread.id) return;
       if (!window.confirm('Supprimer cette discussion ?')) return;
@@ -500,35 +632,116 @@
       if (id && id !== selectedThreadId && threadById(id)) selectThread(id, false);
     });
 
+    if (attachInput) {
+      attachInput.addEventListener('change', function () {
+        addSelectedFiles(attachInput.files);
+      });
+    }
+
     if (form) {
       form.addEventListener('submit', function (event) {
         event.preventDefault();
         if (!input) return;
+        if (uploading) return;
         var text = input.value;
-        if (!text || text.trim().length === 0) return;
-        if (submitBtn) submitBtn.disabled = true;
+        var files = selectedFiles.slice();
+        if ((!text || text.trim().length === 0) && files.length === 0) {
+          if (errorEl) errorEl.textContent = 'Écrivez un message ou joignez un fichier.';
+          return;
+        }
+        var estimatedParts = [];
+        if (text && text.length > 0) estimatedParts.push(text);
+        files.forEach(function (file) {
+          var ext = extensionOf(file && file.name ? file.name : '');
+          estimatedParts.push(attachmentLine('upload-' + '0'.repeat(16) + ext));
+        });
+        if (charLength(estimatedParts.join('\n')) > MAX_MESSAGE_CHARS) {
+          if (errorEl) {
+            errorEl.textContent =
+              'Message trop long avec les pièces jointes (' +
+              MAX_MESSAGE_CHARS +
+              ' caractères maximum).';
+          }
+          return;
+        }
+        uploading = true;
+        updateSubmitDisabled();
+        if (attachInput) attachInput.disabled = true;
+        renderAttachList();
         if (errorEl) errorEl.textContent = '';
         var ensureThread = selectedThreadId
           ? Promise.resolve(selectedThreadId)
           : createThread();
+        var activeThreadId = '';
         ensureThread
           .then(function (threadId) {
             if (!threadId) {
               throw new Error('Aucune discussion sélectionnée.');
             }
-            return requestJson(threadsUrl + '/' + encodeURIComponent(threadId) + '/messages', {
-              method: 'POST',
-              credentials: 'same-origin',
-              headers: {
-                'Content-Type': 'application/json',
-                'X-CSRF-Token': csrf,
-                Accept: 'application/json',
-              },
-              body: JSON.stringify({ text: text }),
+            activeThreadId = threadId;
+            var uploadedNames = [];
+            function uploadAt(index) {
+              if (index >= files.length) return Promise.resolve(uploadedNames);
+              var file = files[index];
+              var name =
+                '?name=' + encodeURIComponent(file && file.name ? file.name : '');
+              return requestJson(
+                threadsUrl +
+                  '/' +
+                  encodeURIComponent(threadId) +
+                  '/attachments' +
+                  name,
+                {
+                  method: 'POST',
+                  credentials: 'same-origin',
+                  headers: {
+                    'X-CSRF-Token': csrf,
+                    'Content-Type': (file && file.type) || 'application/octet-stream',
+                    Accept: 'application/json',
+                  },
+                  body: file,
+                },
+              ).then(function (data) {
+                if (!data || typeof data.name !== 'string' || !data.name) {
+                  throw new Error('Réponse serveur invalide pour la pièce jointe.');
+                }
+                uploadedNames.push(data.name);
+                return uploadAt(index + 1);
+              });
+            }
+            return uploadAt(0).then(function (names) {
+              var parts = [];
+              if (text && text.length > 0) parts.push(text);
+              names.forEach(function (storedName) {
+                parts.push(attachmentLine(storedName));
+              });
+              var finalText = parts.join('\n');
+              if (charLength(finalText) > MAX_MESSAGE_CHARS) {
+                throw new Error(
+                  'Message trop long avec les pièces jointes (' +
+                    MAX_MESSAGE_CHARS +
+                    ' caractères maximum).',
+                );
+              }
+              return requestJson(
+                threadsUrl + '/' + encodeURIComponent(activeThreadId) + '/messages',
+                {
+                  method: 'POST',
+                  credentials: 'same-origin',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRF-Token': csrf,
+                    Accept: 'application/json',
+                  },
+                  body: JSON.stringify({ text: finalText }),
+                },
+              );
             });
           })
           .then(function () {
             input.value = '';
+            selectedFiles = [];
+            renderAttachList();
             return refreshThreads();
           })
           .then(function () {
@@ -538,7 +751,12 @@
             if (errorEl && err && err.message !== 'auth') {
               errorEl.textContent = err.message;
             }
-            if (submitBtn) submitBtn.disabled = Boolean(lastBusy || lastAccountBusy);
+          })
+          .finally(function () {
+            uploading = false;
+            if (attachInput) attachInput.disabled = false;
+            renderAttachList();
+            updateSubmitDisabled();
           });
       });
     }

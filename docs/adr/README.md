@@ -90,3 +90,5 @@ Four digits, assigned at creation, never reused. No file is deleted.
 | [0052](0052-portal-referrer-policy.md) | Family portal: `Referrer-Policy: same-origin` so same-origin form POSTs keep a real `Origin` | accepted | 2026-12-19 |
 | [0053](0053-atelier-quality-tools.md) | Atelier creation: richer schemas, local previews and a quality flow | accepted | 2026-12-19 |
 | [0054](0054-portal-threads.md) | Family portal: several discussion threads per account, one active turn | accepted | 2026-12-19 |
+| [0055](0055-portal-attachments.md) | Family portal: validated image and text attachments per thread, bounded memory, quota and concurrency | accepted | 2026-12-19 |
+| [0056](0056-portal-thread-titles.md) | Family portal: OpenCode thread titles and manual rename with `titleManual` | accepted | 2026-12-19 |

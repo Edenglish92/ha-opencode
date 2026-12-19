@@ -67,6 +67,9 @@ async function startFakeOpencode() {
     promptHandler: null,
     messageData: null,
     sessionCounter: 0,
+    sessionTitles: null,
+    sessionTitle: null,
+    sessionTitleGate: null,
   };
   const server = http.createServer(async (req, res) => {
     res.on('error', () => {});
@@ -146,6 +149,29 @@ async function startFakeOpencode() {
       if (typeof fake.messageData === 'function') data = fake.messageData(messageMatch[1]);
       else if (Array.isArray(fake.messageData)) data = fake.messageData;
       send(200, { data });
+      return;
+    }
+    const sessionMatch = url.pathname.match(/^\/api\/session\/([^/]+)$/);
+    if (req.method === 'GET' && sessionMatch) {
+      if (fake.sessionTitleGate) await fake.sessionTitleGate;
+      const sessionId = sessionMatch[1];
+      let entry;
+      if (typeof fake.sessionTitle === 'function') entry = fake.sessionTitle(sessionId);
+      else if (
+        fake.sessionTitles &&
+        Object.prototype.hasOwnProperty.call(fake.sessionTitles, sessionId)
+      ) {
+        entry = fake.sessionTitles[sessionId];
+      }
+      if (entry === undefined || entry === null) {
+        send(404, { error: 'not found' });
+        return;
+      }
+      if (typeof entry === 'object') {
+        send(entry.status ?? 200, entry.body ?? {});
+        return;
+      }
+      send(200, { data: { id: sessionId, title: String(entry) } });
       return;
     }
     if (req.method === 'DELETE' && /^\/api\/session\/[^/]+$/.test(url.pathname)) {
@@ -267,6 +293,72 @@ function makeClient(baseUrl) {
     request,
     get: (p, o = {}) => request(p, { ...o, method: 'GET' }),
     post: (p, o = {}) => request(p, { ...o, method: 'POST' }),
+  };
+}
+
+// Requete brute de televersement dont le corps peut etre retenu ou omis
+// (verifie les refus avant lecture et la limite sans Content-Length).
+function rawUploadStart(baseUrl, { path: reqPath, headers = {}, contentLength } = {}) {
+  const target = new URL(reqPath, baseUrl);
+  let settled = false;
+  let resolveResp;
+  let rejectResp;
+  const response = new Promise((resolve, reject) => {
+    resolveResp = resolve;
+    rejectResp = reject;
+  });
+  const req = http.request(
+    {
+      hostname: target.hostname,
+      port: target.port,
+      path: target.pathname + target.search,
+      method: 'POST',
+      headers: {
+        ...(contentLength !== undefined ? { 'Content-Length': contentLength } : {}),
+        ...headers,
+      },
+    },
+    (res) => {
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => {
+        text += chunk;
+      });
+      res.on('end', () => {
+        if (settled) return;
+        settled = true;
+        let data = null;
+        try {
+          data = JSON.parse(text);
+        } catch {
+          data = null;
+        }
+        resolveResp({ status: res.statusCode, headers: res.headers, text, data });
+      });
+    },
+  );
+  req.on('error', (err) => {
+    if (settled) return;
+    settled = true;
+    rejectResp(err);
+  });
+  req.on('close', () => {
+    if (settled) return;
+    settled = true;
+    rejectResp(new Error('requete fermee sans reponse'));
+  });
+  return { req, response };
+}
+
+function rawUploadHeaders(baseUrl, client, csrf) {
+  const cookie = [...client.cookies.entries()]
+    .map(([k, v]) => `${k}=${v}`)
+    .join('; ');
+  return {
+    Cookie: cookie,
+    Origin: baseUrl,
+    'X-CSRF-Token': csrf,
+    'Content-Type': 'application/octet-stream',
   };
 }
 
@@ -478,6 +570,35 @@ async function deleteThread(client, threadId, opts = {}) {
   const csrf = opts.csrf === undefined ? await pageCsrf(client) : opts.csrf;
   return client.request(`/api/me/threads/${encodeURIComponent(threadId)}`, {
     method: 'DELETE',
+    csrf: csrf === null ? '' : csrf,
+    origin: opts.origin,
+    headers: opts.headers,
+  });
+}
+
+async function uploadAttachment(client, threadId, name, data, opts = {}) {
+  const csrf = opts.csrf === undefined ? await pageCsrf(client) : opts.csrf;
+  const query = opts.noName ? '' : `?name=${encodeURIComponent(name)}`;
+  const headers = {
+    'Content-Type': opts.contentType || 'application/octet-stream',
+    ...(opts.headers || {}),
+  };
+  return client.request(
+    `/api/me/threads/${encodeURIComponent(threadId)}/attachments${query}`,
+    {
+      method: 'POST',
+      body: data,
+      csrf: csrf === null ? '' : csrf,
+      origin: opts.origin,
+      headers,
+    },
+  );
+}
+
+async function renameThread(client, threadId, title, opts = {}) {
+  const csrf = opts.csrf === undefined ? await pageCsrf(client) : opts.csrf;
+  return client.post(`/api/me/threads/${encodeURIComponent(threadId)}/rename`, {
+    json: opts.json ?? { title },
     csrf: csrf === null ? '' : csrf,
     origin: opts.origin,
     headers: opts.headers,
@@ -3101,6 +3222,877 @@ test('admin : desactivation refusee pendant un tour, puis propre apres la fin', 
     assert.equal(stateAfter.status, 200);
     assert.equal(stateAfter.data.busy, false);
     assert.equal(stateAfter.data.accountBusy, false);
+  } finally {
+    await harness.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 12. Pieces jointes : upload binaire valide, galerie, isolation, refus
+// ---------------------------------------------------------------------------
+
+const PNG_BYTES = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+const JPEG_BYTES = Buffer.from('ffd8ffe000104a46494600010100000100010000ffd9', 'hex');
+const WEBP_BYTES = Buffer.concat([
+  Buffer.from('RIFF', 'latin1'),
+  Buffer.from([4, 0, 0, 0]),
+  Buffer.from('WEBP', 'latin1'),
+]);
+const GIF_BYTES = Buffer.from('GIF89a\x01\x00\x01\x00', 'latin1');
+
+function countUploadFiles(dir) {
+  if (!fs.existsSync(dir)) return 0;
+  return fs
+    .readdirSync(dir)
+    .filter((name) => name.startsWith('upload-')).length;
+}
+
+test('pieces jointes : upload valide, nom genere, galerie, isolation et refus', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    assert.equal((await adminCreateMember(admin, 'tom', 'tom-password-12345', 'Tom')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const tom = makeClient(harness.baseUrl);
+    await loginAndEnroll(tom, 'tom', 'tom-password-12345', harness.clock.time);
+
+    const created = await createThread(lea);
+    assert.equal(created.status, 201);
+    const threadId = created.data.thread.id;
+    const leaDir = path.join(harness.atelierRoot, 'lea');
+    const tomDir = path.join(harness.atelierRoot, 'tom');
+
+    const samples = [
+      { name: 'photo.png', data: PNG_BYTES, ext: '.png', kind: 'image', mime: 'image/png' },
+      { name: 'photo.jpg', data: JPEG_BYTES, ext: '.jpg', kind: 'image', mime: 'image/jpeg' },
+      { name: 'photo.jpeg', data: JPEG_BYTES, ext: '.jpeg', kind: 'image', mime: 'image/jpeg' },
+      { name: 'logo.webp', data: WEBP_BYTES, ext: '.webp', kind: 'image', mime: 'image/webp' },
+      { name: 'anim.gif', data: GIF_BYTES, ext: '.gif', kind: 'image', mime: 'image/gif' },
+      { name: 'notes.txt', data: Buffer.from('Bonjour été\nligne 2\n', 'utf8'), ext: '.txt', kind: 'document' },
+      { name: 'fiche.md', data: Buffer.from('# Titre\n\nTexte\n', 'utf8'), ext: '.md', kind: 'document' },
+      { name: 'donnees.csv', data: Buffer.from('a,b\n1,2\n', 'utf8'), ext: '.csv', kind: 'document' },
+    ];
+    const uploaded = [];
+    for (const sample of samples) {
+      const res = await uploadAttachment(lea, threadId, sample.name, sample.data);
+      assert.equal(res.status, 201, `upload ${sample.name}: ${res.text}`);
+      assert.equal(res.data.ok, true);
+      assert.equal(res.data.kind, sample.kind, sample.name);
+      assert.equal(res.data.size, sample.data.length, sample.name);
+      assert.match(res.data.name, new RegExp(`^upload-[0-9a-f]{16}\\${sample.ext}$`));
+      assert.notEqual(res.data.name, sample.name, 'le nom fourni ne sert pas de nom stocke');
+      assert.ok(!res.text.includes(sample.name), 'nom original non renvoye');
+      const stored = path.join(leaDir, res.data.name);
+      assert.equal(fs.existsSync(stored), true, `fichier stocke ${sample.name}`);
+      assert.equal(fs.readFileSync(stored).equals(sample.data), true);
+      assert.equal(fs.statSync(stored).mode & 0o777, 0o644, 'mode 644 attendu');
+      uploaded.push({ ...sample, storedName: res.data.name });
+    }
+
+    // Repli en-tete X-File-Name encode quand la query est absente.
+    const headerUpload = await uploadAttachment(lea, threadId, '', PNG_BYTES, {
+      noName: true,
+      headers: { 'X-File-Name': encodeURIComponent('en-tete.png') },
+    });
+    assert.equal(headerUpload.status, 201, headerUpload.text);
+    assert.match(headerUpload.data.name, /^upload-[0-9a-f]{16}\.png$/);
+    uploaded.push({
+      name: 'en-tete.png',
+      data: PNG_BYTES,
+      ext: '.png',
+      kind: 'image',
+      mime: 'image/png',
+      storedName: headerUpload.data.name,
+    });
+
+    // Galerie : images raster listees et servies inline ; textes absents.
+    const list = await lea.get('/api/me/files');
+    assert.equal(list.status, 200);
+    const listedNames = list.data.files.map((f) => f.name);
+    for (const item of uploaded) {
+      if (item.kind === 'image') {
+        assert.ok(listedNames.includes(item.storedName), `image ${item.storedName} listee`);
+        const file = await lea.get(`/api/me/files/${encodeURIComponent(item.storedName)}`);
+        assert.equal(file.status, 200, item.storedName);
+        assert.equal(file.headers.get('content-type'), item.mime);
+        assert.match(file.headers.get('content-disposition') || '', /^inline/);
+        assert.deepEqual(file.bytes, item.data);
+      } else {
+        assert.ok(!listedNames.includes(item.storedName), `document ${item.storedName} hors galerie`);
+        const file = await lea.get(`/api/me/files/${encodeURIComponent(item.storedName)}`);
+        assert.notEqual(file.status, 200, 'document texte non servi par la galerie');
+      }
+    }
+
+    // Isolation : les fichiers d'un compte sont invisibles/non servis a l'autre.
+    const tomList = await tom.get('/api/me/files');
+    assert.equal(tomList.status, 200);
+    assert.equal(tomList.data.files.length, 0);
+    const tomReads = await tom.get(
+      `/api/me/files/${encodeURIComponent(uploaded[0].storedName)}`,
+    );
+    assert.equal(tomReads.status, 404);
+
+    // Appartenance du fil : tom ne peut pas joindre au fil de lea.
+    const beforeTomUploadDir = countUploadFiles(leaDir);
+    const tomUploadsLea = await uploadAttachment(tom, threadId, 'intrusion.png', PNG_BYTES);
+    assert.equal(tomUploadsLea.status, 404);
+    assert.equal(countUploadFiles(leaDir), beforeTomUploadDir, 'aucun fichier ecrit chez lea');
+    assert.equal(countUploadFiles(tomDir), 0, 'aucun fichier ecrit chez tom');
+
+    // Auth, CSRF et Origine.
+    const anon = makeClient(harness.baseUrl);
+    const anonUpload = await anon.post(
+      `/api/me/threads/${encodeURIComponent(threadId)}/attachments?name=a.png`,
+      { body: PNG_BYTES, csrf: 'inconnu' },
+    );
+    assert.equal(anonUpload.status, 401);
+    assert.equal((await uploadAttachment(lea, threadId, 'a.png', PNG_BYTES, { csrf: 'mauvais' })).status, 403);
+    assert.equal((await uploadAttachment(lea, threadId, 'a.png', PNG_BYTES, { csrf: null })).status, 403);
+    assert.equal(
+      (await uploadAttachment(lea, threadId, 'a.png', PNG_BYTES, { origin: 'https://evil.example' })).status,
+      403,
+    );
+    assert.equal((await uploadAttachment(lea, threadId, 'a.png', PNG_BYTES, { origin: null })).status, 403);
+    assert.equal((await uploadAttachment(lea, 'abcdefgh', 'a.png', PNG_BYTES)).status, 404);
+
+    // Noms non fiables : traversee et controles refuses, rien n'est ecrit.
+    const beforeBad = countUploadFiles(leaDir);
+    for (const badName of ['../evil.png', 'sous/dir.png', 'a\\b.png', 'a\nb.png', '.cache.png', '..']) {
+      const res = await uploadAttachment(lea, threadId, badName, PNG_BYTES);
+      assert.equal(res.status, 400, `nom refuse ${JSON.stringify(badName)}`);
+    }
+    const badHeader = await uploadAttachment(lea, threadId, '', PNG_BYTES, {
+      noName: true,
+      headers: { 'X-File-Name': encodeURIComponent('../evil.png') },
+    });
+    assert.equal(badHeader.status, 400);
+    assert.equal(countUploadFiles(leaDir), beforeBad);
+
+    // Extensions interdites refusees avec message clair.
+    for (const name of ['evil.svg', 'page.html', 'doc.pdf', 'doc.docx', 'arch.zip', 'run.exe']) {
+      const res = await uploadAttachment(lea, threadId, name, Buffer.from('donnees'));
+      assert.equal(res.status, 415, `extension refusee ${name}`);
+      assert.match(res.data.error, /non accepté/);
+    }
+
+    // Faux contenus : magic bytes / UTF-8 / octet NUL refuses.
+    const beforeMagic = countUploadFiles(leaDir);
+    const fakePng = await uploadAttachment(lea, threadId, 'faux.png', Buffer.from('pas un png'));
+    assert.equal(fakePng.status, 415);
+    const pngAsText = await uploadAttachment(lea, threadId, 'faux.txt', PNG_BYTES);
+    assert.equal(pngAsText.status, 415);
+    const nulText = await uploadAttachment(lea, threadId, 'nul.txt', Buffer.from('ok\x00bad'));
+    assert.equal(nulText.status, 415);
+    const emptyUpload = await uploadAttachment(lea, threadId, 'vide.txt', Buffer.alloc(0));
+    assert.equal(emptyUpload.status, 400);
+    assert.equal(countUploadFiles(leaDir), beforeMagic, 'aucun fichier refuse ecrit');
+
+    // Taille : plus de 5 Mio refuse en 413.
+    const huge = Buffer.alloc(5 * 1024 * 1024 + 1, 0x41);
+    const tooBig = await uploadAttachment(lea, threadId, 'enorme.txt', huge);
+    assert.equal(tooBig.status, 413);
+    assert.match(tooBig.data.error, /volumineux/i);
+
+    // Le journal ne contient jamais le nom original ni le contenu.
+    const log = readLog(harness);
+    assert.ok(!log.includes('photo.png'));
+    assert.ok(!log.includes('Bonjour été'));
+    assert.equal(fs.statSync(path.join(leaDir, uploaded[0].storedName)).mode & 0o777, 0o644);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('pieces jointes : quota par compte (100 fichiers upload-* ou 100 Mio)', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const threadId = (await createThread(lea)).data.thread.id;
+    const leaDir = path.join(harness.atelierRoot, 'lea');
+    fs.mkdirSync(leaDir, { recursive: true });
+    const created = [];
+    for (let i = 0; i < 100; i += 1) {
+      const name = `upload-${i.toString(16).padStart(16, '0')}.png`;
+      fs.writeFileSync(path.join(leaDir, name), PNG_BYTES);
+      created.push(name);
+    }
+    const countQuota = await uploadAttachment(lea, threadId, 'un.png', PNG_BYTES);
+    assert.equal(countQuota.status, 409);
+    assert.match(countQuota.data.error, /Quota de pièces jointes/);
+    for (const name of created) fs.unlinkSync(path.join(leaDir, name));
+
+    const bigFd = fs.openSync(path.join(leaDir, 'upload-ffffffffffffffff.png'), 'w');
+    fs.ftruncateSync(bigFd, 100 * 1024 * 1024);
+    fs.closeSync(bigFd);
+    const sizeQuota = await uploadAttachment(lea, threadId, 'un.png', PNG_BYTES);
+    assert.equal(sizeQuota.status, 409);
+    assert.match(sizeQuota.data.error, /Quota de pièces jointes/);
+  } finally {
+    await harness.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 13. Titres OpenCode, repli, troncature et echappement
+// ---------------------------------------------------------------------------
+
+test('titres : reprise du title OpenCode, troncature, repli et echappement', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    harness.fake.messageData = [];
+    harness.fake.sessionTitles = {};
+
+    const thread1 = (await createThread(lea)).data.thread;
+    assert.equal(thread1.title, 'Nouvelle discussion');
+    harness.fake.sessionTitles.ses_test_1 = '  <b>Titre   OpenCode</b>  ';
+    const list1 = await lea.get('/api/me/threads');
+    assert.equal(list1.status, 200);
+    assert.equal(list1.data.threads[0].title, '<b>Titre OpenCode</b>');
+    assert.ok(!/ses_test_|opencodeSessionId/.test(list1.text), 'id OpenCode non expose');
+    assert.equal(
+      readAccounts(harness).accounts.lea.threads[0].title,
+      '<b>Titre OpenCode</b>',
+    );
+    const appPage = await lea.get(`/app?thread=${encodeURIComponent(thread1.id)}`);
+    assert.equal(appPage.status, 200);
+    assert.ok(appPage.text.includes('&lt;b&gt;Titre OpenCode&lt;/b&gt;'));
+    assert.ok(!appPage.text.includes('<b>Titre OpenCode</b>'));
+    const adminList = await admin.get('/admin/sessions/lea');
+    assert.ok(adminList.text.includes('&lt;b&gt;Titre OpenCode&lt;/b&gt;'));
+    assert.ok(!adminList.text.includes('<b>Titre OpenCode</b>'));
+
+    // Rafraichissement apres chaque tour termine.
+    const thread2 = (await createThread(lea)).data.thread;
+    harness.fake.sessionTitles.ses_test_2 = 'Titre apres tour';
+    assert.equal((await sendThreadMessage(lea, thread2.id, 'Premier message')).status, 202);
+    await waitForThreadState(lea, thread2.id);
+    let list2 = await lea.get('/api/me/threads');
+    let t2 = list2.data.threads.find((t) => t.id === thread2.id);
+    assert.equal(t2.title, 'Titre apres tour');
+
+    harness.fake.sessionTitles.ses_test_2 = 'x'.repeat(100);
+    assert.equal((await sendThreadMessage(lea, thread2.id, 'Deuxieme message')).status, 202);
+    await waitForThreadState(lea, thread2.id);
+    list2 = await lea.get('/api/me/threads');
+    t2 = list2.data.threads.find((t) => t.id === thread2.id);
+    assert.equal(t2.title, `${'x'.repeat(59)}…`);
+    assert.equal(Array.from(t2.title).length, 60);
+
+    // Repli : titre absent (404), erreur HTTP, titre vide -> derivation premier message.
+    const thread3 = (await createThread(lea)).data.thread;
+    assert.equal((await sendThreadMessage(lea, thread3.id, 'Titre de repli')).status, 202);
+    await waitForThreadState(lea, thread3.id);
+    const thread4 = (await createThread(lea)).data.thread;
+    harness.fake.sessionTitles.ses_test_4 = { status: 500, body: { error: 'boom' } };
+    assert.equal((await sendThreadMessage(lea, thread4.id, 'Repli erreur')).status, 202);
+    const state4 = await waitForThreadState(lea, thread4.id);
+    assert.equal(state4.lastError, null, 'erreur de titre non bloquante');
+    const thread5 = (await createThread(lea)).data.thread;
+    harness.fake.sessionTitles.ses_test_5 = '';
+    assert.equal((await sendThreadMessage(lea, thread5.id, 'Titre vide')).status, 202);
+    await waitForThreadState(lea, thread5.id);
+    const list3 = await lea.get('/api/me/threads');
+    assert.equal(list3.data.threads.find((t) => t.id === thread3.id).title, 'Titre de repli');
+    assert.equal(list3.data.threads.find((t) => t.id === thread4.id).title, 'Repli erreur');
+    assert.equal(list3.data.threads.find((t) => t.id === thread5.id).title, 'Titre vide');
+    assert.ok(!/ses_test_|opencodeSessionId/.test(list3.text));
+    assert.ok(
+      harness.fake.requests.some(
+        (r) => r.method === 'GET' && r.path === '/api/session/ses_test_1',
+      ),
+      'titre lu via GET /api/session/<id>',
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 14. Renommage manuel et persistance face a la synchro OpenCode
+// ---------------------------------------------------------------------------
+
+test('renommage manuel : validation, CSRF, ownership, echappement et persistance', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    assert.equal((await adminCreateMember(admin, 'tom', 'tom-password-12345', 'Tom')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const tom = makeClient(harness.baseUrl);
+    await loginAndEnroll(tom, 'tom', 'tom-password-12345', harness.clock.time);
+    harness.fake.messageData = [];
+    harness.fake.sessionTitles = {};
+
+    const thread = (await createThread(lea)).data.thread;
+    harness.fake.sessionTitles.ses_test_1 = 'Titre OpenCode initial';
+    const renamed = await renameThread(lea, thread.id, '  Mon    titre\u0007  ');
+    assert.equal(renamed.status, 200, renamed.text);
+    assert.equal(renamed.data.ok, true);
+    assert.equal(renamed.data.thread.title, 'Mon titre');
+    assert.ok(!/ses_test_|opencodeSessionId/.test(renamed.text));
+    let stored = readAccounts(harness).accounts.lea.threads[0];
+    assert.equal(stored.title, 'Mon titre');
+    assert.equal(stored.titleManual, true);
+
+    // Une synchro OpenCode ulterieure n'ecrase plus le titre manuel.
+    assert.equal((await sendThreadMessage(lea, thread.id, 'Question')).status, 202);
+    await waitForThreadState(lea, thread.id);
+    harness.fake.sessionTitles.ses_test_1 = 'Titre OpenCode suivant';
+    const listAfterTurn = await lea.get('/api/me/threads');
+    assert.equal(listAfterTurn.data.threads[0].title, 'Mon titre');
+    stored = readAccounts(harness).accounts.lea.threads[0];
+    assert.equal(stored.title, 'Mon titre');
+    assert.equal(stored.titleManual, true);
+
+    // Validation : longueur 1-60, controles retires, espaces normalises, vide refuse.
+    for (const bad of ['', '   ', '\u0001\u0002', 'x'.repeat(61)]) {
+      const res = await renameThread(lea, thread.id, bad);
+      assert.equal(res.status, 400, `titre refuse ${JSON.stringify(bad)}`);
+    }
+    assert.equal((await renameThread(lea, thread.id, 42)).status, 400);
+    assert.equal((await renameThread(lea, thread.id, 'a'.repeat(60))).status, 200);
+    assert.equal(
+      (await lea.get('/api/me/threads')).data.threads[0].title,
+      'a'.repeat(60),
+    );
+    assert.equal((await renameThread(lea, thread.id, 'Z')).status, 200);
+    const spaced = await renameThread(lea, thread.id, '  un   titre\npropre  ');
+    assert.equal(spaced.status, 200);
+    assert.equal(spaced.data.thread.title, 'un titre propre');
+
+    // CSRF, Origine, authentification.
+    assert.equal((await renameThread(lea, thread.id, 't', { csrf: 'mauvais' })).status, 403);
+    assert.equal((await renameThread(lea, thread.id, 't', { csrf: null })).status, 403);
+    assert.equal(
+      (await renameThread(lea, thread.id, 't', { origin: 'https://evil.example' })).status,
+      403,
+    );
+    assert.equal((await renameThread(lea, thread.id, 't', { origin: null })).status, 403);
+    const anon = makeClient(harness.baseUrl);
+    const anonRename = await anon.post(
+      `/api/me/threads/${encodeURIComponent(thread.id)}/rename`,
+      { json: { title: 'anon' }, csrf: 'inconnu' },
+    );
+    assert.equal(anonRename.status, 401);
+
+    // Appartenance : tom ne peut pas renommer le fil de lea ; fil inconnu -> 404.
+    assert.equal((await renameThread(tom, thread.id, 'Intrusion')).status, 404);
+    assert.equal((await renameThread(lea, 'abcdefgh', 'Inconnu')).status, 404);
+    assert.equal(
+      (await lea.get('/api/me/threads')).data.threads[0].title,
+      'un titre propre',
+    );
+
+    // Echappement a l'affichage (liste, /app, admin).
+    const hostile = '<img src=x onerror=alert(1)>';
+    const hostileRename = await renameThread(lea, thread.id, hostile);
+    assert.equal(hostileRename.status, 200);
+    assert.equal(hostileRename.data.thread.title, hostile);
+    const appPage = await lea.get(`/app?thread=${encodeURIComponent(thread.id)}`);
+    assert.ok(appPage.text.includes('&lt;img src=x onerror=alert(1)&gt;'));
+    assert.ok(!appPage.text.includes(hostile));
+    const adminList = await admin.get('/admin/sessions/lea');
+    assert.ok(adminList.text.includes('&lt;img src=x onerror=alert(1)&gt;'));
+    assert.ok(!adminList.text.includes(hostile));
+    const adminDetail = await admin.get(`/admin/sessions/lea/${thread.id}`);
+    assert.ok(adminDetail.text.includes('&lt;img src=x onerror=alert(1)&gt;'));
+    assert.ok(!adminDetail.text.includes(hostile));
+    assert.ok(!/ses_test_|opencodeSessionId/.test(appPage.text));
+    assert.ok(appPage.text.includes('Joindre'));
+    assert.ok(appPage.text.includes('id="attach-input"'));
+    assert.ok(appPage.text.includes('multiple'));
+    assert.match(
+      appPage.text,
+      /accept="image\/png,image\/jpeg,image\/webp,image\/gif,\.txt,\.md,\.csv"/,
+    );
+    const js = await lea.get('/static/app.js');
+    assert.ok(js.text.includes('Renommer'));
+    assert.ok(js.text.includes('attachmentLine'));
+    assert.ok(js.text.includes('textContent'));
+    assert.ok(!js.text.includes('innerHTML'));
+
+    const log = readLog(harness);
+    assert.ok(!log.includes('ses_test_'));
+    assert.ok(!log.includes('Titre OpenCode'));
+  } finally {
+    await harness.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 15. Migration : fils existants sans titleManual prennent le titre OpenCode
+// ---------------------------------------------------------------------------
+
+test('titres : migration des fils existants sans titleManual', async () => {
+  const legacyPassword = 'lea-password-12345';
+  const ts = new Date(TEST_TIME).toISOString();
+  const harness = await startPortal({
+    seed({ dataDir }) {
+      fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+      fs.chmodSync(dataDir, 0o700);
+      const account = {
+        username: 'lea',
+        displayName: 'Lea',
+        role: 'member',
+        active: true,
+        password: scryptRecord(legacyPassword),
+        totp: null,
+        backupCodes: [],
+        sessionEpoch: 1,
+        opencodeSessionId: 'ses_legacy_1',
+        threads: [
+          {
+            id: 'threadmigr01',
+            opencodeSessionId: 'ses_legacy_1',
+            title: 'Discussion',
+            createdAt: ts,
+            lastAt: ts,
+          },
+          {
+            id: 'threadmanual2',
+            opencodeSessionId: 'ses_legacy_2',
+            title: 'Titre manuel',
+            titleManual: true,
+            createdAt: ts,
+            lastAt: ts,
+          },
+          {
+            id: 'threadderive3',
+            opencodeSessionId: 'ses_legacy_3',
+            title: 'Ancien derive',
+            createdAt: ts,
+            lastAt: ts,
+          },
+        ],
+        createdAt: ts,
+        updatedAt: ts,
+      };
+      fs.writeFileSync(
+        path.join(dataDir, 'accounts.json'),
+        JSON.stringify({ version: 1, accounts: { lea: account } }, null, 2) + '\n',
+        { mode: 0o600 },
+      );
+      fs.chmodSync(path.join(dataDir, 'accounts.json'), 0o600);
+    },
+  });
+  try {
+    const lea = makeClient(harness.baseUrl);
+    const enrolled = await loginAndEnroll(lea, 'lea', legacyPassword, harness.clock.time);
+    assert.equal(enrolled.res.status, 303);
+    harness.fake.messageData = [];
+    harness.fake.sessionTitles = {
+      ses_legacy_1: 'Titre migre 1',
+      ses_legacy_2: 'Ne doit pas ecraser',
+      ses_legacy_3: 'Titre migration 3',
+    };
+    const list = await lea.get('/api/me/threads');
+    assert.equal(list.status, 200);
+    const byId = Object.fromEntries(list.data.threads.map((t) => [t.id, t]));
+    assert.equal(byId.threadmigr01.title, 'Titre migre 1');
+    assert.equal(byId.threadmanual2.title, 'Titre manuel');
+    assert.equal(byId.threadderive3.title, 'Ancien derive');
+    assert.ok(!/ses_legacy_|opencodeSessionId/.test(list.text));
+    let stored = readAccounts(harness).accounts.lea;
+    assert.equal(stored.threads.find((t) => t.id === 'threadmigr01').title, 'Titre migre 1');
+    assert.notEqual(stored.threads.find((t) => t.id === 'threadmigr01').titleManual, true);
+    assert.equal(stored.threads.find((t) => t.id === 'threadmanual2').titleManual, true);
+
+    // Un fil existant derive prend le titre OpenCode apres le tour suivant.
+    assert.equal((await sendThreadMessage(lea, 'threadderive3', 'Suite')).status, 202);
+    await waitForThreadState(lea, 'threadderive3');
+    const list2 = await lea.get('/api/me/threads');
+    const byId2 = Object.fromEntries(list2.data.threads.map((t) => [t.id, t]));
+    assert.equal(byId2.threadderive3.title, 'Titre migration 3');
+    stored = readAccounts(harness).accounts.lea;
+    assert.equal(stored.threads.find((t) => t.id === 'threadderive3').title, 'Titre migration 3');
+    assert.equal(stored.threads.find((t) => t.id === 'threadmanual2').title, 'Titre manuel');
+  } finally {
+    await harness.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 16. Revue 0.13.1 : upload borne avant lecture, concurrence, 413 JSON
+// ---------------------------------------------------------------------------
+
+test('pieces jointes : quota verifie avant lecture du corps', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const threadId = (await createThread(lea)).data.thread.id;
+    const leaDir = path.join(harness.atelierRoot, 'lea');
+    fs.mkdirSync(leaDir, { recursive: true });
+    for (let i = 0; i < 100; i += 1) {
+      fs.writeFileSync(
+        path.join(leaDir, `upload-${i.toString(16).padStart(16, '0')}.png`),
+        PNG_BYTES,
+      );
+    }
+    const csrf = await pageCsrf(lea);
+    const headers = rawUploadHeaders(harness.baseUrl, lea, csrf);
+    const up = rawUploadStart(harness.baseUrl, {
+      path: `/api/me/threads/${encodeURIComponent(threadId)}/attachments?name=test.png`,
+      headers,
+      contentLength: 5 * 1024 * 1024,
+    });
+    up.req.flushHeaders();
+    // Le corps n'est jamais envoye : le refus doit arriver sans attendre sa lecture.
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('refus quota non recu sans corps')), 1000);
+    });
+    let res;
+    try {
+      res = await Promise.race([up.response, timeout]);
+    } finally {
+      clearTimeout(timer);
+      up.req.destroy();
+    }
+    assert.equal(res.status, 409);
+    assert.match(res.headers['content-type'] || '', /^application\/json/);
+    assert.equal(res.data && res.data.ok, false);
+    assert.match(res.data.error, /Quota de pièces jointes/);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('pieces jointes : second upload concurrent refuse (429 JSON), creneau libere ensuite', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const threadId = (await createThread(lea)).data.thread.id;
+    const csrf = await pageCsrf(lea);
+    const first = rawUploadStart(harness.baseUrl, {
+      path: `/api/me/threads/${encodeURIComponent(threadId)}/attachments?name=premier.png`,
+      headers: rawUploadHeaders(harness.baseUrl, lea, csrf),
+      contentLength: PNG_BYTES.length,
+    });
+    first.req.flushHeaders();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const second = await uploadAttachment(lea, threadId, 'second.png', PNG_BYTES, {
+      csrf,
+    });
+    assert.equal(second.status, 429);
+    assert.match(second.headers.get('content-type') || '', /^application\/json/);
+    assert.equal(second.data && second.data.ok, false);
+    assert.match(second.data.error, /déjà en cours/);
+
+    first.req.end(PNG_BYTES);
+    const firstRes = await first.response;
+    assert.equal(firstRes.status, 201);
+    assert.equal(firstRes.data && firstRes.data.ok, true);
+    assert.match(firstRes.data.name, /^upload-[0-9a-f]{16}\.png$/);
+
+    // Le creneau en vol est libere en finally : un nouvel envoi passe.
+    const third = await uploadAttachment(lea, threadId, 'troisieme.png', PNG_BYTES, {
+      csrf,
+    });
+    assert.equal(third.status, 201);
+    assert.equal(countUploadFiles(path.join(harness.atelierRoot, 'lea')), 2);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('pieces jointes : depassement sans Content-Length -> 413 JSON (pas text/plain)', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const threadId = (await createThread(lea)).data.thread.id;
+    const csrf = await pageCsrf(lea);
+    const headers = {
+      ...rawUploadHeaders(harness.baseUrl, lea, csrf),
+      'Transfer-Encoding': 'chunked',
+    };
+    const up = rawUploadStart(harness.baseUrl, {
+      path: `/api/me/threads/${encodeURIComponent(threadId)}/attachments?name=grand.txt`,
+      headers,
+    });
+    up.req.end(Buffer.alloc(5 * 1024 * 1024 + 1024, 0x41));
+    const res = await up.response;
+    assert.equal(res.status, 413);
+    assert.match(res.headers['content-type'] || '', /^application\/json/);
+    assert.equal(res.data && res.data.ok, false);
+    assert.match(res.data.error, /volumineux/i);
+    assert.ok(!res.text.includes('text/plain'));
+  } finally {
+    await harness.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 17. Revue 0.13.1 : synchro des titres bornee et memoire courte des echecs
+// ---------------------------------------------------------------------------
+
+test('titres : GET /api/me/threads et GET /app bornes quand OpenCode ne repond pas', async () => {
+  const harness = await startPortal();
+  let releaseGate = null;
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    harness.fake.messageData = [];
+    harness.fake.sessionTitles = {};
+    const thread = (await createThread(lea)).data.thread;
+    assert.equal(thread.title, 'Nouvelle discussion');
+    harness.fake.sessionTitleGate = new Promise((resolve) => {
+      releaseGate = resolve;
+    });
+    const countTitleRequests = () =>
+      harness.fake.requests.filter(
+        (r) => r.method === 'GET' && /^\/api\/session\/ses_test_\d+$/.test(r.path),
+      ).length;
+
+    const before = countTitleRequests();
+    const t0 = Date.now();
+    const list = await lea.get('/api/me/threads');
+    const listMs = Date.now() - t0;
+    assert.equal(list.status, 200);
+    assert.ok(listMs < 1500, `GET /api/me/threads borne (${listMs} ms)`);
+    assert.equal(list.data.threads[0].title, 'Nouvelle discussion');
+    const afterFirst = countTitleRequests();
+    assert.ok(afterFirst - before >= 1, 'un appel titre tente');
+    assert.ok(afterFirst - before <= 2, 'au plus deux appels par requete');
+
+    // Memoire courte : le chargement immediat suivant ne retente pas.
+    const t1 = Date.now();
+    const list2 = await lea.get('/api/me/threads');
+    const list2Ms = Date.now() - t1;
+    assert.equal(list2.status, 200);
+    assert.ok(list2Ms < 500, `second chargement rapide (${list2Ms} ms)`);
+    assert.equal(countTitleRequests(), afterFirst, 'aucune nouvelle tentative immediate');
+
+    // Apres expiration de la memoire courte, GET /app reste lui aussi borne.
+    harness.clock.time += 61_000;
+    const t2 = Date.now();
+    const app = await lea.get('/app');
+    const appMs = Date.now() - t2;
+    assert.equal(app.status, 200);
+    assert.ok(appMs < 1500, `GET /app borne (${appMs} ms)`);
+    assert.ok(countTitleRequests() > afterFirst, 'GET /app a retente apres expiration');
+  } finally {
+    if (releaseGate) releaseGate();
+    harness.fake.sessionTitleGate = null;
+    await harness.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 18. Re-revue 0.13.1 : abandon/timeout d'upload, plafond titres, backoff par fil
+// ---------------------------------------------------------------------------
+
+test('pieces jointes : abandon du client libere le creneau d upload', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const threadId = (await createThread(lea)).data.thread.id;
+    const csrf = await pageCsrf(lea);
+    const first = rawUploadStart(harness.baseUrl, {
+      path: `/api/me/threads/${encodeURIComponent(threadId)}/attachments?name=abandon.png`,
+      headers: rawUploadHeaders(harness.baseUrl, lea, csrf),
+      contentLength: PNG_BYTES.length,
+    });
+    const firstOutcome = first.response.then(
+      (res) => ({ res }),
+      (err) => ({ err }),
+    );
+    first.req.write(PNG_BYTES.subarray(0, 4));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    first.req.destroy();
+    await firstOutcome;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    const leaDir = path.join(harness.atelierRoot, 'lea');
+    assert.equal(countUploadFiles(leaDir), 0, 'aucun fichier partiel ecrit');
+    const second = await uploadAttachment(lea, threadId, 'suivant.png', PNG_BYTES, {
+      csrf,
+    });
+    assert.equal(second.status, 201, second.text);
+    assert.equal(countUploadFiles(leaDir), 1);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('pieces jointes : timeout de corps libere le creneau (delai injecte court)', async () => {
+  const harness = await startPortal({ portal: { uploadBodyTimeoutMs: 150 } });
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const threadId = (await createThread(lea)).data.thread.id;
+    const csrf = await pageCsrf(lea);
+    const first = rawUploadStart(harness.baseUrl, {
+      path: `/api/me/threads/${encodeURIComponent(threadId)}/attachments?name=lent.png`,
+      headers: rawUploadHeaders(harness.baseUrl, lea, csrf),
+      contentLength: PNG_BYTES.length,
+    });
+    const firstOutcome = first.response.then(
+      (res) => ({ res }),
+      (err) => ({ err }),
+    );
+    first.req.write(PNG_BYTES.subarray(0, 4));
+    const started = Date.now();
+    let timer;
+    const guarded = await Promise.race([
+      firstOutcome,
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve({ timeout: true }), 1200);
+      }),
+    ]);
+    clearTimeout(timer);
+    assert.ok(!guarded.timeout, 'le timeout serveur doit clore la requete');
+    assert.ok(Date.now() - started < 1200);
+    if (guarded.res) assert.equal(guarded.res.status, 408);
+    first.req.destroy();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const leaDir = path.join(harness.atelierRoot, 'lea');
+    assert.equal(countUploadFiles(leaDir), 0);
+    const second = await uploadAttachment(lea, threadId, 'apres-timeout.png', PNG_BYTES, {
+      csrf,
+    });
+    assert.equal(second.status, 201, second.text);
+    assert.equal(countUploadFiles(leaDir), 1);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('titres : au plus deux appels OpenCode par requete, plafond verifie', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const csrf = await pageCsrf(lea);
+    const t1 = (await createThread(lea, { csrf })).data.thread;
+    const t2 = (await createThread(lea, { csrf })).data.thread;
+    const t3 = (await createThread(lea, { csrf })).data.thread;
+    harness.fake.sessionTitles = {
+      ses_test_1: 'Titre 1',
+      ses_test_2: 'Titre 2',
+      ses_test_3: 'Titre 3',
+    };
+    const countTitleCalls = () =>
+      harness.fake.requests.filter(
+        (r) => r.method === 'GET' && /^\/api\/session\/ses_test_\d+$/.test(r.path),
+      ).length;
+
+    const before = countTitleCalls();
+    const first = await lea.get('/api/me/threads');
+    const delta1 = countTitleCalls() - before;
+    assert.equal(first.status, 200);
+    assert.ok(delta1 >= 1 && delta1 <= 2, `appels par requete = ${delta1}`);
+    const defaultCount = first.data.threads.filter(
+      (t) => t.title === 'Nouvelle discussion',
+    ).length;
+    assert.ok(defaultCount >= 1, 'au moins un fil non synchronise (plafond atteint)');
+
+    const before2 = countTitleCalls();
+    const second = await lea.get('/api/me/threads');
+    const delta2 = countTitleCalls() - before2;
+    assert.equal(second.status, 200);
+    assert.ok(delta2 >= 1 && delta2 <= 2, `appels seconde requete = ${delta2}`);
+    const byId = Object.fromEntries(second.data.threads.map((t) => [t.id, t]));
+    assert.equal(byId[t1.id].title, 'Titre 1');
+    assert.equal(byId[t2.id].title, 'Titre 2');
+    assert.equal(byId[t3.id].title, 'Titre 3');
+    assert.equal(countTitleCalls() - before, 3, 'trois appels au total, deux par requete');
+  } finally {
+    await harness.close();
+  }
+});
+
+test('titres : backoff d erreur par fil, autres fils et autres comptes non bloques', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    assert.equal((await adminCreateMember(admin, 'tom', 'tom-password-12345', 'Tom')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const tom = makeClient(harness.baseUrl);
+    await loginAndEnroll(tom, 'tom', 'tom-password-12345', harness.clock.time);
+    const leaCsrf = await pageCsrf(lea);
+    const leaA = (await createThread(lea, { csrf: leaCsrf })).data.thread;
+    const leaC = (await createThread(lea, { csrf: leaCsrf })).data.thread;
+    const tomCsrf = await pageCsrf(tom);
+    const tomB = (await createThread(tom, { csrf: tomCsrf })).data.thread;
+    harness.fake.sessionTitles = {
+      ses_test_1: { status: 500, body: { error: 'boom' } },
+      ses_test_2: 'Titre Lea 2',
+      ses_test_3: 'Titre Tom',
+    };
+    const countCallsFor = (sessionId) =>
+      harness.fake.requests.filter(
+        (r) => r.method === 'GET' && r.path === `/api/session/${sessionId}`,
+      ).length;
+
+    // Erreur sur leaA : leaC (meme compte) est quand meme synchronise.
+    const leaFirst = await lea.get('/api/me/threads');
+    assert.equal(leaFirst.status, 200);
+    const leaById = Object.fromEntries(leaFirst.data.threads.map((t) => [t.id, t]));
+    assert.equal(leaById[leaA.id].title, 'Nouvelle discussion');
+    assert.equal(leaById[leaC.id].title, 'Titre Lea 2');
+
+    // Un autre compte n'est pas bloque par le backoff de leaA.
+    const tomFirst = await tom.get('/api/me/threads');
+    assert.equal(tomFirst.status, 200);
+    assert.equal(tomFirst.data.threads[0].title, 'Titre Tom');
+    assert.equal(tomFirst.data.threads[0].id, tomB.id);
+
+    // Le fil en echec n'est pas retente immediatement.
+    const failedCalls = countCallsFor('ses_test_1');
+    assert.equal(failedCalls, 1);
+    await lea.get('/api/me/threads');
+    assert.equal(countCallsFor('ses_test_1'), failedCalls, 'aucun retry immediat du fil en echec');
+
+    // Apres expiration de la memoire courte, le fil est retente et recupere son titre.
+    harness.fake.sessionTitles.ses_test_1 = 'Titre Lea 1';
+    harness.clock.time += 61_000;
+    const leaAfter = await lea.get('/api/me/threads');
+    const afterById = Object.fromEntries(leaAfter.data.threads.map((t) => [t.id, t]));
+    assert.equal(afterById[leaA.id].title, 'Titre Lea 1');
+    assert.ok(countCallsFor('ses_test_1') >= 2, 'retry apres expiration du backoff');
   } finally {
     await harness.close();
   }

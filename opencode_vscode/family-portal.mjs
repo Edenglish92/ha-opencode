@@ -58,6 +58,26 @@ const MAX_THREAD_TITLE_CHARS = 60;
 const DEFAULT_THREAD_TITLE = 'Nouvelle discussion';
 const MIGRATED_THREAD_TITLE = 'Discussion';
 const THREAD_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
+const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
+const MAX_UPLOAD_FILES = 100;
+const MAX_UPLOAD_TOTAL_BYTES = 100 * 1024 * 1024;
+const MAX_CONCURRENT_UPLOADS_PER_ACCOUNT = 1;
+const UPLOAD_BODY_TIMEOUT_MS = 15000;
+const TITLE_SYNC_BUDGET_MS = 800;
+const TITLE_SYNC_MAX_CALLS = 2;
+const TITLE_SYNC_FAILURE_TTL_MS = 60 * 1000;
+const UPLOAD_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
+const UPLOAD_TEXT_EXTS = new Set(['.txt', '.md', '.csv']);
+const UPLOAD_EXT_KIND = new Map([
+  ['.png', 'image'],
+  ['.jpg', 'image'],
+  ['.jpeg', 'image'],
+  ['.webp', 'image'],
+  ['.gif', 'image'],
+  ['.txt', 'document'],
+  ['.md', 'document'],
+  ['.csv', 'document'],
+]);
 const SCRYPT_PARAMS = { N: 16384, r: 8, p: 1, keylen: 64 };
 const CSP =
   "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; " +
@@ -87,7 +107,16 @@ const PUBLIC_ROOT_FILES = {
   'sw.js': 'application/javascript; charset=utf-8',
 };
 
-const ALLOWED_FILE_EXTS = new Set(['.pptx', '.png', '.svg', '.html']);
+const ALLOWED_FILE_EXTS = new Set([
+  '.pptx',
+  '.png',
+  '.svg',
+  '.html',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.gif',
+]);
 
 const ADMIN_NOTICES = Object.assign(Object.create(null), {
   created: 'Compte membre créé.',
@@ -169,6 +198,118 @@ function deriveThreadTitle(text) {
   const chars = Array.from(clean);
   if (chars.length <= MAX_THREAD_TITLE_CHARS) return clean;
   return `${chars.slice(0, MAX_THREAD_TITLE_CHARS - 1).join('').trimEnd()}…`;
+}
+
+function cleanThreadTitle(value, { fallback = '' } = {}) {
+  const clean = String(value ?? '')
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return fallback;
+  const chars = Array.from(clean);
+  if (chars.length <= MAX_THREAD_TITLE_CHARS) return clean;
+  return `${chars.slice(0, MAX_THREAD_TITLE_CHARS - 1).join('').trimEnd()}…`;
+}
+
+function normalizeManualThreadTitle(value) {
+  if (typeof value !== 'string') return null;
+  const clean = String(value)
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return null;
+  if (charCount(clean) > MAX_THREAD_TITLE_CHARS) return null;
+  return clean;
+}
+
+function parseUploadName(raw) {
+  if (typeof raw !== 'string') {
+    return { ok: false, status: 400, error: 'Nom de fichier invalide.' };
+  }
+  const name = raw.trim();
+  if (!name || charCount(name) > 255) {
+    return { ok: false, status: 400, error: 'Nom de fichier invalide.' };
+  }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(name)) {
+    return { ok: false, status: 400, error: 'Nom de fichier invalide.' };
+  }
+  if (name.startsWith('.') || name.includes('/') || name.includes('\\') || name.includes('..')) {
+    return { ok: false, status: 400, error: 'Nom de fichier invalide.' };
+  }
+  if (path.basename(name) !== name) {
+    return { ok: false, status: 400, error: 'Nom de fichier invalide.' };
+  }
+  const ext = path.extname(name).toLowerCase();
+  const kind = UPLOAD_EXT_KIND.get(ext) || null;
+  if (!kind) {
+    return {
+      ok: false,
+      status: 415,
+      error:
+        'Type de fichier non accepté. Images acceptées : .png, .jpg, .jpeg, .webp, .gif ; textes : .txt, .md, .csv.',
+    };
+  }
+  return { ok: true, name, ext, kind };
+}
+
+function matchesImageMagic(ext, buf) {
+  if (ext === '.png') {
+    return (
+      buf.length >= 8 &&
+      buf.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))
+    );
+  }
+  if (ext === '.jpg' || ext === '.jpeg') {
+    return buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  }
+  if (ext === '.webp') {
+    return (
+      buf.length >= 12 &&
+      buf.subarray(0, 4).toString('latin1') === 'RIFF' &&
+      buf.subarray(8, 12).toString('latin1') === 'WEBP'
+    );
+  }
+  if (ext === '.gif') {
+    if (buf.length < 6) return false;
+    const header = buf.subarray(0, 6).toString('latin1');
+    return header === 'GIF87a' || header === 'GIF89a';
+  }
+  return false;
+}
+
+function isValidTextUpload(buf) {
+  if (!buf || buf.length === 0) return false;
+  let text;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+  } catch {
+    return false;
+  }
+  return !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text);
+}
+
+function validateUploadContent(ext, kind, buf) {
+  if (!buf || buf.length === 0) {
+    return { ok: false, status: 400, error: 'Fichier vide.' };
+  }
+  if (kind === 'image') {
+    if (!matchesImageMagic(ext, buf)) {
+      return {
+        ok: false,
+        status: 415,
+        error: "Le contenu du fichier ne correspond pas à une image valide.",
+      };
+    }
+    return { ok: true };
+  }
+  if (!isValidTextUpload(buf)) {
+    return {
+      ok: false,
+      status: 415,
+      error: 'Le contenu du fichier texte est invalide (UTF-8 attendu, sans octet de contrôle).',
+    };
+  }
+  return { ok: true };
 }
 
 function sleep(ms) {
@@ -399,6 +540,22 @@ function extractOpencodeMessages(data) {
   return out;
 }
 
+function extractOpencodeTitle(data) {
+  const candidates = [
+    data?.title,
+    data?.data?.title,
+    data?.data?.info?.title,
+    data?.info?.title,
+    data?.session?.title,
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate !== 'string') continue;
+    const clean = cleanThreadTitle(candidate, { fallback: '' });
+    if (clean) return clean;
+  }
+  return '';
+}
+
 // --- Rendu HTML -----------------------------------------------------------
 
 function layout({ title, content, csrf = '', account = null }) {
@@ -602,7 +759,12 @@ function renderAppPage({
 <p id="error" class="error" role="alert">${lastError ? escapeHtml(lastError) : ''}</p>
 <form id="chat-form" class="composer">
 <label for="text">Votre message</label>
-<textarea id="text" name="text" maxlength="${MAX_MESSAGE_CHARS}" rows="3" required></textarea>
+<textarea id="text" name="text" maxlength="${MAX_MESSAGE_CHARS}" rows="3"></textarea>
+<div class="attach-row">
+<label for="attach-input" class="attach-label">Joindre</label>
+<input type="file" id="attach-input" name="attachments" accept="image/png,image/jpeg,image/webp,image/gif,.txt,.md,.csv" multiple>
+</div>
+<ul id="attach-list" class="attach-list" aria-live="polite"></ul>
 <button type="submit">Envoyer</button>
 </form>
 </section>
@@ -633,9 +795,18 @@ function formatFileSize(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} Mo`;
 }
 
+function rasterImageType(name) {
+  const lower = String(name || '').toLowerCase();
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.gif')) return 'image/gif';
+  return '';
+}
+
 function fileIconGlyph(name) {
   const lower = String(name || '').toLowerCase();
-  if (lower.endsWith('.png')) return '🖼';
+  if (rasterImageType(lower)) return '🖼';
   if (lower.endsWith('.svg')) return '◆';
   if (lower.endsWith('.html')) return '🌐';
   if (lower.endsWith('.pptx')) return '📊';
@@ -644,7 +815,8 @@ function fileIconGlyph(name) {
 
 function logicalFileType(name) {
   const lower = String(name || '').toLowerCase();
-  if (lower.endsWith('.png')) return 'image/png';
+  const raster = rasterImageType(lower);
+  if (raster) return raster;
   if (lower.endsWith('.svg')) return 'image/svg+xml';
   if (lower.endsWith('.html')) return 'text/html';
   if (lower.endsWith('.pptx')) {
@@ -654,8 +826,8 @@ function logicalFileType(name) {
 }
 
 function downloadFileSpec(name) {
-  const lower = String(name || '').toLowerCase();
-  if (lower.endsWith('.png')) return { contentType: 'image/png', disposition: 'inline' };
+  const raster = rasterImageType(name);
+  if (raster) return { contentType: raster, disposition: 'inline' };
   return { contentType: 'application/octet-stream', disposition: 'attachment' };
 }
 
@@ -691,7 +863,7 @@ function renderAdminFilesPage({ account, csrf, groups }) {
         ? files
             .map((file) => {
               const href = `/api/admin/files/${encodeURIComponent(item.username)}/${encodeURIComponent(file.name)}`;
-              const preview = file.name.toLowerCase().endsWith('.png')
+              const preview = rasterImageType(file.name)
                 ? `<img class="file-preview" src="${escapeHtml(href)}" alt="" loading="lazy">`
                 : '';
               return `<li class="file"><div class="file-head"><span class="file-icon" aria-hidden="true">${escapeHtml(
@@ -999,6 +1171,80 @@ function readBody(req, limit) {
   });
 }
 
+function readBodyBuffer(req, limit, options = {}) {
+  const timeoutMs =
+    Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+      ? options.timeoutMs
+      : UPLOAD_BODY_TIMEOUT_MS;
+  return new Promise((resolve, reject) => {
+    let total = 0;
+    let settled = false;
+    let timer = null;
+    const chunks = [];
+    const cleanup = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      req.removeListener('data', onData);
+      req.removeListener('end', onEnd);
+      req.removeListener('error', onError);
+      req.removeListener('aborted', onAborted);
+      req.removeListener('close', onClose);
+    };
+    const finish = (err, value) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (err) reject(err);
+      else resolve(value);
+    };
+    function onData(chunk) {
+      if (settled) return;
+      total += chunk.length;
+      if (total > limit) {
+        finish(
+          new HttpError(
+            413,
+            `Fichier trop volumineux (${MAX_ATTACHMENT_BYTES / (1024 * 1024)} Mio maximum).`,
+          ),
+        );
+        req.resume();
+        return;
+      }
+      chunks.push(chunk);
+    }
+    function onEnd() {
+      if (!settled) finish(null, Buffer.concat(chunks));
+    }
+    function onError(err) {
+      finish(err);
+    }
+    function onAborted() {
+      finish(new HttpError(400, 'Envoi de la pièce jointe interrompu.'));
+    }
+    function onClose() {
+      if (settled) return;
+      if (req.complete) finish(null, Buffer.concat(chunks));
+      else finish(new HttpError(400, 'Envoi de la pièce jointe interrompu.'));
+    }
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('error', onError);
+    req.on('aborted', onAborted);
+    req.on('close', onClose);
+    timer = setTimeout(() => {
+      finish(new HttpError(408, "Envoi de la pièce jointe interrompu : délai dépassé."));
+      try {
+        req.destroy();
+      } catch {
+        /* ignore */
+      }
+    }, timeoutMs);
+    if (typeof timer.unref === 'function') timer.unref();
+  });
+}
+
 function parseForm(raw) {
   const params = new URLSearchParams(raw);
   const out = Object.create(null);
@@ -1114,6 +1360,7 @@ export function createPortal(options = {}) {
   const socketLockBaseMs = isPositiveInt(options.socketLockBaseMs, 60000);
   const socketLockMaxMs = isPositiveInt(options.socketLockMaxMs, 15 * 60 * 1000);
   const opencodeRequestTimeoutMs = isPositiveInt(options.requestTimeoutMs, 15000);
+  const uploadBodyTimeoutMs = isPositiveInt(options.uploadBodyTimeoutMs, UPLOAD_BODY_TIMEOUT_MS);
   const qrencodeCommand =
     typeof options.qrencodeCommand === 'string' && options.qrencodeCommand
       ? options.qrencodeCommand
@@ -1129,6 +1376,8 @@ export function createPortal(options = {}) {
   const pendingBackupPlain = new Map();
   const rateAccounts = new Map();
   const rateSockets = new Map();
+  const uploadInFlight = new Map();
+  const titleSyncFailures = new Map();
   let server = null;
   let actualPort = configuredPort;
 
@@ -1728,6 +1977,92 @@ export function createPortal(options = {}) {
     }
   }
 
+  function accountAttachmentStats(username) {
+    const dirReal = resolveAccountDirRead(username);
+    if (!dirReal) return { uploadCount: 0, totalBytes: 0 };
+    let entries;
+    try {
+      entries = fs.readdirSync(dirReal, { withFileTypes: true });
+    } catch {
+      return { uploadCount: 0, totalBytes: 0 };
+    }
+    let uploadCount = 0;
+    let totalBytes = 0;
+    for (const entry of entries) {
+      if (entry.isSymbolicLink() || !entry.isFile()) continue;
+      const full = path.join(dirReal, entry.name);
+      let stats;
+      try {
+        stats = fs.lstatSync(full);
+      } catch {
+        continue;
+      }
+      if (!stats.isFile()) continue;
+      totalBytes += stats.size;
+      if (entry.name.startsWith('upload-')) uploadCount += 1;
+    }
+    return { uploadCount, totalBytes };
+  }
+
+  function attachmentQuotaExceeded(username, incomingSize) {
+    const { uploadCount, totalBytes } = accountAttachmentStats(username);
+    if (uploadCount >= MAX_UPLOAD_FILES) return true;
+    if (totalBytes >= MAX_UPLOAD_TOTAL_BYTES) return true;
+    if (incomingSize > 0 && totalBytes + incomingSize > MAX_UPLOAD_TOTAL_BYTES) return true;
+    return false;
+  }
+
+  function acquireUploadSlot(username) {
+    const current = uploadInFlight.get(username) || 0;
+    if (current >= MAX_CONCURRENT_UPLOADS_PER_ACCOUNT) return false;
+    uploadInFlight.set(username, current + 1);
+    return true;
+  }
+
+  function releaseUploadSlot(username) {
+    const current = uploadInFlight.get(username) || 0;
+    if (current <= 1) uploadInFlight.delete(username);
+    else uploadInFlight.set(username, current - 1);
+  }
+
+  function writeAttachmentFile(username, ext, data) {
+    const dirReal = ensureAccountDir(username);
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const name = `upload-${crypto.randomBytes(8).toString('hex')}${ext}`;
+      const target = path.join(dirReal, name);
+      if (path.dirname(target) !== dirReal || path.basename(target) !== name) {
+        throw new Error('chemin de piece jointe refuse');
+      }
+      let fd = null;
+      try {
+        fd = fs.openSync(target, 'wx', 0o644);
+        const stats = fs.fstatSync(fd);
+        if (!stats.isFile()) throw new Error('cible non fichier');
+        fs.writeFileSync(fd, data);
+        fs.fchmodSync(fd, 0o644);
+        fs.closeSync(fd);
+        fd = null;
+        return { name, size: data.length };
+      } catch (err) {
+        if (fd !== null) {
+          try {
+            fs.closeSync(fd);
+          } catch {
+            /* ignore */
+          }
+          try {
+            fs.unlinkSync(target);
+          } catch {
+            /* ignore */
+          }
+        }
+        if (err && err.code === 'EEXIST') continue;
+        throw err;
+      }
+    }
+    throw new Error('nom de piece jointe indisponible');
+  }
+
   function listAccountFiles(username) {
     const dirReal = resolveAccountDirRead(username);
     if (!dirReal) return [];
@@ -1975,6 +2310,7 @@ export function createPortal(options = {}) {
       const lastAt =
         typeof item.lastAt === 'string' && item.lastAt ? item.lastAt : createdAt;
       const normalized = { id, opencodeSessionId: sessionId, title, createdAt, lastAt };
+      if (item.titleManual === true) normalized.titleManual = true;
       if (JSON.stringify(normalized) !== JSON.stringify(item)) changed = true;
       out.push(normalized);
     }
@@ -2109,6 +2445,106 @@ export function createPortal(options = {}) {
     return extractOpencodeMessages(data);
   }
 
+  async function fetchOpencodeTitle(sessionId, timeoutMs) {
+    if (typeof sessionId !== 'string' || !sessionId) return { ok: false, title: '' };
+    const limit = Math.min(
+      opencodeRequestTimeoutMs,
+      3000,
+      Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 3000,
+    );
+    try {
+      const data = await opencodeRequest(
+        'GET',
+        `/api/session/${encodeURIComponent(sessionId)}`,
+        { timeoutMs: Math.max(1, limit) },
+      );
+      return { ok: true, title: extractOpencodeTitle(data) };
+    } catch {
+      return { ok: false, title: '' };
+    }
+  }
+
+  async function syncThreadTitle(account, thread, options = {}) {
+    if (!account || !thread || thread.titleManual === true) {
+      return { ok: false, reason: 'skip', title: '' };
+    }
+    if (!thread.opencodeSessionId) return { ok: false, reason: 'skip', title: '' };
+    const fetched = await fetchOpencodeTitle(thread.opencodeSessionId, options.timeoutMs);
+    if (!fetched.ok) return { ok: false, reason: 'error', title: '' };
+    if (!fetched.title) return { ok: true, reason: 'empty', title: '' };
+    if (thread.titleManual === true) return { ok: false, reason: 'skip', title: '' };
+    if (!Array.isArray(account.threads) || !account.threads.includes(thread)) {
+      return { ok: false, reason: 'gone', title: '' };
+    }
+    const title = fetched.title;
+    if (thread.title === title) return { ok: true, reason: 'unchanged', title };
+    thread.title = title;
+    account.updatedAt = new Date(now()).toISOString();
+    syncLegacyMirror(account);
+    saveAccounts();
+    return { ok: true, reason: 'updated', title };
+  }
+
+  function threadNeedsTitleSync(thread) {
+    if (!thread || typeof thread !== 'object') return false;
+    if (thread.titleManual === true) return false;
+    if (typeof thread.opencodeSessionId !== 'string' || !thread.opencodeSessionId) return false;
+    const title = typeof thread.title === 'string' ? thread.title.trim() : '';
+    return (
+      !title || title === DEFAULT_THREAD_TITLE || title === MIGRATED_THREAD_TITLE
+    );
+  }
+
+  function pruneTitleSyncFailures() {
+    const current = now();
+    for (const [key, ts] of titleSyncFailures) {
+      if (
+        typeof ts !== 'number' ||
+        current - ts >= TITLE_SYNC_FAILURE_TTL_MS ||
+        current < ts
+      ) {
+        titleSyncFailures.delete(key);
+      }
+    }
+  }
+
+  async function syncMissingThreadTitles(account) {
+    if (!account || !Array.isArray(account.threads)) return;
+    pruneTitleSyncFailures();
+    const username = account.username;
+    const started = Date.now();
+    let calls = 0;
+    for (const thread of account.threads) {
+      if (!threadNeedsTitleSync(thread)) continue;
+      if (calls >= TITLE_SYNC_MAX_CALLS) break;
+      const remaining = TITLE_SYNC_BUDGET_MS - (Date.now() - started);
+      if (remaining <= 0) break;
+      const key = `${username}:${thread.id}`;
+      const failedAt = titleSyncFailures.get(key);
+      if (
+        typeof failedAt === 'number' &&
+        now() - failedAt >= 0 &&
+        now() - failedAt < TITLE_SYNC_FAILURE_TTL_MS
+      ) {
+        continue;
+      }
+      calls += 1;
+      let result;
+      try {
+        result = await syncThreadTitle(account, thread, { timeoutMs: remaining });
+      } catch {
+        result = { ok: false, reason: 'error', title: '' };
+      }
+      if (!result || !result.ok) {
+        titleSyncFailures.set(key, now());
+      } else if (result.reason === 'empty') {
+        titleSyncFailures.set(key, now());
+      } else {
+        titleSyncFailures.delete(key);
+      }
+    }
+  }
+
   function taskErrorMessage(err) {
     if (err instanceof OpencodeError) {
       switch (err.kind) {
@@ -2187,6 +2623,11 @@ export function createPortal(options = {}) {
       );
       const fetched = await fetchOpencodeMessages(sessionId, 50);
       if (fetched.length > 0) state.messages = fetched;
+      try {
+        await syncThreadTitle(account, thread);
+      } catch {
+        /* titre OpenCode best effort : le titre derive reste en repli */
+      }
     } catch (err) {
       // Tout echec de tour (timeout prompt/wait, 409, reseau, erreur HTTP)
       // abandonne la session OpenCode du fil : le mapping est oublie et la
@@ -2223,7 +2664,7 @@ export function createPortal(options = {}) {
     runtime.busyThreadId = thread.id;
     try {
       state.lastError = null;
-      if (firstMessage && thread.title === DEFAULT_THREAD_TITLE) {
+      if (firstMessage && thread.titleManual !== true && thread.title === DEFAULT_THREAD_TITLE) {
         thread.title = deriveThreadTitle(text);
       }
       state.messages.push({ role: 'user', text });
@@ -2717,10 +3158,11 @@ export function createPortal(options = {}) {
     return threads;
   }
 
-  function handleAppGet(req, res, sess, url) {
+  async function handleAppGet(req, res, sess, url) {
     const authed = requireAuthPage(sess, res);
     if (!authed) return;
     const username = authed.account.username;
+    await syncMissingThreadTitles(authed.account).catch(() => {});
     const threads = sortedThreadsFor(authed.account);
     let current = null;
     const requested =
@@ -2874,10 +3316,11 @@ export function createPortal(options = {}) {
     else sendJson(res, 200, { ok: true });
   }
 
-  function handleMeThreadsList(req, res, sess) {
+  async function handleMeThreadsList(req, res, sess) {
     const authed = requireAuthApi(sess, res);
     if (!authed) return;
     const username = authed.account.username;
+    await syncMissingThreadTitles(authed.account).catch(() => {});
     const threads = sortedThreadsFor(authed.account).map((thread) =>
       serializeThread(thread, isThreadBusy(username, thread.id)),
     );
@@ -3003,6 +3446,167 @@ export function createPortal(options = {}) {
     }
     logAuth({ event: 'message', account: username, result: 'accepted', ip });
     sendJson(res, 202, { ok: true, busy: true, threadId: thread.id });
+  }
+
+  async function handleMeThreadRename(req, res, sess, threadId, ip) {
+    const authed = requireAuthApi(sess, res);
+    if (!authed) return;
+    const raw = await readBody(req, MAX_API_BYTES);
+    const data =
+      raw.trim().length > 0
+        ? parseBodyData(raw, req.headers['content-type'])
+        : { _csrf: String(req.headers['x-csrf-token'] || '') };
+    if (!guardOriginAndCsrfJson(req, res, authed, data)) return;
+    const thread = findThreadById(authed.account, threadId);
+    if (!thread) {
+      sendJson(res, 404, { ok: false, error: 'Discussion introuvable.' });
+      return;
+    }
+    const title = normalizeManualThreadTitle(data.title);
+    if (title === null) {
+      sendJson(res, 400, {
+        ok: false,
+        error: `Titre invalide (1 à ${MAX_THREAD_TITLE_CHARS} caractères, sans caractère de contrôle).`,
+      });
+      return;
+    }
+    thread.title = title;
+    thread.titleManual = true;
+    authed.account.updatedAt = new Date(now()).toISOString();
+    syncLegacyMirror(authed.account);
+    saveAccounts();
+    logAuth({
+      event: 'thread_rename',
+      account: authed.account.username,
+      result: 'ok',
+      ip,
+    });
+    sendJson(res, 200, {
+      ok: true,
+      thread: serializeThread(
+        thread,
+        isThreadBusy(authed.account.username, thread.id),
+      ),
+    });
+  }
+
+  async function handleMeThreadAttachments(req, res, sess, threadId, url, ip) {
+    const authed = requireAuthApi(sess, res);
+    if (!authed) {
+      req.resume();
+      return;
+    }
+    if (!guardOriginAndCsrfJson(req, res, authed, null)) {
+      req.resume();
+      return;
+    }
+    const thread = findThreadById(authed.account, threadId);
+    if (!thread) {
+      req.resume();
+      sendJson(res, 404, { ok: false, error: 'Discussion introuvable.' });
+      return;
+    }
+    const queryName = url && url.searchParams ? url.searchParams.get('name') : null;
+    let rawName = queryName;
+    if (rawName === null) {
+      const headerName = req.headers['x-file-name'];
+      if (typeof headerName === 'string' && headerName.length > 0) {
+        try {
+          rawName = decodeURIComponent(headerName);
+        } catch {
+          rawName = headerName;
+        }
+      }
+    }
+    const parsedName = parseUploadName(rawName);
+    if (!parsedName.ok) {
+      req.resume();
+      sendJson(res, parsedName.status, { ok: false, error: parsedName.error });
+      return;
+    }
+    const username = authed.account.username;
+    if (!acquireUploadSlot(username)) {
+      req.resume();
+      sendJson(res, 429, {
+        ok: false,
+        error: 'Un autre envoi de pièce jointe est déjà en cours. Réessayez dans un instant.',
+      });
+      return;
+    }
+    try {
+      const clHeader = req.headers['content-length'];
+      let declared = null;
+      if (typeof clHeader === 'string' && /^[0-9]+$/.test(clHeader.trim())) {
+        declared = Number(clHeader.trim());
+      }
+      if (declared !== null && declared > MAX_ATTACHMENT_BYTES) {
+        req.resume();
+        sendJson(res, 413, {
+          ok: false,
+          error: `Fichier trop volumineux (${MAX_ATTACHMENT_BYTES / (1024 * 1024)} Mio maximum).`,
+        });
+        return;
+      }
+      const quotaMessage = `Quota de pièces jointes atteint (${MAX_UPLOAD_FILES} fichiers ou ${MAX_UPLOAD_TOTAL_BYTES / (1024 * 1024)} Mio par compte).`;
+      const stats = accountAttachmentStats(username);
+      if (
+        stats.uploadCount >= MAX_UPLOAD_FILES ||
+        stats.totalBytes >= MAX_UPLOAD_TOTAL_BYTES ||
+        (declared !== null && stats.totalBytes + declared > MAX_UPLOAD_TOTAL_BYTES)
+      ) {
+        req.resume();
+        logAuth({ event: 'attachment', account: username, result: 'quota', ip });
+        sendJson(res, 409, { ok: false, error: quotaMessage });
+        return;
+      }
+      let body;
+      try {
+        body = await readBodyBuffer(req, MAX_ATTACHMENT_BYTES, {
+          timeoutMs: uploadBodyTimeoutMs,
+        });
+      } catch (err) {
+        if (!res.writableEnded && !res.destroyed) {
+          if (err instanceof HttpError) {
+            sendJson(res, err.status, { ok: false, error: err.message });
+          } else {
+            sendJson(res, 500, {
+              ok: false,
+              error: 'Lecture de la pièce jointe impossible. Réessayez.',
+            });
+          }
+        }
+        return;
+      }
+      const verdict = validateUploadContent(parsedName.ext, parsedName.kind, body);
+      if (!verdict.ok) {
+        sendJson(res, verdict.status, { ok: false, error: verdict.error });
+        return;
+      }
+      if (attachmentQuotaExceeded(username, body.length)) {
+        logAuth({ event: 'attachment', account: username, result: 'quota', ip });
+        sendJson(res, 409, { ok: false, error: quotaMessage });
+        return;
+      }
+      let written;
+      try {
+        written = writeAttachmentFile(username, parsedName.ext, body);
+      } catch {
+        sendJson(res, 500, {
+          ok: false,
+          error: "Enregistrement de la pièce jointe impossible. Réessayez.",
+        });
+        return;
+      }
+      logAuth({ event: 'attachment', account: username, result: 'uploaded', ip });
+      sendJson(res, 201, {
+        ok: true,
+        name: written.name,
+        size: written.size,
+        kind: parsedName.kind,
+      });
+    } finally {
+      releaseUploadSlot(username);
+    }
   }
 
   async function handleMeThreadDelete(req, res, sess, threadId, ip) {
@@ -3541,7 +4145,7 @@ export function createPortal(options = {}) {
         sendText(res, 405, 'Méthode non autorisée');
         return;
       }
-      handleAppGet(req, res, sess, url);
+      await handleAppGet(req, res, sess, url);
       return;
     }
 
@@ -3601,7 +4205,7 @@ export function createPortal(options = {}) {
 
     if (pathname === '/api/me/threads') {
       if (method === 'GET') {
-        handleMeThreadsList(req, res, sess);
+        await handleMeThreadsList(req, res, sess);
         return;
       }
       if (method === 'POST') {
@@ -3639,6 +4243,32 @@ export function createPortal(options = {}) {
           return;
         }
         await handleMeThreadMessages(req, res, sess, threadId, ip);
+        return;
+      }
+      if (segments.length === 2 && segments[1] === 'rename') {
+        if (method !== 'POST') {
+          sendJson(res, 405, { ok: false, error: 'Méthode non autorisée.' });
+          return;
+        }
+        const threadId = decodePathSegment(segments[0]);
+        if (threadId === null) {
+          sendJson(res, 404, { ok: false, error: 'Discussion introuvable.' });
+          return;
+        }
+        await handleMeThreadRename(req, res, sess, threadId, ip);
+        return;
+      }
+      if (segments.length === 2 && segments[1] === 'attachments') {
+        if (method !== 'POST') {
+          sendJson(res, 405, { ok: false, error: 'Méthode non autorisée.' });
+          return;
+        }
+        const threadId = decodePathSegment(segments[0]);
+        if (threadId === null) {
+          sendJson(res, 404, { ok: false, error: 'Discussion introuvable.' });
+          return;
+        }
+        await handleMeThreadAttachments(req, res, sess, threadId, url, ip);
         return;
       }
       if (segments.length === 1) {
