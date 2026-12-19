@@ -11,18 +11,25 @@
 #   (a) argument refuse (le wrapper n'en accepte aucun), cwd hors de la racine,
 #       cwd a la racine, sous-dossier, nom de compte invalide ;
 #   (b) demande absente, lien symbolique, trop grosse, JSON invalide, type
-#       inconnu, champ inconnu, bornes depassees, nom invalide : refuses sans
-#       appeler node ;
-#   (c) cas valides pptx, chart, image (png et svg), html : arguments fixes
-#       transmis, demande supprimee (deplacee puis nettoyee), chemins imprimes,
-#       suffixes -2 en cas de collision et extensions selon le format ;
+#       inconnu, champ inconnu, bornes depassees, nom invalide, schemas
+#       enrichis (pptx layouts/theme, chart, html structure, preview) :
+#       refuses sans appeler node ;
+#   (c) cas valides pptx (dont layouts/theme), chart (dont doughnut/stacked),
+#       image (png et svg), html (contenu et structure), preview : arguments
+#       fixes transmis, demande supprimee (deplacee puis nettoyee), chemins
+#       imprimes, suffixes -2 en cas de collision et extensions selon le format ;
 #   (d) environnement herite vide, HOME=/data/home, PLAYWRIGHT_BROWSERS_PATH
 #       pose, cwd canonique du dossier de session ;
 #   (e) node, script ou navigateurs absents : echec explicite, node non appele ;
 #       syntaxe de atelier-create.mjs verifiee avec node --check si dispo ;
 #   (f) parite accept/refus entre la validation jq du wrapper et le mode
 #       --validate de atelier-create.mjs quand Node est present (sinon le test
-#       le dit et continue sans echouer).
+#       le dit et continue sans echouer) ; viewBox SVG (nombres finis) ;
+#   (g) essais reels optionnels si Node, Playwright, PptxGenJS et Chromium
+#       sont presents : preview fullPage tres large refuse/sortie bornee,
+#       table 20 lignes rendue ou refusee clairement, charts 1e12 et valeurs
+#       sous-normales (5e-324) sans boucle ni coordonnees non finies (sinon
+#       ignore).
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
@@ -258,6 +265,62 @@ jq -nc --arg n "$(printf 'a%.0s' {1..41})" '{type:"html",name:$n,content:"x"}' >
 refuse_in "$session" "name trop long"
 refuse_request "name non texte" '{"type":"html","name":42,"content":"x"}'
 
+# (b-bis) schemas enrichis refuses.
+refuse_request "pptx layout inconnu" '{"type":"pptx","title":"T","slides":[{"layout":"grid","title":"S"}]}'
+refuse_request "pptx notes trop longues" "$(jq -nc '{type:"pptx",title:"T",slides:[{title:"S",notes:("n"*501)}]}')"
+refuse_request "pptx bullet level 3" '{"type":"pptx","title":"T","slides":[{"bullets":[{"text":"x","level":3}]}]}'
+refuse_request "pptx bullet champ inconnu" '{"type":"pptx","title":"T","slides":[{"bullets":[{"text":"x","extra":1}]}]}'
+refuse_request "pptx two-columns 1 colonne" '{"type":"pptx","title":"T","slides":[{"layout":"two-columns","columns":[{"bullets":["x"]}]}]}'
+refuse_request "pptx colonne sans bullets" '{"type":"pptx","title":"T","slides":[{"layout":"two-columns","columns":[{"title":"A"},{"bullets":["x"]}]}]}'
+refuse_request "pptx image svg et file" '{"type":"pptx","title":"T","slides":[{"layout":"image","svg":"<svg></svg>","file":"a.png"}]}'
+refuse_request "pptx image chemin" '{"type":"pptx","title":"T","slides":[{"layout":"image","file":"../evil.png"}]}'
+refuse_request "pptx image extension" '{"type":"pptx","title":"T","slides":[{"layout":"image","file":"a.gif"}]}'
+refuse_request "pptx quote sans texte" '{"type":"pptx","title":"T","slides":[{"layout":"quote","author":"Moi"}]}'
+refuse_request "pptx table 1 colonne" '{"type":"pptx","title":"T","slides":[{"layout":"table","headers":["A"],"rows":[["x"]]}]}'
+refuse_request "pptx table 7 colonnes" '{"type":"pptx","title":"T","slides":[{"layout":"table","headers":["A","B","C","D","E","F","G"],"rows":[["1","2","3","4","5","6","7"]]}]}'
+refuse_request "pptx table ligne differente" '{"type":"pptx","title":"T","slides":[{"layout":"table","headers":["A","B"],"rows":[["x"]]}]}'
+refuse_request "pptx table 0 ligne" '{"type":"pptx","title":"T","slides":[{"layout":"table","headers":["A","B"],"rows":[]}]}'
+refuse_request "pptx theme couleur" '{"type":"pptx","title":"T","theme":{"primary":"blue"},"slides":[{"bullets":["x"]}]}'
+refuse_request "pptx theme police" '{"type":"pptx","title":"T","theme":{"font":"Comic Sans"},"slides":[{"bullets":["x"]}]}'
+refuse_request "pptx theme champ inconnu" '{"type":"pptx","title":"T","theme":{"extra":"x"},"slides":[{"bullets":["x"]}]}'
+refuse_request "pptx slide champ hors layout" '{"type":"pptx","title":"T","slides":[{"layout":"quote","text":"x","bullets":["y"]}]}'
+refuse_request "pptx layout title sans titre" '{"type":"pptx","title":"T","slides":[{"layout":"title"}]}'
+refuse_request "pptx chart layout sans chart" '{"type":"pptx","title":"T","slides":[{"layout":"chart"}]}'
+refuse_request "chart doughnut 2 series" '{"type":"chart","chart":"doughnut","labels":["A"],"datasets":[{"values":[1]},{"values":[2]}]}'
+refuse_request "chart palette 9 couleurs" '{"type":"chart","chart":"bar","labels":["A"],"datasets":[{"values":[1]}],"palette":["#000000","#111111","#222222","#333333","#444444","#555555","#666666","#777777","#888888"]}'
+refuse_request "chart palette couleur" '{"type":"chart","chart":"bar","labels":["A"],"datasets":[{"values":[1]}],"palette":["red"]}'
+refuse_request "chart scale 3" '{"type":"chart","chart":"bar","labels":["A"],"datasets":[{"values":[1]}],"scale":3}'
+refuse_request "chart width 639" '{"type":"chart","chart":"bar","labels":["A"],"datasets":[{"values":[1]}],"width":639}'
+refuse_request "chart height 1537" '{"type":"chart","chart":"bar","labels":["A"],"datasets":[{"values":[1]}],"height":1537}'
+refuse_request "chart legend non bool" '{"type":"chart","chart":"bar","labels":["A"],"datasets":[{"values":[1]}],"legend":"oui"}'
+refuse_request "chart unit trop longue" '{"type":"chart","chart":"bar","labels":["A"],"datasets":[{"values":[1]}],"unit":"abcdefghijklmnopqrstu"}'
+refuse_request "html blocks vides" '{"type":"html","title":"T","blocks":[]}'
+refuse_request "html block 21" "$(jq -nc '{type:"html",title:"T",blocks:[range(21)|{heading:"h"}]}')"
+refuse_request "html block champ inconnu" '{"type":"html","title":"T","blocks":[{"extra":"x"}]}'
+refuse_request "html paragraphe 401" "$(jq -nc '{type:"html",title:"T",blocks:[{paragraphs:[("x"*401)]}]}')"
+refuse_request "html bullets 13" "$(jq -nc '{type:"html",title:"T",blocks:[{bullets:[range(13)|"x"]}]}')"
+refuse_request "html content et titre" '{"type":"html","content":"x","title":"T"}'
+refuse_request "html structure sans titre" '{"type":"html","blocks":[{"heading":"h"}]}'
+refuse_request "preview source extension" '{"type":"preview","source":"doc.pdf"}'
+refuse_request "preview source chemin" '{"type":"preview","source":"../evil.html"}'
+refuse_request "preview source sans point" '{"type":"preview","source":"html"}'
+refuse_request "preview source champ inconnu" '{"type":"preview","source":"page.html","extra":1}'
+refuse_request "preview pages doubles" '{"type":"preview","source":"doc.pptx","pages":[1,1]}'
+refuse_request "preview page 0" '{"type":"preview","source":"doc.pptx","pages":[0]}'
+refuse_request "preview 21 pages" "$(jq -nc '{type:"preview",source:"doc.pptx",pages:[range(21)|(.+1)]}')"
+refuse_request "preview dpi 71" '{"type":"preview","source":"doc.pptx","dpi":71}'
+refuse_request "preview dpi 201" '{"type":"preview","source":"doc.pptx","dpi":201}'
+refuse_request "preview width 319" '{"type":"preview","source":"page.html","width":319}'
+refuse_request "preview width 2049" '{"type":"preview","source":"page.html","width":2049}'
+refuse_request "preview fullPage non bool" '{"type":"preview","source":"page.html","fullPage":"oui"}'
+refuse_request "preview scale 3" '{"type":"preview","source":"page.html","scale":3}'
+refuse_request "svg viewBox infini" '{"type":"image","svg":"<svg viewBox=\"0 0 1e999 10\"></svg>"}'
+refuse_request "svg viewBox NaN" '{"type":"image","svg":"<svg viewBox=\"0 0 NaN 10\"></svg>"}'
+refuse_request "svg viewBox 3 nombres" '{"type":"image","svg":"<svg viewBox=\"0 0 10\"></svg>"}'
+refuse_request "svg viewBox largeur nulle" '{"type":"image","svg":"<svg viewBox=\"0 0 0 10\"></svg>"}'
+refuse_request "pptx slide svg viewBox infini" '{"type":"pptx","title":"T","slides":[{"layout":"image","svg":"<svg viewBox=\"0 0 Infinity 10\"></svg>"}]}'
+refuse_request "html block svg viewBox NaN" '{"type":"html","title":"T","blocks":[{"image":{"svg":"<svg viewBox=\"0 0 NaN 10\"></svg>"}}]}'
+
 # (c) cas valides des quatre types, collisions et extensions.
 : > "$session/presentation.pptx"
 valid_case "pptx par defaut (suffixe -2)" pptx presentation-2 \
@@ -288,6 +351,43 @@ valid_case "image svg par defaut (suffixe -2)" image image-2 \
 
 valid_case "html par defaut" html page \
   '{"type":"html","content":"<h1>Bonjour</h1>"}' \
+  ""
+
+valid_case "image svg viewBox valide" image viewbox \
+  '{"type":"image","name":"viewbox","svg":"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 50\"><rect width=\"100\" height=\"50\"/></svg>"}' \
+  ""
+
+table20_json="$(jq -nc '{type:"pptx",name:"table20",title:"T",slides:[{layout:"table",headers:["A","B"],rows:[range(20)|[("x"*120),("y"*120)]]}]}')"
+valid_case "pptx table 20 lignes x 120" pptx table20 "$table20_json" ""
+
+valid_case "pptx enrichi (layouts, theme)" pptx expose \
+  '{"type":"pptx","name":"expose","title":"Les abeilles","theme":{"primary":"#14532d","accent":"#f59e0b","font":"Liberation Serif"},"slides":[{"layout":"title","title":"Titre"},{"layout":"section","title":"Partie"},{"title":"Puces","bullets":["a",{"text":"b","level":2}],"notes":"n"},{"layout":"two-columns","columns":[{"title":"A","bullets":["x"]},{"bullets":["y"]}]},{"layout":"image","svg":"<svg></svg>","caption":"c"},{"layout":"image","file":"photo.png"},{"layout":"quote","text":"Citation","author":"Moi"},{"layout":"table","headers":["A","B"],"rows":[["1","2"]]},{"title":"Graphe","layout":"chart","chart":{"chart":"doughnut","labels":["A","B"],"datasets":[{"values":[1,2]}]}}]}' \
+  ""
+
+valid_case "chart doughnut options" chart donut \
+  '{"type":"chart","name":"donut","chart":"doughnut","title":"Parts","xLabel":"x","yLabel":"y","unit":"%","legend":true,"palette":["#14532d","#f59e0b"],"width":1024,"height":640,"scale":1,"labels":["A","B"],"datasets":[{"label":"Roles","values":[1,3]}]}' \
+  ""
+
+valid_case "chart stacked-bar" chart empile \
+  '{"type":"chart","name":"empile","chart":"stacked-bar","unit":"kg","labels":["Lun","Mar"],"datasets":[{"label":"Miel","values":[2,5]},{"label":"Cire","values":[1,1.5]}]}' \
+  ""
+
+valid_case "chart area" chart aire \
+  '{"type":"chart","name":"aire","chart":"area","labels":["A","B","C"],"datasets":[{"values":[1,3,2]}]}' \
+  ""
+
+valid_case "html structure" html fiche \
+  '{"type":"html","name":"fiche","title":"Les abeilles","subtitle":"Fiche","theme":{"primary":"#14532d","accent":"#f59e0b","background":"#fffdf7","text":"#1f2937","font":"Liberation Sans"},"blocks":[{"heading":"H","paragraphs":["p1","p2"],"bullets":["a","b"],"callout":"attention"},{"image":{"file":"photo.png","caption":"c"}},{"image":{"svg":"<svg></svg>"}}]}' \
+  ""
+
+: > "$session/apercu-1.png"
+valid_case "preview defaut (collision -2)" preview apercu-2 \
+  '{"type":"preview","source":"page.html","width":640,"fullPage":true,"scale":1}' \
+  ""
+rm -f "$session/apercu-1.png"
+
+valid_case "preview pptx nomme" preview apercu-pptx \
+  '{"type":"preview","name":"apercu-pptx","source":"expose.pptx","pages":[1,3],"dpi":120}' \
   ""
 
 # (d) environnement herite vide, HOME fige et navigateurs poses.
@@ -389,6 +489,24 @@ if [ -n "$real_node" ]; then
     '{"type":"image","format":"svg","svg":"<svg></svg>"}'
   parity_case "html valide" accept \
     '{"type":"html","name":"h","content":"<h1>ok</h1>"}'
+  parity_case "pptx enrichi valide" accept \
+    '{"type":"pptx","name":"p","title":"T","theme":{"primary":"#14532d","accent":"#f59e0b","background":"#ffffff","text":"#111827","font":"DejaVu Sans"},"slides":[{"layout":"title","title":"T"},{"layout":"section","title":"S"},{"layout":"bullets","title":"B","bullets":["a",{"text":"b","level":1}],"notes":"n"},{"layout":"two-columns","columns":[{"title":"C1","bullets":["a"]},{"bullets":["b"]}]},{"layout":"image","svg":"<svg></svg>","caption":"c"},{"layout":"image","file":"a.png"},{"layout":"quote","text":"q","author":"a"},{"layout":"table","headers":["A","B"],"rows":[["1","2"]]},{"layout":"chart","chart":{"chart":"pie","labels":["A","B"],"datasets":[{"values":[1,2]}]}}]}'
+  parity_case "chart doughnut valide" accept \
+    '{"type":"chart","chart":"doughnut","unit":"%","legend":false,"palette":["#000000"],"width":640,"height":480,"scale":1,"labels":["A","B"],"datasets":[{"values":[1,2]}]}'
+  parity_case "chart stacked-bar valide" accept \
+    '{"type":"chart","chart":"stacked-bar","xLabel":"x","yLabel":"y","labels":["A"],"datasets":[{"values":[1]},{"values":[2]}]}'
+  parity_case "chart area valide" accept \
+    '{"type":"chart","chart":"area","labels":["A"],"datasets":[{"values":[1]}]}'
+  parity_case "html structure valide" accept \
+    '{"type":"html","title":"T","subtitle":"S","theme":{"font":"Liberation Serif"},"blocks":[{"heading":"H","paragraphs":["p"],"bullets":["b"],"callout":"c"},{"image":{"svg":"<svg></svg>","caption":"c"}},{"image":{"file":"a.jpg"}}]}'
+  parity_case "preview html valide" accept \
+    '{"type":"preview","source":"page.html","width":320,"fullPage":false,"scale":2}'
+  parity_case "preview pptx valide" accept \
+    '{"type":"preview","name":"apercu","source":"doc.pptx","pages":[1,3],"dpi":200}'
+  parity_case "image viewBox valide" accept \
+    '{"type":"image","svg":"<svg viewBox=\"0 0 100 50\"></svg>"}'
+  parity_case "pptx table 20x120 valide" accept \
+    "$(jq -nc '{type:"pptx",title:"T",slides:[{layout:"table",headers:["A","B"],rows:[range(20)|[("x"*120),("y"*120)]]}]}')"
   parity_case "JSON invalide" refuse '{oops'
   parity_case "type inconnu" refuse '{"type":"pdf"}'
   parity_case "champ inconnu html" refuse '{"type":"html","content":"x","extra":1}'
@@ -428,11 +546,176 @@ if [ -n "$real_node" ]; then
   parity_case "name trop long" refuse \
     "$(jq -nc --arg n "$(printf 'a%.0s' {1..41})" '{type:"html",name:$n,content:"x"}')"
   parity_case "name non texte" refuse '{"type":"html","name":42,"content":"x"}'
+  parity_case "pptx layout inconnu" refuse \
+    '{"type":"pptx","title":"T","slides":[{"layout":"grid","title":"S"}]}'
+  parity_case "pptx notes 501" refuse \
+    "$(jq -nc '{type:"pptx",title:"T",slides:[{title:"S",notes:("n"*501)}]}')"
+  parity_case "pptx bullet level 3" refuse \
+    '{"type":"pptx","title":"T","slides":[{"bullets":[{"text":"x","level":3}]}]}'
+  parity_case "pptx colonnes 1" refuse \
+    '{"type":"pptx","title":"T","slides":[{"layout":"two-columns","columns":[{"bullets":["x"]}]}]}'
+  parity_case "pptx image svg et file" refuse \
+    '{"type":"pptx","title":"T","slides":[{"layout":"image","svg":"<svg></svg>","file":"a.png"}]}'
+  parity_case "pptx image chemin" refuse \
+    '{"type":"pptx","title":"T","slides":[{"layout":"image","file":"../evil.png"}]}'
+  parity_case "pptx table ligne differente" refuse \
+    '{"type":"pptx","title":"T","slides":[{"layout":"table","headers":["A","B"],"rows":[["x"]]}]}'
+  parity_case "pptx quote sans texte" refuse \
+    '{"type":"pptx","title":"T","slides":[{"layout":"quote","author":"Moi"}]}'
+  parity_case "pptx theme couleur" refuse \
+    '{"type":"pptx","title":"T","theme":{"primary":"blue"},"slides":[{"bullets":["x"]}]}'
+  parity_case "pptx theme police" refuse \
+    '{"type":"pptx","title":"T","theme":{"font":"Comic Sans"},"slides":[{"bullets":["x"]}]}'
+  parity_case "pptx notes non texte" refuse \
+    '{"type":"pptx","title":"T","slides":[{"notes":42,"bullets":[]}]}'
+  parity_case "chart doughnut 2 series" refuse \
+    '{"type":"chart","chart":"doughnut","labels":["A"],"datasets":[{"values":[1]},{"values":[2]}]}'
+  parity_case "chart palette 9" refuse \
+    '{"type":"chart","chart":"bar","labels":["A"],"datasets":[{"values":[1]}],"palette":["#000000","#111111","#222222","#333333","#444444","#555555","#666666","#777777","#888888"]}'
+  parity_case "chart palette couleur" refuse \
+    '{"type":"chart","chart":"bar","labels":["A"],"datasets":[{"values":[1]}],"palette":["red"]}'
+  parity_case "chart scale 3" refuse \
+    '{"type":"chart","chart":"bar","labels":["A"],"datasets":[{"values":[1]}],"scale":3}'
+  parity_case "chart width 639" refuse \
+    '{"type":"chart","chart":"bar","labels":["A"],"datasets":[{"values":[1]}],"width":639}'
+  parity_case "chart height 1537" refuse \
+    '{"type":"chart","chart":"bar","labels":["A"],"datasets":[{"values":[1]}],"height":1537}'
+  parity_case "chart legend non bool" refuse \
+    '{"type":"chart","chart":"bar","labels":["A"],"datasets":[{"values":[1]}],"legend":"oui"}'
+  parity_case "chart unit 21" refuse \
+    '{"type":"chart","chart":"bar","labels":["A"],"datasets":[{"values":[1]}],"unit":"abcdefghijklmnopqrstu"}'
+  parity_case "html blocks vides" refuse '{"type":"html","title":"T","blocks":[]}'
+  parity_case "html block 21" refuse \
+    "$(jq -nc '{type:"html",title:"T",blocks:[range(21)|{heading:"h"}]}')"
+  parity_case "html paragraphe 401" refuse \
+    "$(jq -nc '{type:"html",title:"T",blocks:[{paragraphs:[("x"*401)]}]}')"
+  parity_case "html bullets 13" refuse \
+    "$(jq -nc '{type:"html",title:"T",blocks:[{bullets:[range(13)|"x"]}]}')"
+  parity_case "html content et titre" refuse '{"type":"html","content":"x","title":"T"}'
+  parity_case "preview extension pdf" refuse '{"type":"preview","source":"doc.pdf"}'
+  parity_case "preview source chemin" refuse '{"type":"preview","source":"../evil.html"}'
+  parity_case "preview source sans point" refuse '{"type":"preview","source":"html"}'
+  parity_case "preview pages doubles" refuse '{"type":"preview","source":"doc.pptx","pages":[1,1]}'
+  parity_case "preview page 0" refuse '{"type":"preview","source":"doc.pptx","pages":[0]}'
+  parity_case "preview dpi 71" refuse '{"type":"preview","source":"doc.pptx","dpi":71}'
+  parity_case "preview dpi 201" refuse '{"type":"preview","source":"doc.pptx","dpi":201}'
+  parity_case "preview width 319" refuse '{"type":"preview","source":"page.html","width":319}'
+  parity_case "preview width 2049" refuse '{"type":"preview","source":"page.html","width":2049}'
+  parity_case "preview fullPage non bool" refuse \
+    '{"type":"preview","source":"page.html","fullPage":"oui"}'
+  parity_case "preview scale 3" refuse '{"type":"preview","source":"page.html","scale":3}'
+  parity_case "svg viewBox infini" refuse \
+    '{"type":"image","svg":"<svg viewBox=\"0 0 1e999 10\"></svg>"}'
+  parity_case "svg viewBox NaN" refuse \
+    '{"type":"image","svg":"<svg viewBox=\"0 0 NaN 10\"></svg>"}'
+  parity_case "svg viewBox 3 nombres" refuse \
+    '{"type":"image","svg":"<svg viewBox=\"0 0 10\"></svg>"}'
+  parity_case "svg viewBox largeur nulle" refuse \
+    '{"type":"image","svg":"<svg viewBox=\"0 0 0 10\"></svg>"}'
+  parity_case "pptx slide svg viewBox infini" refuse \
+    '{"type":"pptx","title":"T","slides":[{"layout":"image","svg":"<svg viewBox=\"0 0 Infinity 10\"></svg>"}]}'
+  parity_case "html block svg viewBox NaN" refuse \
+    '{"type":"html","title":"T","blocks":[{"image":{"svg":"<svg viewBox=\"0 0 NaN 10\"></svg>"}}]}'
 else
   echo "node absent : node --check et parite jq/mjs non verifies (test continue)"
+fi
+
+# (g) essais reels optionnels (Chromium/Playwright + PptxGenJS requis) :
+#     borne de taille preview fullPage et table 20 lignes rendue.
+runtime_ok=0
+if [ -n "$real_node" ] && [ -d /data/home ] && [ -d /opt/ms-playwright ]; then
+  if PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright "$real_node" --input-type=module \
+      -e "import('playwright'); import('pptxgenjs');" >/dev/null 2>&1; then
+    runtime_ok=1
+  fi
+fi
+if [ "$runtime_ok" -eq 1 ]; then
+  rroot="$tmpdir/runtime/atelier"
+  rsession="$rroot/Alice"
+  mkdir -p "$rsession"
+  node_bin="$(dirname "$real_node")"
+  rwrapper="$tmpdir/atelier-create-runtime.sh"
+  sed \
+    -e "s|^PATH=.*|PATH=$node_bin:/usr/local/bin:/usr/bin:/bin|" \
+    -e "s|^SCRIPT=.*|SCRIPT=$mjs_abs|" \
+    -e "s|^ATELIER_ROOT=.*|ATELIER_ROOT=$rroot|" \
+    "$src" > "$rwrapper"
+  chmod +x "$rwrapper"
+  cat > "$rsession/large.html" <<'HTML'
+<!doctype html><html><head><meta charset="utf-8"><title>Large</title></head><body style="margin:0"><div style="width:6000px;height:120px;background:#e11d48">large</div></body></html>
+HTML
+  printf '%s' '{"type":"preview","name":"large","source":"large.html","width":640,"fullPage":true}' \
+    > "$rsession/.atelier-request.json"
+  rrc=0
+  ( cd "$rsession" && "$rwrapper" ) > "$tmpdir/rt.out" 2> "$tmpdir/rt.err" || rrc=$?
+  [ "$rrc" -eq 1 ] || err "preview fullPage large : code $rrc (attendu 1)"
+  grep -q 'page trop grande' "$tmpdir/rt.err" \
+    || err "preview fullPage large : message absent : $(cat "$tmpdir/rt.err")"
+  if compgen -G "$rsession/large-*.png" >/dev/null; then
+    err "preview fullPage large : PNG produit malgre le refus"
+  fi
+  cat > "$rsession/small.html" <<'HTML'
+<!doctype html><html><head><meta charset="utf-8"><title>Petite</title></head><body style="margin:0"><div style="width:400px;height:900px;background:#2563eb">ok</div></body></html>
+HTML
+  printf '%s' '{"type":"preview","name":"small","source":"small.html","width":640,"fullPage":true}' \
+    > "$rsession/.atelier-request.json"
+  rrc=0
+  ( cd "$rsession" && "$rwrapper" ) > "$tmpdir/rt.out" 2> "$tmpdir/rt.err" || rrc=$?
+  [ "$rrc" -eq 0 ] || err "preview fullPage valide : code $rrc : $(cat "$tmpdir/rt.err")"
+  grep -q '^REPORT: ' "$tmpdir/rt.out" || err "preview fullPage valide : REPORT absent"
+  [ -s "$rsession/small-1.png" ] || err "preview fullPage valide : PNG absent"
+  dims="$("$real_node" -e 'const b=require("fs").readFileSync(process.argv[1]);console.log(b.readUInt32BE(16)+"x"+b.readUInt32BE(20))' "$rsession/small-1.png")"
+  [ "$dims" = "640x900" ] || err "preview fullPage valide : dimensions $dims (attendu 640x900)"
+  jq -nc '{type:"pptx",name:"table20",title:"Tableau dense",slides:[{layout:"table",headers:["Colonne A","Colonne B"],rows:[range(20)|[("x"*120),("y"*120)]]}]}' \
+    > "$rsession/.atelier-request.json"
+  rrc=0
+  ( cd "$rsession" && "$rwrapper" ) > "$tmpdir/rt.out" 2> "$tmpdir/rt.err" || rrc=$?
+  [ "$rrc" -eq 0 ] || err "table 20 lignes : code $rrc : $(cat "$tmpdir/rt.err")"
+  [ -s "$rsession/table20.pptx" ] || err "table 20 lignes : pptx absent"
+  jq -nc '{type:"pptx",name:"tabledense",title:"Tableau trop dense",slides:[{layout:"table",headers:["A","B","C","D","E","F"],rows:[range(20)|[("x"*120),("x"*120),("x"*120),("x"*120),("x"*120),("x"*120)]]}]}' \
+    > "$rsession/.atelier-request.json"
+  rrc=0
+  ( cd "$rsession" && "$rwrapper" ) > "$tmpdir/rt.out" 2> "$tmpdir/rt.err" || rrc=$?
+  [ "$rrc" -eq 1 ] || err "table trop dense : code $rrc (attendu 1)"
+  grep -q 'contenu trop volumineux' "$tmpdir/rt.err" \
+    || err "table trop dense : message absent : $(cat "$tmpdir/rt.err")"
+  if compgen -G "$rsession/tabledense*.pptx" >/dev/null; then
+    err "table trop dense : pptx produit malgre le refus"
+  fi
+  printf '%s' '{"type":"chart","name":"grand","chart":"line","width":640,"height":480,"scale":1,"labels":["A","B"],"datasets":[{"values":[999999999999.99,1000000000000]}]}' \
+    > "$rsession/.atelier-request.json"
+  rrc=0
+  ( cd "$rsession" && "$rwrapper" ) > "$tmpdir/rt.out" 2> "$tmpdir/rt.err" || rrc=$?
+  [ "$rrc" -eq 0 ] || err "chart 1e12 : code $rrc : $(cat "$tmpdir/rt.err")"
+  [ -s "$rsession/grand.png" ] || err "chart 1e12 : PNG absent"
+  dims="$("$real_node" -e 'const b=require("fs").readFileSync(process.argv[1]);console.log(b.readUInt32BE(16)+"x"+b.readUInt32BE(20))' "$rsession/grand.png")"
+  [ "$dims" = "640x480" ] || err "chart 1e12 : dimensions $dims (attendu 640x480)"
+  svg_ok="$("$real_node" --input-type=module -e "const m = await import('file://$mjs_abs'); const s = m.buildChartSvg({chart:'line',width:640,height:480,labels:['A','B'],datasets:[{values:[999999999999.99,1000000000000]}]}); console.log(/NaN|Infinity/.test(s) ? 'non-fini' : 'fini');" 2>&1)"
+  [ "$svg_ok" = "fini" ] || err "chart 1e12 : coordonnees non finies ($svg_ok)"
+  timeout_bin="$(command -v timeout || true)"
+  for sub_req in \
+    '{"type":"chart","name":"sub1","chart":"line","width":640,"height":480,"scale":1,"labels":["A"],"datasets":[{"values":[5e-324]}]}' \
+    '{"type":"chart","name":"sub2","chart":"line","width":640,"height":480,"scale":1,"labels":["A","B"],"datasets":[{"values":[0,5e-324]}]}'; do
+    printf '%s' "$sub_req" > "$rsession/.atelier-request.json"
+    rrc=0
+    if [ -n "$timeout_bin" ]; then
+      ( cd "$rsession" && "$timeout_bin" 30 "$rwrapper" ) > "$tmpdir/rt.out" 2> "$tmpdir/rt.err" || rrc=$?
+    else
+      ( cd "$rsession" && "$rwrapper" ) > "$tmpdir/rt.out" 2> "$tmpdir/rt.err" || rrc=$?
+    fi
+    [ "$rrc" -ne 124 ] || err "chart sous-normal : boucle/superposition (timeout)"
+    [ "$rrc" -eq 0 ] || err "chart sous-normal : code $rrc : $(cat "$tmpdir/rt.err")"
+  done
+  [ -s "$rsession/sub1.png" ] || err "chart sous-normal : sub1.png absent"
+  [ -s "$rsession/sub2.png" ] || err "chart sous-normal : sub2.png absent"
+  svg_ok="$("$real_node" --input-type=module -e "const m = await import('file://$mjs_abs'); let bad = 0; for (const [l, v] of [[['A'], [5e-324]], [['A','B'], [0, 5e-324]]]) { const s = m.buildChartSvg({chart:'line',width:640,height:480,labels:l,datasets:[{values:v}]}); if (/NaN|Infinity/.test(s)) bad += 1; } console.log(bad === 0 ? 'fini' : 'non-fini');" 2>&1)"
+  [ "$svg_ok" = "fini" ] || err "chart sous-normal : coordonnees non finies ($svg_ok)"
+  echo "essais reels optionnels : preview fullPage borne/refuse, table 20 lignes rendue/refusee, chart 1e12 et sous-normaux finis"
+else
+  echo "essais reels optionnels ignores (playwright/pptxgenjs navigateurs absents)"
 fi
 
 if [ "$fail" -ne 0 ]; then
   exit 1
 fi
-echo "atelier-create: arguments, cwd confine, schema jq, quatre types, suffixes, environnement et parite verifies"
+echo "atelier-create: arguments, cwd confine, schema jq, types enrichis (pptx layouts, chart, html structure, preview), suffixes, environnement et parite verifies"

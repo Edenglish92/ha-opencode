@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.13.0
+
+- **Atelier — création enrichie et aperçus locaux** : `atelier-create` accepte
+  des schémas enrichis — `pptx` (thème, mises en page `title|section|bullets|
+  two-columns|image|quote|table|chart`, puces à niveaux 0–2, images `svg`
+  inline ou `file` du dossier de session, citations, tableaux avec refus clair
+  si le contenu ne tient pas, graphes intégrés, notes, numéro de page) ; `chart`
+  (`bar|line|pie|doughnut|area|stacked-bar`, `xLabel`/`yLabel`/`unit`/`legend`/
+  `palette`/`width`/`height`/`scale` 1–2, sortie ≤ 4096 px par côté) ; `html`
+  structuré (`title`, `subtitle?`, `theme?`, `blocks` paragraphes/puces/images/
+  callout, ancien `content` conservé) ; nouveau type `preview` (`source`
+  relatif du dossier de session rendu en PNG via Chromium JavaScript désactivé
+  et hors ligne pour HTML/SVG/images, ou LibreOffice headless + `pdfinfo`/
+  `pdftoppm` pour `.pptx`/`.odp`, options `pages`/`dpi`/`width`/`fullPage`/
+  `scale`, sorties `<name>-<page>.png` dans le dossier de session, dernière
+  ligne stdout `REPORT: {json}` avec `pages`/`title`/`warnings`, temporaires
+  LibreOffice dans `/tmp` supprimés en `finally`). Prompt de l'agent `atelier`
+  passé à `steps: 30` avec un flux qualité (clarifier, plan, créer, `preview`,
+  lire `REPORT:`, relire, corriger, lister). ADR: 0053.
+- **Portail famille — plusieurs discussions par compte** : fils de discussion
+  persistés par compte dans `accounts.json` (migration de l'ancienne session
+  en premier fil « Discussion », ids opaques générés côté serveur — ids
+  OpenCode jamais exposés —, plafond 20 fils), routes `GET`/`POST
+  /api/me/threads`, `GET /api/me/threads/<id>/state`, `POST
+  /api/me/threads/<id>/messages`, `DELETE /api/me/threads/<id>` ; les anciennes
+  routes `/api/me/state|messages|new-session` restent sur le fil courant. Un
+  seul tour actif par compte (`409` sinon, pour la même discussion ou une
+  autre ; le fichier de demande unique `.atelier-request.json` n'est jamais
+  contesté), suppression d'un fil occupé refusée (`409`), désactivation admin
+  d'un compte occupé refusée (`409`) ; UI `/app` « Mes discussions » /
+  « Nouvelle discussion » / bascule / suppression ; pages admin
+  `/admin/sessions`, `/admin/sessions/<compte>`,
+  `/admin/sessions/<compte>/<fil>` en lecture seule. ADR: 0054.
+
 ## 0.12.1
 
 - **Portail famille — `Referrer-Policy: same-origin`** : le portail envoyait
