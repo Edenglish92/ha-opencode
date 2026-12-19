@@ -1,0 +1,24 @@
+{
+  "verdict": "PASS",
+  "hash": "7d790cf734e0caab56c7b31349d2d4ab1f158cfae534b1ae2817c043da01843e",
+  "session": "ses_d7244b4eaffeO0OWd5TG3ETxaP",
+  "agent": "reviewer",
+  "created_at": "2026-12-19T10:00:01Z",
+  "findings": "Aucun défaut réel trouvé : la constante `SECURITY_HEADERS` (`opencode_vscode/family-portal.mjs:62-68`) reste l'unique source du `Referrer-Policy`, diffusée par `sendResponse` (`:825-832`) et le téléchargement de fichiers (`:1665-1675`) ; `checkOrigin` (`:859-871`) est inchangé et le nouveau test (`scripts/test-family-portal.mjs:790-841`) correspond bien au contrôle effectif (Host/Origin correspondants acceptés, `Origin: null`, hôte étranger et Host différent refusés en 403). Les versions sont cohérentes entre les trois `config.yaml`, le manifeste et les CHANGELOG.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "79f1a7d381ca72624654c6de92a099bafd979d87",
+    "docs/adr/0050-family-portal.md": "b2c124db72a2b4825cffd662af64c1dc47aacfe9",
+    "docs/adr/0052-portal-referrer-policy.md": "6ea6d23516018445127b7d26b47b5ea46ec7936a",
+    "docs/adr/README.md": "bd71eb4296783b6a0a0238642f75f585a78e6d3a",
+    "integrations/opencode_assist/manifest.json": "d188d25c064fdfd154793f8a1802197e4494d580",
+    "opencode_vscode/CHANGELOG.md": "79f1a7d381ca72624654c6de92a099bafd979d87",
+    "opencode_vscode/config.yaml": "ffd941f5160ee3628fb59dea3c4ac0fa5b4206a2",
+    "opencode_vscode/family-portal.mjs": "6fa364f5d97d190cfb484fe51f39a78d199cda88",
+    "opencode_vscode_famille/CHANGELOG.md": "79f1a7d381ca72624654c6de92a099bafd979d87",
+    "opencode_vscode_famille/DOCS.md": "63e9b7715df64d6274075ee44df2b133c1479233",
+    "opencode_vscode_famille/config.yaml": "1b6e024f2eb6e21c36d0d55ed04ffd099dce86f8",
+    "opencode_vscode_ro/CHANGELOG.md": "79f1a7d381ca72624654c6de92a099bafd979d87",
+    "opencode_vscode_ro/config.yaml": "aee109bd874e57a8b5e6df941d6e3ba2f9e83fb4",
+    "scripts/test-family-portal.mjs": "9a843a93bba7f364524a4d16a4bc2ede27231987"
+  }
+}

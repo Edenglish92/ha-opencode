@@ -113,9 +113,12 @@ portal call to OpenCode sends Basic auth with
   (`opencode_vscode/family-portal.mjs:46-50,1216-1312`). Password reset, MFA
   reset and disable invalidate the account's sessions via its epoch
   (`opencode_vscode/family-portal.mjs:1265-1296,2556-2680`).
-- **CSRF/origin**: each state-changing POST checks `Origin` and a per-session
-  CSRF token (form field `_csrf` or `X-CSRF-Token`)
-  (`opencode_vscode/family-portal.mjs:859-897,2004-2048`).
+- **CSRF/origin**: each state-changing POST checks `Origin` (the parsed host
+  must equal the request `Host`) and a per-session CSRF token (form field
+  `_csrf` or `X-CSRF-Token`) (`opencode_vscode/family-portal.mjs:859-897,2004-2048`).
+  Responses carry `Referrer-Policy: same-origin` so a same-origin form POST
+  sends its real `Origin` while cross-origin destinations receive no
+  `Referer` (`opencode_vscode/family-portal.mjs:62-68`, ADR-0052).
 - **Pages**: `/login`, `/setup/totp`, `/auth/totp`, `/app`, `/app/files`,
   `/admin`, `/admin/sessions`, `/admin/files` (`opencode_vscode/family-portal.mjs:2800-3066`).
 - **Auth journal**: `/data/portal/auth.log`, one JSON record per line (date,
