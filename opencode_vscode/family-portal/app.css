@@ -29,6 +29,9 @@
   --code-bg: #f1f1ee;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 4px 16px rgba(0, 0, 0, 0.05);
   --focus: 2px solid var(--accent);
+  /* Hauteurs mesurees par app.js (repli avant mesure / sans JS). */
+  --bar-h: 3.5rem;
+  --composer-h: 7rem;
 }
 
 :root[data-accent="violet"] {
@@ -135,6 +138,36 @@
     --user-fg: #fff7e6;
     --on-accent: #1f1300;
   }
+
+  /* Les styles de design suivent le theme systeme sombre comme le theme
+     explicite (memes surfaces, ombres, voiles et contrastes). */
+  :root:not([data-theme])[data-style="flat"] {
+    /* le style plat n a aucun override sombre propre */
+  }
+
+  :root:not([data-theme])[data-style="3d"] {
+    --relief-shadow: 0 2px 0 rgba(0, 0, 0, 0.55), 0 6px 16px rgba(0, 0, 0, 0.5),
+      inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    --relief-shadow-pressed: 0 1px 0 rgba(0, 0, 0, 0.55), 0 1px 3px rgba(0, 0, 0, 0.45),
+      inset 0 2px 5px rgba(0, 0, 0, 0.55);
+    --relief-gradient: linear-gradient(180deg, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0) 45%, rgba(0, 0, 0, 0.14));
+  }
+
+  :root:not([data-theme])[data-style="glass"] {
+    --glass-bg: rgba(26, 28, 34, 0.72);
+    --glass-bg-strong: rgba(30, 33, 39, 0.88);
+    --glass-bg-opaque: #1c1e22;
+    --glass-border: rgba(255, 255, 255, 0.18);
+    --glass-highlight: rgba(255, 255, 255, 0.12);
+    --glass-shadow: 0 10px 30px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    --glass-deco-a: #1e2b45;
+    --glass-deco-b: #2c2145;
+  }
+
+  :root:not([data-theme])[data-style="paper"] {
+    --paper-wash: linear-gradient(180deg, rgba(255, 226, 180, 0.06), rgba(92, 70, 40, 0.1));
+    --paper-shadow: 0 1px 2px rgba(0, 0, 0, 0.5), 0 8px 22px rgba(0, 0, 0, 0.4);
+  }
 }
 
 *,
@@ -233,7 +266,7 @@ h2 {
 .bar {
   position: sticky;
   top: 0;
-  z-index: 20;
+  z-index: 105;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -302,7 +335,7 @@ h2 {
   position: absolute;
   right: 0;
   top: calc(100% + 0.35rem);
-  z-index: 40;
+  z-index: 105;
   width: min(280px, 88vw);
   padding: 0.75rem;
   background: var(--card);
@@ -325,6 +358,12 @@ h2 {
   flex-wrap: wrap;
   gap: 0.35rem;
   margin-bottom: 0.65rem;
+}
+
+/* Groupe Design : grille reguliere 3 colonnes (5 styles : 3 + 2). */
+.theme-options[aria-label="Design"] {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 .theme-options button {
@@ -731,6 +770,7 @@ summary:focus-visible,
   align-items: center;
   gap: 0.4rem;
   flex: 0 0 auto;
+  min-width: 0;
   min-height: 56px;
   padding: 0.45rem 0.6rem;
   background: var(--card);
@@ -762,6 +802,10 @@ summary:focus-visible,
 
 .chat-header .status {
   margin: 0;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 0.78rem;
 }
@@ -1044,7 +1088,7 @@ summary:focus-visible,
 .scroll-bottom {
   position: absolute;
   right: 1rem;
-  bottom: calc(5.5rem + env(safe-area-inset-bottom));
+  bottom: calc(var(--composer-h, 7rem) + 0.75rem);
   z-index: 15;
   display: inline-flex;
   align-items: center;
@@ -1074,6 +1118,11 @@ summary:focus-visible,
   padding: 0.3rem 0.9rem 0.5rem;
   color: var(--muted);
   font-size: 0.88rem;
+}
+
+#typing-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .spinner {
@@ -1303,14 +1352,17 @@ summary:focus-visible,
 
 .toasts {
   position: fixed;
-  left: 50%;
-  bottom: calc(7rem + env(safe-area-inset-bottom));
+  top: auto;
+  right: 1rem;
+  bottom: calc(var(--composer-h, 7rem) + 4.25rem);
+  left: auto;
   z-index: 100;
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
-  width: min(92vw, 420px);
-  transform: translateX(-50%);
+  width: min(420px, calc(100vw - 2rem));
+  max-width: min(420px, calc(100vw - 2rem));
+  transform: none;
   pointer-events: none;
 }
 
@@ -1596,7 +1648,363 @@ td {
   overflow-wrap: anywhere;
 }
 
+/* --- Styles de design (0.14.3) ------------------------------------------- */
+/* Chaque style ne touche que structure, rayons, ombres, fonds decoratifs et
+   typographie : aucune variable de couleur de texte n'est redefinie. */
+
+:root[data-style="flat"] .bar,
+:root[data-style="flat"] .theme-menu summary,
+:root[data-style="flat"] .theme-panel,
+:root[data-style="flat"] .theme-options button,
+:root[data-style="flat"] .card,
+:root[data-style="flat"] .chat-shell,
+:root[data-style="flat"] .sidebar,
+:root[data-style="flat"] .chat-header,
+:root[data-style="flat"] .composer,
+:root[data-style="flat"] .composer-box,
+:root[data-style="flat"] .msg-bubble,
+:root[data-style="flat"] .modal-panel,
+:root[data-style="flat"] .toasts .toast,
+:root[data-style="flat"] .scroll-bottom,
+:root[data-style="flat"] .empty,
+:root[data-style="flat"] .empty-mark,
+:root[data-style="flat"] .file,
+:root[data-style="flat"] .file-preview,
+:root[data-style="flat"] .admin-thread-messages,
+:root[data-style="flat"] .threads-panel,
+:root[data-style="flat"] .notice,
+:root[data-style="flat"] .suggestion,
+:root[data-style="flat"] .attach-item,
+:root[data-style="flat"] .code-wrap pre,
+:root[data-style="flat"] .backup-codes li,
+:root[data-style="flat"] .qr-img,
+:root[data-style="flat"] .thread-item,
+:root[data-style="flat"] button,
+:root[data-style="flat"] .icon-btn,
+:root[data-style="flat"] input,
+:root[data-style="flat"] select,
+:root[data-style="flat"] textarea {
+  border-radius: 2px;
+  box-shadow: none;
+  background-image: none;
+}
+
+:root[data-style="flat"] .bar,
+:root[data-style="flat"] .chat-shell,
+:root[data-style="flat"] .card,
+:root[data-style="flat"] .composer-box,
+:root[data-style="flat"] .msg-assistant .msg-bubble,
+:root[data-style="flat"] .modal-panel,
+:root[data-style="flat"] .theme-panel,
+:root[data-style="flat"] .theme-menu summary,
+:root[data-style="flat"] .theme-options button:not([aria-pressed="true"]),
+:root[data-style="flat"] input,
+:root[data-style="flat"] select,
+:root[data-style="flat"] textarea {
+  border-color: var(--border-strong);
+}
+
+:root[data-style="flat"] .composer-box:focus-within {
+  box-shadow: none;
+  border-color: var(--accent);
+}
+
+:root[data-style="3d"] {
+  --relief-shadow: 0 2px 0 rgba(0, 0, 0, 0.14), 0 5px 12px rgba(0, 0, 0, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  --relief-shadow-pressed: 0 1px 0 rgba(0, 0, 0, 0.12), 0 1px 3px rgba(0, 0, 0, 0.14),
+    inset 0 2px 4px rgba(0, 0, 0, 0.23);
+  --relief-gradient: linear-gradient(180deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0) 45%, rgba(0, 0, 0, 0.06));
+  --relief-duration: 0.12s;
+}
+
+:root[data-style="3d"][data-theme="dark"] {
+  --relief-shadow: 0 2px 0 rgba(0, 0, 0, 0.55), 0 6px 16px rgba(0, 0, 0, 0.5),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  --relief-shadow-pressed: 0 1px 0 rgba(0, 0, 0, 0.55), 0 1px 3px rgba(0, 0, 0, 0.45),
+    inset 0 2px 5px rgba(0, 0, 0, 0.55);
+  --relief-gradient: linear-gradient(180deg, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0) 45%, rgba(0, 0, 0, 0.14));
+}
+
+:root[data-style="3d"] .bar,
+:root[data-style="3d"] .theme-menu summary,
+:root[data-style="3d"] .theme-panel,
+:root[data-style="3d"] .card,
+:root[data-style="3d"] .chat-shell,
+:root[data-style="3d"] .sidebar,
+:root[data-style="3d"] .chat-header,
+:root[data-style="3d"] .composer,
+:root[data-style="3d"] .composer-box,
+:root[data-style="3d"] .msg-bubble,
+:root[data-style="3d"] .modal-panel,
+:root[data-style="3d"] .toasts .toast,
+:root[data-style="3d"] .scroll-bottom,
+:root[data-style="3d"] .empty,
+:root[data-style="3d"] .file,
+:root[data-style="3d"] .file-preview,
+:root[data-style="3d"] .admin-thread-messages,
+:root[data-style="3d"] .threads-panel,
+:root[data-style="3d"] .notice,
+:root[data-style="3d"] .suggestion,
+:root[data-style="3d"] .attach-item,
+:root[data-style="3d"] .code-wrap pre,
+:root[data-style="3d"] .backup-codes li,
+:root[data-style="3d"] .theme-options button,
+:root[data-style="3d"] button,
+:root[data-style="3d"] .icon-btn,
+:root[data-style="3d"] input,
+:root[data-style="3d"] select,
+:root[data-style="3d"] textarea {
+  box-shadow: var(--relief-shadow);
+  background-image: var(--relief-gradient);
+  transition: transform var(--relief-duration) ease, box-shadow var(--relief-duration) ease,
+    background-color var(--relief-duration) ease;
+}
+
+:root[data-style="3d"] button:active:not(:disabled),
+:root[data-style="3d"] .icon-btn:active:not(:disabled),
+:root[data-style="3d"] .theme-menu summary:active,
+:root[data-style="3d"] .theme-options button:active:not(:disabled),
+:root[data-style="3d"] .suggestion:active:not(:disabled),
+:root[data-style="3d"] .scroll-bottom:active:not(:disabled),
+:root[data-style="3d"] .new-thread:active:not(:disabled),
+:root[data-style="3d"] .send-btn:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow: var(--relief-shadow-pressed);
+}
+
+:root[data-style="3d"] .composer-box:focus-within {
+  box-shadow: var(--relief-shadow), 0 0 0 3px var(--accent-soft);
+}
+
+:root[data-style="glass"] {
+  --glass-bg: rgba(255, 255, 255, 0.72);
+  --glass-bg-strong: rgba(255, 255, 255, 0.88);
+  --glass-bg-opaque: #fbfbfa;
+  --glass-border: rgba(255, 255, 255, 0.78);
+  --glass-highlight: rgba(255, 255, 255, 0.65);
+  --glass-shadow: 0 8px 28px rgba(25, 35, 55, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.72);
+  --glass-deco-a: #e8f0fe;
+  --glass-deco-b: #fdf0d5;
+}
+
+:root[data-style="glass"][data-theme="dark"] {
+  --glass-bg: rgba(26, 28, 34, 0.72);
+  --glass-bg-strong: rgba(30, 33, 39, 0.88);
+  --glass-bg-opaque: #1c1e22;
+  --glass-border: rgba(255, 255, 255, 0.18);
+  --glass-highlight: rgba(255, 255, 255, 0.12);
+  --glass-shadow: 0 10px 30px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  --glass-deco-a: #1e2b45;
+  --glass-deco-b: #2c2145;
+}
+
+:root[data-style="glass"] body {
+  background:
+    radial-gradient(circle at 12% 8%, var(--glass-deco-a), transparent 42%),
+    radial-gradient(circle at 88% 18%, var(--glass-deco-b), transparent 46%),
+    var(--bg);
+  background-attachment: fixed;
+}
+
+/* La barre glass reste translucide par la couleur, sans backdrop-filter :
+   un backdrop-filter/filter/transform sur .bar creerait un bloc conteneur
+   pour .theme-panel (position: fixed) en mobile et le decalerait/empilerait
+   sous les toasts. Le panneau mobile reste donc positionne par le viewport. */
+:root[data-style="glass"] .bar {
+  background: var(--glass-bg);
+  border-color: var(--glass-border);
+  border-top-color: var(--glass-highlight);
+  box-shadow: var(--glass-shadow);
+}
+
+:root[data-style="glass"] .theme-menu summary,
+:root[data-style="glass"] .theme-panel,
+:root[data-style="glass"] .theme-options button:not([aria-pressed="true"]),
+:root[data-style="glass"] .card,
+:root[data-style="glass"] .chat-shell,
+:root[data-style="glass"] .sidebar,
+:root[data-style="glass"] .chat-header,
+:root[data-style="glass"] .composer,
+:root[data-style="glass"] .file,
+:root[data-style="glass"] .file-preview,
+:root[data-style="glass"] .admin-thread-messages,
+:root[data-style="glass"] .threads-panel,
+:root[data-style="glass"] .empty,
+:root[data-style="glass"] .attach-item,
+:root[data-style="glass"] .code-wrap pre,
+:root[data-style="glass"] .backup-codes li,
+:root[data-style="glass"] .qr-img {
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  backdrop-filter: blur(14px) saturate(140%);
+  border-color: var(--glass-border);
+  border-top-color: var(--glass-highlight);
+  box-shadow: var(--glass-shadow);
+}
+
+:root[data-style="glass"] .composer-box,
+:root[data-style="glass"] .msg-bubble,
+:root[data-style="glass"] .modal-panel {
+  background: var(--glass-bg-strong);
+  -webkit-backdrop-filter: blur(16px) saturate(150%);
+  backdrop-filter: blur(16px) saturate(150%);
+  border-color: var(--glass-border);
+  border-top-color: var(--glass-highlight);
+  box-shadow: var(--glass-shadow);
+}
+
+:root[data-style="glass"] button,
+:root[data-style="glass"] .icon-btn,
+:root[data-style="glass"] .suggestion,
+:root[data-style="glass"] .scroll-bottom,
+:root[data-style="glass"] .new-thread,
+:root[data-style="glass"] .send-btn,
+:root[data-style="glass"] .attach-label {
+  -webkit-backdrop-filter: blur(10px) saturate(130%);
+  backdrop-filter: blur(10px) saturate(130%);
+  border-color: var(--glass-border);
+  box-shadow: var(--glass-shadow);
+}
+
+:root[data-style="glass"] .theme-options button[aria-pressed="true"] {
+  border-color: var(--accent);
+}
+
+:root[data-style="glass"] .toasts .toast {
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  backdrop-filter: blur(14px) saturate(140%);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow);
+}
+
+:root[data-style="glass"] .composer-box:focus-within {
+  border-color: var(--accent);
+  box-shadow: var(--glass-shadow), 0 0 0 3px var(--accent-soft);
+}
+
+@supports not (backdrop-filter: blur(1px)) {
+  :root[data-style="glass"] .bar,
+  :root[data-style="glass"] .theme-menu summary,
+  :root[data-style="glass"] .theme-panel,
+  :root[data-style="glass"] .theme-options button:not([aria-pressed="true"]),
+  :root[data-style="glass"] .card,
+  :root[data-style="glass"] .chat-shell,
+  :root[data-style="glass"] .sidebar,
+  :root[data-style="glass"] .chat-header,
+  :root[data-style="glass"] .composer,
+  :root[data-style="glass"] .composer-box,
+  :root[data-style="glass"] .msg-bubble,
+  :root[data-style="glass"] .modal-panel,
+  :root[data-style="glass"] .file,
+  :root[data-style="glass"] .file-preview,
+  :root[data-style="glass"] .admin-thread-messages,
+  :root[data-style="glass"] .threads-panel,
+  :root[data-style="glass"] .empty,
+  :root[data-style="glass"] .attach-item,
+  :root[data-style="glass"] .code-wrap pre,
+  :root[data-style="glass"] .backup-codes li,
+  :root[data-style="glass"] .qr-img {
+    background: var(--glass-bg-opaque);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  :root[data-style="glass"] button,
+  :root[data-style="glass"] .icon-btn,
+  :root[data-style="glass"] .suggestion,
+  :root[data-style="glass"] .scroll-bottom,
+  :root[data-style="glass"] .new-thread,
+  :root[data-style="glass"] .send-btn,
+  :root[data-style="glass"] .attach-label,
+  :root[data-style="glass"] .toasts .toast {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+:root[data-style="paper"] {
+  --paper-wash: linear-gradient(180deg, rgba(255, 248, 235, 0.55), rgba(250, 242, 228, 0.25));
+  --paper-shadow: 0 1px 2px rgba(82, 61, 30, 0.14), 0 6px 18px rgba(82, 61, 30, 0.1);
+  --paper-serif: Georgia, "Times New Roman", Times, serif;
+}
+
+:root[data-style="paper"][data-theme="dark"] {
+  --paper-wash: linear-gradient(180deg, rgba(255, 226, 180, 0.06), rgba(92, 70, 40, 0.1));
+  --paper-shadow: 0 1px 2px rgba(0, 0, 0, 0.5), 0 8px 22px rgba(0, 0, 0, 0.4);
+}
+
+:root[data-style="paper"] body {
+  background: var(--paper-wash), var(--bg);
+}
+
+:root[data-style="paper"] h1,
+:root[data-style="paper"] h2,
+:root[data-style="paper"] h3,
+:root[data-style="paper"] .brand,
+:root[data-style="paper"] .thread-title,
+:root[data-style="paper"] .theme-label,
+:root[data-style="paper"] .msg .role,
+:root[data-style="paper"] .empty-state h3,
+:root[data-style="paper"] .file-name,
+:root[data-style="paper"] .modal-panel h3 {
+  font-family: var(--paper-serif);
+}
+
+:root[data-style="paper"] .bar,
+:root[data-style="paper"] .theme-menu summary,
+:root[data-style="paper"] .theme-panel,
+:root[data-style="paper"] .theme-options button:not([aria-pressed="true"]),
+:root[data-style="paper"] .card,
+:root[data-style="paper"] .chat-shell,
+:root[data-style="paper"] .sidebar,
+:root[data-style="paper"] .chat-header,
+:root[data-style="paper"] .composer,
+:root[data-style="paper"] .composer-box,
+:root[data-style="paper"] .msg-bubble,
+:root[data-style="paper"] .modal-panel,
+:root[data-style="paper"] .file,
+:root[data-style="paper"] .file-preview,
+:root[data-style="paper"] .admin-thread-messages,
+:root[data-style="paper"] .threads-panel,
+:root[data-style="paper"] .empty,
+:root[data-style="paper"] .attach-item,
+:root[data-style="paper"] .code-wrap pre,
+:root[data-style="paper"] .backup-codes li,
+:root[data-style="paper"] .notice {
+  border-radius: 4px;
+  box-shadow: var(--paper-shadow);
+  background-image: var(--paper-wash);
+}
+
+:root[data-style="paper"] .toasts .toast,
+:root[data-style="paper"] button,
+:root[data-style="paper"] .icon-btn,
+:root[data-style="paper"] .suggestion,
+:root[data-style="paper"] .scroll-bottom,
+:root[data-style="paper"] .theme-options button,
+:root[data-style="paper"] input,
+:root[data-style="paper"] select,
+:root[data-style="paper"] textarea,
+:root[data-style="paper"] .thread-item {
+  border-radius: 4px;
+  box-shadow: var(--paper-shadow);
+}
+
 /* --- Bureau --------------------------------------------------------------- */
+
+@media (max-width: 600px) {
+  .theme-panel {
+    position: fixed;
+    left: 0.5rem;
+    right: 0.5rem;
+    top: calc(var(--bar-h, 3.5rem) + 0.5rem);
+    width: auto;
+    max-width: none;
+    max-height: calc(100dvh - var(--bar-h, 3.5rem) - 1rem);
+    overflow-y: auto;
+  }
+}
 
 @media (min-width: 600px) {
   table th,

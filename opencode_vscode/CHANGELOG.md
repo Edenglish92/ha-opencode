@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.14.3
+
+- **Portail famille — statut d'activité pendant un tour** : lecture
+  OpenCode 2.6.4 (`GET /api/session/<id>/message?order=desc&limit=3`) et
+  extraction pure `deriveActivityFromMessages` des parts `tool`
+  (`streaming`/`running`/`pending`), `reasoning` et `text` d'un message
+  assistant postérieur au dernier `user` (`content`/`parts`,
+  `role`/`type`/`info.role`, `{data}`/`{messages}`) ; libellés atelier
+  (« Création de la présentation/graphique/image/page HTML », « Génération de
+  l'aperçu », « Recherche sur le web », « Lecture d'une page web », « Lecture
+  d'une pièce jointe », préparation/écriture, « Analyse et rédaction… »,
+  « Rédaction de la réponse… ») avec détail court assaini et tronqué, jamais
+  de commande, chemin ou contenu brut. Champ `activity` dans
+  `GET /api/me/state`, `GET /api/me/threads/<id>/state` et
+  `POST /api/me/threads/<id>/refresh`, exposé seulement si le fil est occupé
+  ET que `POST /prompt` a été accepté (`promptAccepted`), cache 2000 ms
+  configurable (`activityCacheMs`) dédupliqué en vol, timeout borné
+  configurable (`activityTimeoutMs`, 2000 ms par défaut), purge à la
+  suppression/remplacement de session ; UI `#typing-label` (dans `#typing`
+  `aria-hidden`) et `#status` (`role=status`) = activité ou repli
+  « L'agent travaille encore… ». ADR: 0065.
+- **Portail famille — styles de design et finitions layout issues des
+  captures** : cinq styles mémorisés sur l'appareil (`atelier-style`) —
+  `classic` inchangé par défaut, `flat` sans ombre ni dégradé, `3d` en relief
+  avec effet enfoncé, `glass` translucide avec `backdrop-filter` et repli
+  opaque `@supports`, `paper` en voiles chauds et serif système — appliqués
+  avant le CSS par `theme.js` (`data-style`, `AtelierThemeCore`), menu
+  « Design » en grille 3 colonnes sur toutes les pages, boutons `pwa.js`
+  `aria-pressed`, couleurs de texte jamais redéfinies, contraste AA des
+  surfaces glass composées vérifié, mouvement réduit neutralisé et cache
+  service worker `atelier-static-v5`. Correctifs visuels : hauteurs mesurées
+  `--bar-h` (pwa.js, toutes pages) et `--composer-h` (app.js), toasts placés
+  au-dessus du bouton « Revenir en bas », panneau thème fixe dans le viewport
+  sous 600 px, plus de double `env(safe-area-inset-*)` dans les positions
+  calculées et statut long tronqué avec ellipsis dans l'en-tête. ADR: 0066.
+
 ## 0.14.2
 
 - **Portail famille — accessibilité et finitions (0.14.2)** : cibles

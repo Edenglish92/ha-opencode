@@ -36,6 +36,11 @@ export const DEFAULT_TASK_TIMEOUT_MS = 600000;
 // Hydratation de l'historique : delai court et memoire par fil.
 export const DEFAULT_HISTORY_TIMEOUT_MS = 4000;
 export const DEFAULT_HISTORY_REFRESH_MS = 10000;
+// Activite en cours d'un tour : lecture courte, cache court par session.
+export const DEFAULT_ACTIVITY_TIMEOUT_MS = 2000;
+export const DEFAULT_ACTIVITY_CACHE_MS = 2000;
+const ACTIVITY_CACHE_TTL_MS = DEFAULT_ACTIVITY_CACHE_MS;
+const ACTIVITY_DETAIL_MAX_CHARS = 60;
 // Attente d'un tour OpenCode : le long-poll /wait est decoupe en tranches
 // sous le headersTimeout par defaut de Node/undici (300 s), sinon fetch
 // rejette avant la fin d'un tour long et le fil est classe injoignable.
@@ -630,6 +635,209 @@ function extractOpencodeTitle(data) {
   return '';
 }
 
+// --- Activite lisible d'un tour en cours (OpenCode 2.6.4) ----------------
+// Les messages sont tries du plus recent au plus ancien. Le message assistant
+// en cours est le premier message assistant portant `content` du haut de la
+// liste ; ses parts `tool` exposent `state.status` et `state.input`.
+
+function cleanActivityDetail(value) {
+  const clean = String(value ?? '')
+    .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return '';
+  const chars = Array.from(clean);
+  if (chars.length <= ACTIVITY_DETAIL_MAX_CHARS) return clean;
+  return `${chars.slice(0, ACTIVITY_DETAIL_MAX_CHARS - 1).join('').trimEnd()}…`;
+}
+
+function activityWithDetail(label, detail) {
+  const clean = cleanActivityDetail(detail);
+  return clean ? `${label} : ${clean}` : label;
+}
+
+function normalizeActivityToolInput(input) {
+  if (input && typeof input === 'object' && !Array.isArray(input)) return input;
+  if (typeof input === 'string') {
+    const trimmed = input.trim();
+    if (trimmed.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+      } catch {
+        /* input partiel en streaming : aucun detail */
+      }
+    }
+  }
+  return {};
+}
+
+function activityToolPath(input) {
+  if (!input || typeof input !== 'object') return '';
+  for (const key of ['path', 'filePath']) {
+    if (typeof input[key] === 'string' && input[key]) return input[key];
+  }
+  return '';
+}
+
+function parseActivityRequestJson(value) {
+  if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed[0] !== '{') return null;
+  try {
+    const parsed = JSON.parse(trimmed);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function activityRequestBody(input) {
+  if (!input || typeof input !== 'object') return null;
+  for (const key of ['newString', 'content']) {
+    const value = input[key];
+    if (typeof value === 'string' && value.trim()) return value;
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+  }
+  return null;
+}
+
+const CREATE_ACTIVITY_LABELS = Object.assign(Object.create(null), {
+  pptx: 'Création de la présentation',
+  chart: 'Création du graphique',
+  image: "Création de l'image",
+  html: 'Création de la page HTML',
+  preview: "Génération de l'aperçu",
+});
+
+function createActivityFromRequest(input) {
+  const req = parseActivityRequestJson(activityRequestBody(input));
+  const type = req && typeof req.type === 'string' ? req.type : '';
+  const label = CREATE_ACTIVITY_LABELS[type];
+  if (!label) return 'Création du document…';
+  const title = req && typeof req.title === 'string' ? req.title : '';
+  return title ? activityWithDetail(label, title) : label;
+}
+
+function webActivityFromRequest(input) {
+  const req = parseActivityRequestJson(activityRequestBody(input));
+  if (req && req.type === 'search') {
+    const query = typeof req.query === 'string' ? req.query : '';
+    return query ? activityWithDetail('Recherche sur le web', query) : 'Recherche sur le web';
+  }
+  if (req && req.type === 'fetch') return "Lecture d'une page web";
+  return 'Recherche sur le web…';
+}
+
+function findPreviousRequestInput(parts, activeIndex, suffix) {
+  for (let i = activeIndex - 1; i >= 0; i -= 1) {
+    const part = parts[i];
+    if (!part || part.type !== 'tool') continue;
+    const name = typeof part.name === 'string' ? part.name.toLowerCase() : '';
+    if (name !== 'edit' && name !== 'write') continue;
+    const state = part.state && typeof part.state === 'object' ? part.state : {};
+    const input = normalizeActivityToolInput(state.input);
+    const toolPath = activityToolPath(input);
+    if (toolPath && toolPath.endsWith(suffix)) return input;
+  }
+  return null;
+}
+
+function activityForToolPart(part, parts, index) {
+  const state = part.state && typeof part.state === 'object' ? part.state : {};
+  const name = typeof part.name === 'string' ? part.name.toLowerCase() : '';
+  const input = normalizeActivityToolInput(state.input);
+  if (name === 'shell') {
+    const command = typeof input.command === 'string' ? input.command : '';
+    if (command.includes('/etc/atelier-create.sh')) {
+      const previous = findPreviousRequestInput(parts, index, '.atelier-request.json');
+      return previous ? createActivityFromRequest(previous) : 'Création du document…';
+    }
+    if (command.includes('/etc/atelier-web.sh')) {
+      const previous = findPreviousRequestInput(parts, index, '.atelier-web-request.json');
+      return previous ? webActivityFromRequest(previous) : 'Recherche sur le web…';
+    }
+    return "Préparation de l'action…";
+  }
+  if (name === 'read') {
+    const toolPath = activityToolPath(input).replace(/\\/g, '/');
+    const base = toolPath ? toolPath.split('/').pop() : '';
+    if (base.startsWith('upload-')) return "Lecture d'une pièce jointe…";
+    return "Lecture d'un fichier…";
+  }
+  if (name === 'edit' || name === 'write') {
+    const toolPath = activityToolPath(input);
+    if (toolPath.endsWith('.atelier-request.json')) {
+      const req = parseActivityRequestJson(activityRequestBody(input));
+      if (req && typeof req.type === 'string' && CREATE_ACTIVITY_LABELS[req.type]) {
+        return createActivityFromRequest(input);
+      }
+      return 'Préparation de la création…';
+    }
+    if (toolPath.endsWith('.atelier-web-request.json')) {
+      const req = parseActivityRequestJson(activityRequestBody(input));
+      if (req && req.type === 'search') return webActivityFromRequest(input);
+      if (req && req.type === 'fetch') return "Lecture d'une page web";
+      return 'Préparation de la recherche…';
+    }
+    return "Écriture d'un fichier…";
+  }
+  if (name === 'glob') return 'Recherche dans les fichiers…';
+  return 'Traitement en cours…';
+}
+
+export function deriveActivityFromMessages(data) {
+  const raw = Array.isArray(data)
+    ? data
+    : Array.isArray(data?.data)
+      ? data.data
+      : Array.isArray(data?.messages)
+        ? data.messages
+        : [];
+  let assistantParts = null;
+  for (const message of raw.slice(0, 5)) {
+    if (!message || typeof message !== 'object') continue;
+    // Un message `idle` plus recent que le message assistant signifie que le
+    // tour est termine : aucune activite en cours.
+    if (message.type === 'idle') return null;
+    const role = message.role ?? message.type ?? message.info?.role;
+    // Un nouveau message utilisateur en tete : l'ancienne reponse assistant
+    // ne doit jamais servir de statut au nouveau tour.
+    if (role === 'user') return null;
+    if (role !== 'assistant') continue;
+    const parts = Array.isArray(message.content)
+      ? message.content
+      : Array.isArray(message.parts)
+        ? message.parts
+        : null;
+    if (!parts) continue;
+    assistantParts = parts;
+    break;
+  }
+  if (!assistantParts) return null;
+  let activeIndex = -1;
+  for (let i = assistantParts.length - 1; i >= 0; i -= 1) {
+    const part = assistantParts[i];
+    if (!part || part.type !== 'tool') continue;
+    const status = part.state && typeof part.state === 'object' ? part.state.status : '';
+    if (status === 'streaming' || status === 'running' || status === 'pending') {
+      activeIndex = i;
+      break;
+    }
+  }
+  if (activeIndex !== -1) {
+    return activityForToolPart(assistantParts[activeIndex], assistantParts, activeIndex);
+  }
+  for (let i = assistantParts.length - 1; i >= 0; i -= 1) {
+    const part = assistantParts[i];
+    if (!part || typeof part !== 'object') continue;
+    if (part.type === 'reasoning') return 'Analyse et rédaction…';
+    if (part.type === 'text') return 'Rédaction de la réponse…';
+  }
+  return null;
+}
+
 // --- Rendu HTML -----------------------------------------------------------
 
 const ICONS = {
@@ -669,6 +877,14 @@ function themeMenuHtml() {
     `<button type="button" data-accent-option="blue" aria-pressed="false">Bleu</button>` +
     `<button type="button" data-accent-option="violet" aria-pressed="false">Violet</button>` +
     `<button type="button" data-accent-option="amber" aria-pressed="false">Ambre</button>` +
+    `</div>` +
+    `<p class="theme-label">Design</p>` +
+    `<div class="theme-options" role="group" aria-label="Design">` +
+    `<button type="button" data-style-option="classic" aria-pressed="false">Classique</button>` +
+    `<button type="button" data-style-option="flat" aria-pressed="false">Flat</button>` +
+    `<button type="button" data-style-option="3d" aria-pressed="false">3D</button>` +
+    `<button type="button" data-style-option="glass" aria-pressed="false">Verre</button>` +
+    `<button type="button" data-style-option="paper" aria-pressed="false">Papier</button>` +
     `</div>` +
     `</div>` +
     `</details>`
@@ -907,7 +1123,7 @@ function renderAppPage({
         : 'Aucun message.',
     )}</div>
 <div id="live-announcer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
-<div id="typing" class="typing" role="status" hidden><span class="spinner" aria-hidden="true"></span><span>L'atelier travaille…</span></div>
+<div id="typing" class="typing" aria-hidden="true" hidden><span class="spinner" aria-hidden="true"></span><span id="typing-label">L'atelier travaille…</span></div>
 <button type="button" id="scroll-bottom" class="scroll-bottom" aria-label="Revenir en bas" title="Revenir en bas" hidden>${svgIcon('down')}</button>
 <p id="error" class="error" role="alert">${lastError ? escapeHtml(lastError) : ''}</p>
 <form id="chat-form" class="composer">
@@ -1516,6 +1732,14 @@ export function createPortal(options = {}) {
     options.staticDir || fileURLToPath(new URL('./family-portal/', import.meta.url));
   const atelierRoot = path.resolve(String(options.atelierRoot || '/data/atelier'));
   const taskTimeoutMs = isPositiveInt(options.taskTimeoutMs, DEFAULT_TASK_TIMEOUT_MS);
+  const activityTimeoutMs = isPositiveInt(
+    options.activityTimeoutMs,
+    DEFAULT_ACTIVITY_TIMEOUT_MS,
+  );
+  const activityCacheMs = isPositiveInt(
+    options.activityCacheMs,
+    ACTIVITY_CACHE_TTL_MS,
+  );
   // Hydratation de l'historique apres redemarrage : appel court borne et
   // memoire par fil pour ne pas marteler OpenCode au polling.
   const historyTimeoutMs = isPositiveInt(options.historyTimeoutMs, DEFAULT_HISTORY_TIMEOUT_MS);
@@ -1569,6 +1793,8 @@ export function createPortal(options = {}) {
   const titleSyncFailures = new Map();
   const historyAttempts = new Map();
   const historyInFlight = new Map();
+  const activityCache = new Map();
+  const activityInFlight = new Map();
   let server = null;
   let actualPort = configuredPort;
 
@@ -2568,6 +2794,7 @@ export function createPortal(options = {}) {
     state.recoveryUnknownProbes = 0;
     state.warningSettled = false;
     state.warningUnknownProbes = 0;
+    state.promptAccepted = false;
   }
 
   function getThreadRuntime(username, threadId) {
@@ -2582,6 +2809,7 @@ export function createPortal(options = {}) {
         recoveryUnknownProbes: 0,
         warningSettled: false,
         warningUnknownProbes: 0,
+        promptAccepted: false,
         generation: 0,
       };
       runtime.threads.set(threadId, state);
@@ -2637,6 +2865,8 @@ export function createPortal(options = {}) {
     if (!thread) return null;
     const id = thread.opencodeSessionId;
     if (!id) return null;
+    activityCache.delete(id);
+    activityInFlight.delete(id);
     thread.opencodeSessionId = null;
     account.updatedAt = new Date(now()).toISOString();
     syncLegacyMirror(account);
@@ -2665,6 +2895,9 @@ export function createPortal(options = {}) {
 
   function deleteOpencodeSessionBestEffort(sessionId) {
     if (!sessionId) return;
+    // Purge le cache d'activite de cette session (supprimee ou remplacee).
+    activityCache.delete(sessionId);
+    activityInFlight.delete(sessionId);
     void opencodeRequest('DELETE', `/api/session/${encodeURIComponent(sessionId)}`, {
       timeoutMs: 5000,
     }).catch(() => {
@@ -2705,6 +2938,48 @@ export function createPortal(options = {}) {
       options,
     );
     return extractOpencodeMessages(data);
+  }
+
+  async function fetchThreadActivity(sessionId) {
+    if (typeof sessionId !== 'string' || !sessionId) return null;
+    const cached = activityCache.get(sessionId);
+    if (cached && Date.now() - cached.at < activityCacheMs) return cached.activity;
+    const inFlight = activityInFlight.get(sessionId);
+    if (inFlight) return inFlight;
+    let task = null;
+    task = (async () => {
+      let activity = null;
+      try {
+        const data = await opencodeRequest(
+          'GET',
+          `/api/session/${encodeURIComponent(sessionId)}/message?order=desc&limit=3`,
+          { timeoutMs: Math.min(opencodeRequestTimeoutMs, activityTimeoutMs) },
+        );
+        activity = deriveActivityFromMessages(data);
+      } catch {
+        activity = null;
+      }
+      // Une session purgee/remplacee pendant l activite ne doit pas etre
+      // reecrite par une reponse tardive : ne mettre en cache que si cette
+      // promesse est toujours celle enregistree pour la session.
+      if (activityInFlight.get(sessionId) === task) {
+        if (activityCache.size >= 256) {
+          const current = Date.now();
+          for (const [key, entry] of activityCache) {
+            if (current - entry.at >= activityCacheMs) activityCache.delete(key);
+          }
+          if (activityCache.size >= 256) activityCache.clear();
+        }
+        activityCache.set(sessionId, { at: Date.now(), activity });
+      }
+      return activity;
+    })();
+    activityInFlight.set(sessionId, task);
+    try {
+      return await task;
+    } finally {
+      if (activityInFlight.get(sessionId) === task) activityInFlight.delete(sessionId);
+    }
   }
 
   // Recharge l'historique d'un fil depuis OpenCode apres un redemarrage ou un
@@ -3089,6 +3364,7 @@ export function createPortal(options = {}) {
       if (!thread) throw new OpencodeError('gone', 'Discussion indisponible.');
       const realStart = Date.now();
       const sessionId = await submitPromptToOpencode(account, thread, text);
+      state.promptAccepted = true;
       // Long-poll /wait par tranches sous le headersTimeout d'undici : une
       // tranche qui expire alors que le budget n'est pas epuise relance
       // l'attente ; un seul POST /prompt a ete envoye.
@@ -3162,6 +3438,7 @@ export function createPortal(options = {}) {
       state.lastError = taskErrorMessage(err);
       touchThreadState(state);
     } finally {
+      state.promptAccepted = false;
       if (runtime.busyThreadId === threadId) runtime.busyThreadId = null;
     }
   }
@@ -3182,12 +3459,17 @@ export function createPortal(options = {}) {
     const prevRecoveryUnknownProbes = state.recoveryUnknownProbes;
     const prevWarningSettled = state.warningSettled;
     const prevWarningUnknownProbes = state.warningUnknownProbes;
+    const prevPromptAccepted = state.promptAccepted === true;
     const prevMessagesLength = state.messages.length;
     const prevUpdatedAt = account ? account.updatedAt : undefined;
     const prevMirror = account ? account.opencodeSessionId : undefined;
     runtime.busyThreadId = thread.id;
     try {
       state.lastError = null;
+      // Le tour n est pas encore accepte par OpenCode : aucune activite de
+      // l ancien assistant ne doit etre exposee tant que le POST /prompt
+      // n a pas reussi.
+      state.promptAccepted = false;
       // Ne pas effacer `recovering` au demarrage : si le prompt echoue en 409
       // ou indisponible, la reponse d'un tour precedent reste a recuperer.
       state.historyUnavailable = false;
@@ -3213,6 +3495,7 @@ export function createPortal(options = {}) {
       state.recoveryUnknownProbes = prevRecoveryUnknownProbes;
       state.warningSettled = prevWarningSettled;
       state.warningUnknownProbes = prevWarningUnknownProbes;
+      state.promptAccepted = prevPromptAccepted;
       state.messages.length = prevMessagesLength;
       touchThreadState(state);
       thread.title = prevTitle;
@@ -3741,11 +4024,25 @@ export function createPortal(options = {}) {
     const current = latestThreadFor(authed.account);
     const state = current
       ? getThreadRuntime(username, current.id)
-      : { messages: [], lastError: null, recovering: false, historyUnavailable: false };
+      : {
+          messages: [],
+          lastError: null,
+          recovering: false,
+          historyUnavailable: false,
+          promptAccepted: false,
+        };
     const busy = current ? isThreadBusy(username, current.id) : false;
     if (current) {
       await hydrateThreadHistory(authed.account, current, state).catch(() => {});
     }
+    const activity =
+      busy &&
+      state.promptAccepted === true &&
+      current &&
+      typeof current.opencodeSessionId === 'string' &&
+      current.opencodeSessionId
+        ? await fetchThreadActivity(current.opencodeSessionId)
+        : null;
     sendJson(res, 200, {
       ok: true,
       account: username,
@@ -3754,6 +4051,7 @@ export function createPortal(options = {}) {
       threadId: current ? current.id : null,
       title: current ? current.title || DEFAULT_THREAD_TITLE : null,
       busy,
+      activity,
       accountBusy: isAccountBusy(username),
       messages: state.messages,
       lastError: state.lastError,
@@ -3928,8 +4226,16 @@ export function createPortal(options = {}) {
     sendJson(res, 201, { ok: true, thread: serializeThread(thread, false) });
   }
 
-  function threadStatePayload(account, thread, state) {
+  async function threadStatePayload(account, thread, state) {
     const username = account.username;
+    const busy = isThreadBusy(username, thread.id);
+    const activity =
+      busy &&
+      state.promptAccepted === true &&
+      typeof thread.opencodeSessionId === 'string' &&
+      thread.opencodeSessionId
+        ? await fetchThreadActivity(thread.opencodeSessionId)
+        : null;
     return {
       ok: true,
       account: username,
@@ -3937,7 +4243,8 @@ export function createPortal(options = {}) {
       role: account.role,
       threadId: thread.id,
       title: thread.title || DEFAULT_THREAD_TITLE,
-      busy: isThreadBusy(username, thread.id),
+      busy,
+      activity,
       accountBusy: isAccountBusy(username),
       messages: state.messages,
       lastError: state.lastError,
@@ -3957,7 +4264,7 @@ export function createPortal(options = {}) {
     const username = authed.account.username;
     const state = getThreadRuntime(username, thread.id);
     await hydrateThreadHistory(authed.account, thread, state).catch(() => {});
-    sendJson(res, 200, threadStatePayload(authed.account, thread, state));
+    sendJson(res, 200, await threadStatePayload(authed.account, thread, state));
   }
 
   async function handleMeThreadRefresh(req, res, sess, threadId) {
@@ -3977,7 +4284,7 @@ export function createPortal(options = {}) {
     const username = authed.account.username;
     const state = getThreadRuntime(username, thread.id);
     await hydrateThreadHistory(authed.account, thread, state, { force: true }).catch(() => {});
-    sendJson(res, 200, threadStatePayload(authed.account, thread, state));
+    sendJson(res, 200, await threadStatePayload(authed.account, thread, state));
   }
 
   async function handleMeThreadMessages(req, res, sess, threadId, ip) {
