@@ -5,6 +5,11 @@
 - Release: 0.9.12
 - Supersedes: — · Superseded by: —
 
+Amendment (ADR-0073): after the merge the workflow waits for the dispatched
+`Lint` run to succeed, then dispatches `Build` on `main` with the same `sha`;
+a `Lint` run started by `workflow_dispatch` with `GITHUB_TOKEN` does not emit
+`workflow_run`.
+
 ## Context
 
 ADR-0014 keeps OpenCode pinned to a precise version, and ADR-0017 fixed the

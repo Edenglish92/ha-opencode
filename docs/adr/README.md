@@ -108,3 +108,4 @@ Four digits, assigned at creation, never reused. No file is deleted.
 | [0070](0070-component-update-policy.md) | Component update policy for the three apps | accepted | 2026-12-20 |
 | [0071](0071-scheduled-workflow-fallback.md) | Fallback for the scheduled GitHub workflows: dedicated dispatch wrapper, image fallback script, monthly guard | accepted | 2026-12-20 |
 | [0072](0072-image-size-override.md) | Pin `image-size` by an exact npm override to clear the Dependabot failure | accepted | 2026-12-20 |
+| [0073](0073-robot-merge-dispatches-build.md) | Robot merges wait for the dispatched Lint to succeed, then dispatch `Build` with the same `sha` | accepted | 2026-12-20 |

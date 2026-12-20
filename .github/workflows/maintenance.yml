@@ -21,8 +21,9 @@ permissions:
   contents: write
   # Needed to open and merge the refresh pull request (ADR-0016).
   pull-requests: write
-  # Needed to dispatch Lint: a push or a pull request made with GITHUB_TOKEN does
-  # not trigger workflows, but workflow_dispatch does (documented GitHub exception).
+  # Needed to dispatch Lint and Build: a push or a pull request made with
+  # GITHUB_TOKEN does not trigger workflows, but workflow_dispatch does
+  # (documented GitHub exception, ADR-0073).
   actions: write
 
 # Shared with the OpenCode refresh (ADR-0018): both bump the same version
@@ -586,7 +587,15 @@ jobs:
       # pull request run is not. workflow_dispatch is the documented exception:
       # dispatch Lint on the new `main`, then make sure the run exists so a
       # silent stop shows up as a red job.
-      - name: Trigger Lint on main
+      #
+      # A workflow_dispatch run started with GITHUB_TOKEN does not emit
+      # workflow_run either, so Build does not follow Lint on its own (measured
+      # on 0.14.9: Lint #202 green on 5ac94b8, no Build created; ADR-0073).
+      # Wait for the dispatched Lint to succeed, then dispatch Build explicitly
+      # with the same `sha`; Build keeps its own green-Lint gate. Each dispatch
+      # is matched to a new run id (a pre-existing run for the same SHA is
+      # ignored) and the Lint run's head_sha must equal `sha`.
+      - name: Trigger Lint then Build on main
         if: steps.push.outputs.branch != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -594,21 +603,65 @@ jobs:
           set -euo pipefail
           git fetch origin main
           sha="$(git rev-parse origin/main)"
+          prev_id="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/lint.yml/runs?head_sha=${sha}&event=workflow_dispatch&per_page=1" \
+            --jq '.workflow_runs[0].id // empty')"
           gh workflow run lint.yml --ref main
-          echo "Lint dispatched for $sha; waiting for the run to register..."
+          echo "Lint dispatched for $sha; waiting for a new run to register..."
 
           run_id=""
           for _ in $(seq 1 30); do
             run_id="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/lint.yml/runs?head_sha=${sha}&event=workflow_dispatch&per_page=1" \
               --jq '.workflow_runs[0].id // empty')"
-            if [ -n "$run_id" ]; then
+            if [ -n "$run_id" ] && [ "$run_id" != "$prev_id" ]; then
               break
             fi
+            run_id=""
             sleep 10
           done
 
           if [ -z "$run_id" ]; then
-            echo "::error::No Lint run appeared for $sha: the image would not be built."
+            echo "::error::No new Lint run appeared for $sha: the image would not be built."
+            exit 1
+          fi
+          run_sha="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}" \
+            --jq '.head_sha // empty' || true)"
+          if [ "$run_sha" != "$sha" ]; then
+            echo "::error::Lint run $run_id is for '${run_sha:-unknown}', not $sha; Build not dispatched."
             exit 1
           fi
           echo "Lint run $run_id queued for $sha"
+
+          if ! gh run watch "$run_id" --exit-status --interval 10; then
+            conclusion="$(gh run view "$run_id" --json conclusion --jq '.conclusion // empty' 2>/dev/null || true)"
+            echo "::error::Lint run $run_id for $sha concluded '${conclusion:-unknown}'; Build not dispatched."
+            exit 1
+          fi
+          conclusion="$(gh run view "$run_id" --json conclusion --jq '.conclusion // empty' 2>/dev/null || true)"
+          if [ "${conclusion:-}" != "success" ]; then
+            echo "::error::Lint run $run_id for $sha concluded '${conclusion:-unknown}'; Build not dispatched."
+            exit 1
+          fi
+          echo "Lint run $run_id succeeded for $sha; dispatching Build..."
+
+          # workflow_run is not emitted for this dispatch either (ADR-0073).
+          prev_build_id="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/build.yml/runs?head_sha=${sha}&event=workflow_dispatch&per_page=1" \
+            --jq '.workflow_runs[0].id // empty')"
+          gh workflow run build.yml --ref main -f sha="$sha"
+          echo "Build dispatched for $sha; waiting for a new run to register..."
+
+          build_id=""
+          for _ in $(seq 1 30); do
+            build_id="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/build.yml/runs?head_sha=${sha}&event=workflow_dispatch&per_page=1" \
+              --jq '.workflow_runs[0].id // empty')"
+            if [ -n "$build_id" ] && [ "$build_id" != "$prev_build_id" ]; then
+              break
+            fi
+            build_id=""
+            sleep 10
+          done
+
+          if [ -z "$build_id" ]; then
+            echo "::error::No new Build run appeared for $sha: the image was not built."
+            exit 1
+          fi
+          echo "Build run $build_id queued for $sha"

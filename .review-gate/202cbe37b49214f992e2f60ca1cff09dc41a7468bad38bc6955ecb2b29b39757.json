@@ -1,0 +1,26 @@
+{
+  "verdict": "PASS",
+  "hash": "202cbe37b49214f992e2f60ca1cff09dc41a7468bad38bc6955ecb2b29b39757",
+  "session": "ses_d6a945de3ffebkJ2rh9vPfFolw",
+  "agent": "reviewer",
+  "created_at": "2026-12-20T21:48:50Z",
+  "findings": "Constat (sur le delta) :\n\n1. `.github/workflows/maintenance.yml:654` (même code dans `.github/workflows/opencode-refresh.yml:374`) — **à corriger**\n   - Affirmé : la boucle attend l'apparition d'un nouveau run `Build` en filtrant `POST .../build.yml/runs?head_sha=${sha}&event=workflow_dispatch` et en comparant l'id à `prev_build_id`.\n   - Vrai : le `Build` est dispatché avec `--ref main` et le SHA en **input** (`-f sha=\"$sha\"`, l.649) ; le `head_sha` du run créé est le head de `main` au moment du dispatch, pas l'input. Si `main` avance pendant les minutes où le job attend `Lint` (`gh run watch`, l.634-643), le run `Build` existe et publie bien `sha` (la gate de `build.yml:66-71` porte sur l'input `sha`), mais il n'est jamais retourné par le filtre `head_sha=${sha}` : après 30×10 s le job échoue rouge « No new Build run appeared for $sha: the image was not built » alors que l'image est en cours de publication, et le message est faux. Le même défaut est dupliqué dans `opencode-refresh.yml:374`.\n\nAucune régression par rapport à `review-gate-risks.txt` ; les bumps de version (`config.yaml`, `manifest.json`, CHANGELOGs) sont cohérents et les références de lignes citées dans `CHANGELOG.md`/ADR/README correspondent aux fichiers réels. Le guide de bonnes pratiques HA a été consulté, aucun fichier de référence ne s'applique (les `config.yaml` modifiés ne portent qu'une version, aucun YAML d'automatisation HA).\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    ".github/workflows/maintenance.yml": "b5eff689a46774058b85ee2b64dc459301de25e3",
+    ".github/workflows/opencode-refresh.yml": "fb6dc84ff62cc344aaf16d31632a3961aaab8eed",
+    "CHANGELOG.md": "ff6abfc7407d0bc0ed54d36b73fbbc2c6547fc40",
+    "README.md": "ebab3617e99167c96177233dcc140dfcce6727b7",
+    "docs/adr/0016-monthly-refresh-pull-request.md": "aeb5cc09dffb3c0e2064aa758ba8711c62c79282",
+    "docs/adr/0018-weekly-opencode-refresh.md": "13c7880a257ab56180366c262795d25483a3f3ff",
+    "docs/adr/0073-robot-merge-dispatches-build.md": "23d2350f31e77c965971edb981091182f735af7c",
+    "docs/adr/README.md": "395df21fe5cae3e9e36e2e8a4b8e7f570748e232",
+    "integrations/opencode_assist/manifest.json": "fa384b23a1f7ec7efb55db14f2c3d462a9a14cd8",
+    "opencode_vscode/CHANGELOG.md": "ff6abfc7407d0bc0ed54d36b73fbbc2c6547fc40",
+    "opencode_vscode/DOCS.md": "db59906a04e558c3ab2fe82562f2c27e983b113b",
+    "opencode_vscode/config.yaml": "f715c1738d0731d7f10b55e06371177c618c6f88",
+    "opencode_vscode_famille/CHANGELOG.md": "ff6abfc7407d0bc0ed54d36b73fbbc2c6547fc40",
+    "opencode_vscode_famille/config.yaml": "dff61f341a30e55c3964d209183df7d8316170ea",
+    "opencode_vscode_ro/CHANGELOG.md": "ff6abfc7407d0bc0ed54d36b73fbbc2c6547fc40",
+    "opencode_vscode_ro/config.yaml": "8f85e12a5f7210697bd8564806bbe0ac15f8fb80"
+  }
+}
