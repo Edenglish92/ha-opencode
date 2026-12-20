@@ -730,8 +730,8 @@ if [ "$fail" -eq 0 ]; then
   grep -Fq 'apt-get -y upgrade' opencode_vscode/Dockerfile \
     || err "Dockerfile: apt-get upgrade du build absent (ADR-0074)"
   # Bloc npm (ADR-0074) : awk reconstruit chaque instruction RUN (continuations
-  # jointes) ; le RUN qui porte npm ci doit aussi supprimer npm/npx, controler
-  # l'absence de npm et npx, et le faire apres npm ci.
+  # jointes) ; le RUN qui porte npm ci doit supprimer npm/npx, reinitialiser le
+  # cache hash (hash -r) puis controler l'absence de npm et npx, dans cet ordre.
   npm_run="$(awk '
     function emit() { if (cur != "") { print cur; cur="" } }
     /^RUN[[:space:]]/ {
@@ -757,6 +757,10 @@ if [ "$fail" -eq 0 ]; then
       *) err "Dockerfile: retrait de npm/npx absent du RUN qui porte npm ci (ADR-0074)" ;;
     esac
     case "$npm_run" in
+      *'hash -r'*) ;;
+      *) err "Dockerfile: hash -r absent du RUN qui porte npm ci (ADR-0074)" ;;
+    esac
+    case "$npm_run" in
       *'command -v npm'*) ;;
       *) err "Dockerfile: controle command -v npm absent du RUN qui porte npm ci (ADR-0074)" ;;
     esac
@@ -768,9 +772,11 @@ if [ "$fail" -eq 0 ]; then
       {
         ci = index($0, "npm ci --prefix /opt/playwright")
         rm = index($0, "rm -rf /usr/local/lib/node_modules/npm")
-        exit !(ci > 0 && rm > ci)
+        h = index($0, "hash -r")
+        vnpm = index($0, "command -v npm")
+        exit !(ci > 0 && rm > ci && h > rm && h < vnpm)
       }'; then
-      err "Dockerfile: le retrait de npm doit suivre npm ci dans le meme RUN (ADR-0074)"
+      err "Dockerfile: retrait de npm, puis hash -r avant command -v npm, doivent suivre npm ci dans le meme RUN (ADR-0074)"
     fi
   fi
   [ -f opencode_vscode/package-lock.json ] || err "opencode_vscode/package-lock.json absent"
