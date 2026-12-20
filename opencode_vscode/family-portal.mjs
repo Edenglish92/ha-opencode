@@ -891,18 +891,28 @@ function themeMenuHtml() {
   );
 }
 
-function layout({ title, content, csrf = '', account = null, wide = false }) {
+function layout({ title, content, csrf = '', account = null, wide = false, current = '' }) {
   const meta = csrf ? `<meta name="csrf-token" content="${escapeHtml(csrf)}">` : '';
   let header = '';
   if (account) {
-    const adminLink =
-      account.role === 'admin'
-        ? '<a href="/admin">Administration</a><a href="/admin/files">Fichiers</a>'
-        : '';
+    const navItems = [];
+    if (account.role === 'admin') {
+      navItems.push({ href: '/admin', label: 'Administration' });
+      navItems.push({ href: '/admin/files', label: 'Fichiers des comptes' });
+    }
+    navItems.push({ href: '/app', label: 'Discussion' });
+    navItems.push({ href: '/app/files', label: 'Ma galerie' });
+    const navHtml = navItems
+      .map(({ href, label }) =>
+        href === current
+          ? `<span class="nav-current" aria-current="page">${label}</span>`
+          : `<a href="${href}">${label}</a>`,
+      )
+      .join('');
     header =
       `<header class="bar">` +
       `<span class="who">${escapeHtml(account.displayName || account.username)}</span>` +
-      `<nav>${adminLink}<a href="/app">Discussion</a><a href="/app/files">Galerie</a>` +
+      `<nav>${navHtml}` +
       `<form method="post" action="/auth/logout" class="inline">` +
       `<input type="hidden" name="_csrf" value="${escapeHtml(csrf)}">` +
       `<button type="submit" class="linklike">Se déconnecter</button>` +
@@ -1086,6 +1096,7 @@ function renderAppPage({
     csrf,
     account,
     wide: true,
+    current: '/app',
     content: `<section id="chat" class="chat-shell" data-state-url="/api/me/state" data-messages-url="/api/me/messages" data-threads-url="/api/me/threads" data-thread-id="${escapeHtml(
       currentId,
     )}" data-csrf="${escapeHtml(csrf)}">
@@ -1159,8 +1170,31 @@ function renderFilesPage({ account, csrf }) {
     title: 'Galerie',
     csrf,
     account,
+    current: '/app/files',
     content: `<h1>Galerie</h1>
 <p class="lead">Fichiers produits pour ${escapeHtml(account.displayName || account.username)}.</p>
+<div class="gallery-controls">
+<div class="gallery-field">
+<label for="gallery-type">Type</label>
+<select id="gallery-type">
+<option value="all" selected>Tous</option>
+<option value="image">Images</option>
+<option value="presentation">Présentations</option>
+<option value="web">Pages web</option>
+</select>
+</div>
+<div class="gallery-field">
+<label for="gallery-sort">Trier</label>
+<select id="gallery-sort">
+<option value="recent" selected>Plus récents d'abord</option>
+<option value="oldest">Plus anciens d'abord</option>
+<option value="name-asc">Nom (A→Z)</option>
+<option value="name-desc">Nom (Z→A)</option>
+<option value="size-desc">Taille (gros → petits)</option>
+<option value="size-asc">Taille (petits → gros)</option>
+</select>
+</div>
+</div>
 <section id="gallery" class="gallery" data-files-url="/api/me/files">
 <p id="gallery-status" class="status" role="status">Chargement…</p>
 <p id="gallery-error" class="error" role="alert"></p>
@@ -1269,6 +1303,7 @@ function renderAdminFilesPage({ account, csrf, groups }) {
     title: 'Fichiers',
     csrf,
     account,
+    current: '/admin/files',
     content: `<h1>Fichiers des comptes</h1>
 <p><a href="/admin">Retour à l'administration</a></p>
 ${sections || '<p class="muted">Aucun compte.</p>'}`,
@@ -1322,10 +1357,11 @@ function renderAdminPage({ account, csrf, accounts, notice = '', error = '' }) {
     title: 'Administration',
     csrf,
     account,
+    current: '/admin',
     content: `<h1>Administration</h1>
 ${noticeHtml}
 ${errorHtml}
-<p><a href="/admin/sessions">Voir les sessions OpenCode</a> · <a href="/admin/files">Voir les fichiers des comptes</a></p>
+<p><a href="/admin/sessions">Voir les sessions OpenCode</a></p>
 <h2>Comptes</h2>
 <div class="table-wrap"><table>
 <thead><tr><th>Compte</th><th>Rôle</th><th>État</th><th>MFA</th><th>Discussions</th><th>Actions</th></tr></thead>
@@ -1375,6 +1411,7 @@ function renderAdminSessionsPage({ account, csrf, accounts }) {
     title: 'Sessions',
     csrf,
     account,
+    current: '',
     content: `<h1>Sessions et discussions</h1>
 <p><a href="/admin">Retour à l'administration</a></p>
 ${sections || '<p class="muted">Aucun compte.</p>'}`,
@@ -1403,6 +1440,7 @@ function renderAdminAccountThreadsPage({ account, csrf, target, threads, error =
     title: `Discussions de ${target.username}`,
     csrf,
     account,
+    current: '',
     content: `<h1>Discussions de ${escapeHtml(target.username)}</h1>
 <p>Nom : ${escapeHtml(target.displayName || target.username)}</p>
 <p><a href="/admin/sessions">Retour aux sessions</a> · <a href="/admin">Retour à l'administration</a></p>
@@ -1426,6 +1464,7 @@ function renderAdminThreadDetailPage({
     title: `Discussion de ${target.username}`,
     csrf,
     account,
+    current: '',
     content: `<h1>${escapeHtml(thread.title || DEFAULT_THREAD_TITLE)}</h1>
 <p class="admin-thread-meta">Compte : ${escapeHtml(target.username)} · créée ${
       thread.createdAt
@@ -1445,11 +1484,12 @@ ${errorHtml}
   });
 }
 
-function renderStatusPage({ account = null, csrf = '', title, message }) {
+function renderStatusPage({ account = null, csrf = '', title, message, current = '' }) {
   return layout({
     title,
     csrf,
     account,
+    current,
     content: `<h1>${escapeHtml(title)}</h1><p class="error" role="alert">${escapeHtml(message)}</p>`,
   });
 }
@@ -3554,6 +3594,7 @@ export function createPortal(options = {}) {
           csrf: authed.csrf,
           title: 'Accès refusé',
           message: "Cette page est réservée à l'administrateur.",
+          current: '',
         }),
       );
       return null;
@@ -4138,6 +4179,7 @@ export function createPortal(options = {}) {
             csrf: authed.csrf,
             title: 'Agent occupé',
             message: "L'agent travaille encore.",
+            current: '',
           }),
         );
       } else {
@@ -4723,6 +4765,7 @@ export function createPortal(options = {}) {
         csrf: sess.csrf,
         title: 'Introuvable',
         message: 'Action inconnue.',
+        current: '',
       }),
     );
   }
@@ -4775,6 +4818,7 @@ export function createPortal(options = {}) {
           csrf: sess.csrf,
           title: 'Introuvable',
           message: 'Compte introuvable.',
+          current: '',
         }),
       );
       return;
@@ -4802,6 +4846,7 @@ export function createPortal(options = {}) {
           csrf: sess.csrf,
           title: 'Introuvable',
           message: 'Compte introuvable.',
+          current: '',
         }),
       );
       return;
@@ -4816,6 +4861,7 @@ export function createPortal(options = {}) {
           csrf: sess.csrf,
           title: 'Introuvable',
           message: 'Discussion introuvable.',
+          current: '',
         }),
       );
       return;

@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.14.4
+
+- **Portail famille — navigation clarifiée et page courante** : libellés
+  `Ma galerie` (`/app/files`, galerie personnelle du compte) et
+  `Fichiers des comptes` (`/admin/files`, admin, tous les comptes),
+  `Administration` (`/admin`), `Discussion` (`/app`) ; `layout(current)`
+  rend la page courante en `<span class="nav-current" aria-current="page">`
+  non cliquable (même gabarit et contraste que les liens, 44 px mobile)
+  uniquement sur les pages exactes `/app`, `/app/files`, `/admin` et
+  `/admin/files`, les autres restant des liens ; sous-pages
+  `/admin/sessions*` et page de statut sans `current` (pas de faux
+  `aria-current`, `Administration` reste un lien) ; suppression du lien
+  redondant « Voir les fichiers des comptes » sur `/admin` ; membres :
+  `Discussion` + `Ma galerie`. ADR: 0067.
+- **Portail famille — actions de conversation étirées** : `.thread-actions` et
+  `.thread-action` prennent toute la hauteur du bloc `.thread-item` /
+  `.thread-open` (`align-items`/`align-self: stretch`, `height: auto`,
+  rayons 10 px et bordure transparente alignés), cible 44 px conservée sur
+  mobile, 40 px sur bureau (override 36 px supprimé), aucun style `flat`,
+  `3d`, `glass` ou `paper` ne réimpose hauteur, alignement ou flex.
+  ADR: 0067.
+- **Portail famille — galerie : filtre par type et tri** : contrôles
+  `.gallery-controls` dans `Ma galerie` (`#gallery-type` : Tous, Images,
+  Présentations, Pages web ; `#gallery-sort` : Plus récents d'abord par
+  défaut, Plus anciens d'abord, Nom (A→Z), Nom (Z→A), Taille (gros → petits),
+  Taille (petits → gros)), catégories par extension
+  (png/jpg/jpeg/webp/gif/svg, pptx, html ; inconnu → autre non listé par
+  filtre), tris stables et déterministes (dates invalides en fin, égalités par
+  nom, `localeCompare('fr', { numeric: true, sensitivity: 'base' })`),
+  statuts `N fichier(s).`, `n fichier(s) affiché(s) sur N.` (seulement si
+  filtre Type actif), `Aucun fichier.`, `Aucun fichier pour ce filtre.`,
+  `change` avant chargement neutralisé (`loaded`), helpers purs testés en VM,
+  aucun `innerHTML` ; vue admin `/admin/files` inchangée (groupée par
+  compte, sans filtre). ADR: 0067.
+
 ## 0.14.3
 
 - **Portail famille — statut d'activité pendant un tour** : lecture

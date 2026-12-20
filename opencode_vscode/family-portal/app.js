@@ -155,6 +155,105 @@
     return fallbackCopyText(value);
   }
 
+  var GALLERY_CATEGORIES = {
+    png: 'image',
+    jpg: 'image',
+    jpeg: 'image',
+    webp: 'image',
+    gif: 'image',
+    svg: 'image',
+    pptx: 'presentation',
+    html: 'web',
+  };
+
+  function galleryCategory(file) {
+    var name = file && typeof file.name === 'string' ? file.name : '';
+    var lower = name.toLowerCase();
+    var dot = lower.lastIndexOf('.');
+    if (dot === -1) return 'other';
+    var ext = lower.slice(dot + 1);
+    return Object.prototype.hasOwnProperty.call(GALLERY_CATEGORIES, ext)
+      ? GALLERY_CATEGORIES[ext]
+      : 'other';
+  }
+
+  function galleryTimestamp(file) {
+    var value = file && (file.modified || file.date);
+    if (typeof value === 'number' && isFinite(value)) return value;
+    var parsed = Date.parse(String(value == null ? '' : value));
+    return isNaN(parsed) ? NaN : parsed;
+  }
+
+  function compareGalleryNames(a, b) {
+    var aName = a && typeof a.name === 'string' ? a.name : '';
+    var bName = b && typeof b.name === 'string' ? b.name : '';
+    return aName.localeCompare(bName, 'fr', { numeric: true, sensitivity: 'base' });
+  }
+
+  function filterGalleryFiles(files, type) {
+    var list = Array.isArray(files) ? files : [];
+    if (!type || type === 'all') return list.slice();
+    return list.filter(function (file) {
+      return galleryCategory(file) === type;
+    });
+  }
+
+  function sortGalleryFiles(files, sort) {
+    var list = Array.isArray(files) ? files.slice() : [];
+    var mode = sort || 'recent';
+    list.sort(function (a, b) {
+      var cmp = 0;
+      if (mode === 'recent' || mode === 'oldest') {
+        var aTime = galleryTimestamp(a);
+        var bTime = galleryTimestamp(b);
+        var aValid = !isNaN(aTime);
+        var bValid = !isNaN(bTime);
+        if (aValid && bValid) {
+          cmp = mode === 'recent' ? bTime - aTime : aTime - bTime;
+        } else if (aValid !== bValid) {
+          cmp = aValid ? -1 : 1;
+        }
+      } else if (mode === 'name-desc') {
+        cmp = -compareGalleryNames(a, b);
+      } else if (mode === 'size-desc') {
+        var aSizeD = a && typeof a.size === 'number' && isFinite(a.size) ? a.size : 0;
+        var bSizeD = b && typeof b.size === 'number' && isFinite(b.size) ? b.size : 0;
+        cmp = bSizeD - aSizeD;
+      } else if (mode === 'size-asc') {
+        var aSizeA = a && typeof a.size === 'number' && isFinite(a.size) ? a.size : 0;
+        var bSizeA = b && typeof b.size === 'number' && isFinite(b.size) ? b.size : 0;
+        cmp = aSizeA - bSizeA;
+      } else {
+        cmp = compareGalleryNames(a, b);
+      }
+      if (cmp === 0) {
+        // Repli deterministe par nom (ordre francais, puis brut).
+        cmp = compareGalleryNames(a, b);
+        if (cmp === 0) {
+          var aName = a && typeof a.name === 'string' ? a.name : '';
+          var bName = b && typeof b.name === 'string' ? b.name : '';
+          cmp = aName < bName ? -1 : aName > bName ? 1 : 0;
+        }
+      }
+      return cmp;
+    });
+    return list;
+  }
+
+  function galleryStatusText(total, shown, filtered) {
+    if (total === 0) return 'Aucun fichier.';
+    if (shown === 0) return 'Aucun fichier pour ce filtre.';
+    if (filtered) {
+      return (
+        shown +
+        (shown > 1 ? ' fichiers affichés sur ' : ' fichier affiché sur ') +
+        total +
+        '.'
+      );
+    }
+    return shown + (shown > 1 ? ' fichiers.' : ' fichier.');
+  }
+
   function renderGallery(files, filesUrl, listEl) {
     listEl.replaceChildren();
     files.forEach(function (file) {
@@ -239,8 +338,28 @@
     var listEl = document.getElementById('gallery-list');
     var statusEl = document.getElementById('gallery-status');
     var errorEl = document.getElementById('gallery-error');
+    var typeEl = document.getElementById('gallery-type');
+    var sortEl = document.getElementById('gallery-sort');
     if (!listEl) return;
     var filesUrl = gallery.getAttribute('data-files-url') || '/api/me/files';
+    var allFiles = [];
+    var loaded = false;
+
+    function renderCurrent() {
+      if (!loaded) return;
+      var type = typeEl && typeEl.value ? typeEl.value : 'all';
+      var sort = sortEl && sortEl.value ? sortEl.value : 'recent';
+      var visible = sortGalleryFiles(filterGalleryFiles(allFiles, type), sort);
+      renderGallery(visible, filesUrl, listEl);
+      if (statusEl) {
+        var filtered = type !== 'all';
+        statusEl.textContent = galleryStatusText(allFiles.length, visible.length, filtered);
+      }
+    }
+
+    if (typeEl) typeEl.addEventListener('change', renderCurrent);
+    if (sortEl) sortEl.addEventListener('change', renderCurrent);
+
     fetch(filesUrl, {
       credentials: 'same-origin',
       headers: { Accept: 'application/json' },
@@ -254,14 +373,9 @@
         return response.json();
       })
       .then(function (data) {
-        var files = data && Array.isArray(data.files) ? data.files : [];
-        renderGallery(files, filesUrl, listEl);
-        if (statusEl) {
-          statusEl.textContent =
-            files.length === 0
-              ? 'Aucun fichier.'
-              : files.length + (files.length > 1 ? ' fichiers.' : ' fichier.');
-        }
+        allFiles = data && Array.isArray(data.files) ? data.files : [];
+        loaded = true;
+        renderCurrent();
       })
       .catch(function (err) {
         if (statusEl) statusEl.textContent = '';
