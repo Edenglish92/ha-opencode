@@ -15,18 +15,23 @@
   - npm/node-pkg: Node extraction, `npm ci`, Chromium, the build check and
     the removal now share one `RUN` (`opencode_vscode/Dockerfile:109-145`):
     `/usr/local/lib/node_modules/npm`, `/usr/local/bin/npm` and
-    `/usr/local/bin/npx` are deleted before the layer is committed (`:140`),
-    `corepack` is kept, and the build asserts `command -v npm`/`npx` fail
-    (`:141`) while `node --version` and the playwright/pptxgenjs imports still
-    work (`:142-143`). No runtime component used npm, and no published npm
-    embeds `tar` ≥ 7.5.24.
+    `/usr/local/bin/npx` are deleted and Bash's hash cache is reset with
+    `hash -r` on the same line before the layer is committed (`:140`). The
+    reset is needed because the whole `RUN` is one Bash process and `npm`
+    enters its hash table at `:121-122`; Build #109 (2026-12-20) failed the
+    `npm ou npx encore present` check until `hash -r` was added (external
+    observation of the run). `corepack` is kept, and the build asserts
+    `command -v npm`/`npx` fail (`:141`) after the reset, while
+    `node --version` and the playwright/pptxgenjs imports still work
+    (`:142-143`). No runtime component used npm, and no published npm embeds
+    `tar` ≥ 7.5.24.
   - tempio: `.trivyignore.yaml` lists the 28 Go identifiers for
     `usr/bin/tempio` only, with `expired_at: 2027-03-31`, and
     `.github/workflows/vuln-scan.yml:125` passes it with
     `--ignorefile ./.trivyignore.yaml`; every other finding stays blocking.
-  - `scripts/check-writer-agents.sh:722-775` asserts the apt blocks, the
-    same-RUN npm removal after `npm ci` and the npm/npx absence controls
-    statically. ADR: 0014, 0074.
+  - `scripts/check-writer-agents.sh:722-781` asserts the apt blocks, the
+    same-RUN npm removal after `npm ci`, the `hash -r` before the check and
+    the npm/npx absence controls statically. ADR: 0014, 0074.
 
 ## 0.14.10
 

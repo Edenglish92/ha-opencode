@@ -137,7 +137,7 @@ RUN set -eux; \
       "if (!fs.existsSync('/tmp/check-pptxgenjs.pptx') || fs.statSync('/tmp/check-pptxgenjs.pptx').size === 0) { console.error('pptxgenjs: fichier vide'); process.exit(1); }" \
       "console.log('playwright OK; chromium ' + p + '; pptxgenjs OK');" \
       > /tmp/check-playwright.mjs; \
-    rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx; \
+    rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx; hash -r; \
     if command -v npm >/dev/null 2>&1 || command -v npx >/dev/null 2>&1; then echo "npm ou npx encore present" >&2; exit 1; fi; \
     node --version; \
     PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright node /tmp/check-playwright.mjs; \

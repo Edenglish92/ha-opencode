@@ -1,0 +1,17 @@
+{
+  "verdict": "PASS",
+  "hash": "eb7f7003fff0207ff35ad863806e284acd4de77e77519f02b5a064382b340fd9",
+  "session": "ses_d6a624adbffeYBf6yH6Ftss872",
+  "agent": "reviewer",
+  "created_at": "2026-12-20T22:42:45Z",
+  "findings": "Aucun constat réel : le diff corrige la verification d'absence de `npm`/`npx` apres suppression, et le controle statique de `scripts/check-writer-agents.sh:755-780` correspond au Dockerfile (`opencode_vscode/Dockerfile:140-141`) ainsi qu'aux references de ligne de l'ADR et des CHANGELOG. Pas de regression visible par rapport aux risques acceptes.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "ed406db8d95d3978e6bfa9a1a485ec8eb74fbe50",
+    "docs/adr/0074-vulnerability-triage-apt-npm-tempio.md": "64d60b8841d7cf3106b90a7035b2e22aa0ab00fd",
+    "opencode_vscode/CHANGELOG.md": "ed406db8d95d3978e6bfa9a1a485ec8eb74fbe50",
+    "opencode_vscode/Dockerfile": "4902a514685d401bece3507d4c9912e2dee8337c",
+    "opencode_vscode_famille/CHANGELOG.md": "ed406db8d95d3978e6bfa9a1a485ec8eb74fbe50",
+    "opencode_vscode_ro/CHANGELOG.md": "ed406db8d95d3978e6bfa9a1a485ec8eb74fbe50",
+    "scripts/check-writer-agents.sh": "96e6ae5cf4c2a09b60a83cebc03808aa2ad89ac0"
+  }
+}
