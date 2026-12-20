@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.14.9
+
+- Monthly refresh: base image pinned to the digest resolved at build, apt packages reinstalled, library pins refreshed, rebuilt. ADR: 0016, 0070.
+- Pins refreshed: Playwright 1.66.0 -> 1.66.1.
+
 ## 0.14.8
 
 - **Repli automatique des workflows planifiés GitHub** : le déclencheur
