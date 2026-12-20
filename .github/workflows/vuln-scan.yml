@@ -1,0 +1,139 @@
+name: Vulnerability scan
+
+# Weekly scan of the published images (ADR-0070). It fails on a fixable HIGH or
+# CRITICAL vulnerability and never patches anything. The GitHub scheduler on
+# this repository is best effort (Q-16 of the workspace memory): dispatch it by
+# hand after a security advisory.
+
+on:
+  schedule:
+    # Thursday, 05:41 UTC: off the top of the hour, where GitHub documents the
+    # heaviest load.
+    - cron: "41 5 * * 4"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Latest stable release of aquasecurity/trivy read through the GitHub API on
+  # 2026-12-20. Archive and digest from
+  # https://github.com/aquasecurity/trivy/releases/tag/v0.77.0
+  # (trivy_0.77.0_Linux-64bit.tar.gz asset .digest, verified by sha256sum -c).
+  TRIVY_VERSION: "0.77.0"
+  TRIVY_SHA256: "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6"
+
+jobs:
+  scan:
+    name: Scan published images
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      - name: Read the published version
+        id: version
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version:[[:space:]]*"\(.*\)"$/\1/p' opencode_vscode/config.yaml | head -n1)"
+          if [ -z "$version" ]; then
+            echo "::error::Could not read version from opencode_vscode/config.yaml"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Scanning published images for ${version}"
+
+      - name: Install Trivy
+        run: |
+          set -euo pipefail
+          archive="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          url="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/${archive}"
+          mkdir -p "$RUNNER_TEMP/trivy-bin"
+          curl -fsSL --retry 3 --max-time 120 -o "$RUNNER_TEMP/$archive" "$url"
+          echo "${TRIVY_SHA256}  $RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/trivy-bin" trivy
+          echo "$RUNNER_TEMP/trivy-bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/trivy-bin/trivy" --version
+
+      - name: Scan amd64 and aarch64 images for fixable HIGH/CRITICAL vulnerabilities
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          GHCR: ghcr.io/edenglish92
+        run: |
+          set -euo pipefail
+          status=0
+          scanned=0
+
+          # Both architecture images are public on GHCR (anonymous pull checked
+          # on 2026-12-20): no registry login and no token are needed. The tag
+          # may not be published yet (window after a merge, before Build): a
+          # missing tag is a warning and a skipped image, not a scan failure.
+          image_exists() {
+            local arch="$1" name token code host repo
+            host="${GHCR%%/*}"
+            repo="${GHCR#*/}"
+            name="${arch}-opencode-vscode-tunnel"
+            if ! token="$(curl -fsSL --max-time 20 \
+                "https://${host}/token?service=${host}&scope=repository:${repo}/${name}:pull" \
+                | jq -r '.token // empty')" || [ -z "$token" ]; then
+              return 2
+            fi
+            if ! code="$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' \
+                -H "Authorization: Bearer ${token}" \
+                -H "Accept: application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.v2+json" \
+                "https://${host}/v2/${repo}/${name}/manifests/${VERSION}")"; then
+              return 2
+            fi
+            case "$code" in
+              200) return 0 ;;
+              404) return 1 ;;
+              *) return 2 ;;
+            esac
+          }
+
+          # --image-src remote avoids the local Docker daemon. --ignore-unfixed
+          # reports only vulnerabilities with a fixed release; --exit-code 2
+          # distinguishes "vulnerabilities found" (2) from a scan/runtime error
+          # (any other non-zero code). Nothing is patched.
+          while read -r arch platform; do
+            image="${GHCR}/${arch}-opencode-vscode-tunnel:${VERSION}"
+            rc=0
+            image_exists "$arch" || rc=$?
+            if [ "$rc" -eq 1 ]; then
+              echo "::warning::${image} is not published yet; skipping this architecture."
+              continue
+            elif [ "$rc" -eq 2 ]; then
+              echo "::error::Could not check GHCR for ${image}"
+              status=1
+              continue
+            fi
+            scanned=$((scanned + 1))
+            echo "Scanning ${image} (${platform})"
+            rc=0
+            trivy image \
+              --image-src remote \
+              --platform "$platform" \
+              --scanners vuln \
+              --ignore-unfixed \
+              --severity HIGH,CRITICAL \
+              --exit-code 2 \
+              --no-progress \
+              --cache-dir "$RUNNER_TEMP/trivy-cache" \
+              "$image" || rc=$?
+            if [ "$rc" -eq 0 ]; then
+              echo "No fixable HIGH/CRITICAL vulnerability in ${image}"
+            elif [ "$rc" -eq 2 ]; then
+              echo "::error::Fixable HIGH/CRITICAL vulnerabilities found in ${image}"
+              status=1
+            else
+              echo "::error::trivy image failed with exit code ${rc} for ${image} (scan error, not a vulnerability result)"
+              status=1
+            fi
+          done <<'EOF'
+          amd64 linux/amd64
+          aarch64 linux/arm64
+          EOF
+          if [ "$status" -eq 0 ] && [ "$scanned" -eq 0 ]; then
+            echo "::error::No published image found for ${VERSION} under ${GHCR} (amd64 and aarch64 tags missing); nothing was scanned."
+            status=1
+          fi
+          exit "$status"

@@ -159,6 +159,9 @@ jobs:
           bash scripts/check-version-pin.sh
           bash scripts/test-version-pin.sh
 
+      - name: Component pins contract
+        run: bash scripts/check-pins.sh
+
       - name: Review gate verdict parser
         run: |
           bash scripts/test-review-gate-verdict.sh

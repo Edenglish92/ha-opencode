@@ -46,9 +46,10 @@ RUN set -eux; \
 
 # ShellCheck, exactement la version de la CI (Lint, job ShellCheck) : bookworm
 # n'en fournit pas, et une version differente jugerait autrement qu'en CI.
-# Sommes : asset digest GitHub de la release v0.12.0, recalculees localement
-# avec sha256sum sur les deux archives. Une archive non conforme fait echouer
-# le build, pas le lint.
+# ARG SHELLCHECK_VERSION et les deux sommes ci-dessous viennent de la release
+# GitHub koalaman/shellcheck (API `releases/latest`, asset `.digest`), que le
+# rafraichissement mensuel relit (ADR-0070). Une archive non conforme fait
+# echouer le build, pas le lint.
 ARG SHELLCHECK_VERSION=v0.12.0
 ARG SHELLCHECK_SHA256_AMD64=28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
 ARG SHELLCHECK_SHA256_AARCH64=ce1d8583a588c1065afc6808ee2d80746d463228323281e625300b3c5df35491
@@ -68,10 +69,12 @@ RUN set -eux; \
     rm -rf "${sc_archive}" "/tmp/shellcheck-${SHELLCHECK_VERSION}"; \
     shellcheck --version
 
-# Node 22 LTS, epingle par version et somme SHA256 par architecture. Sommes
-# publiees dans https://nodejs.org/dist/v22.24.0/SHASUMS256.txt, consulte le
-# 17/12/2026 (node-v22.24.0-linux-x64.tar.xz et node-v22.24.0-linux-arm64.tar.xz).
-# Une archive non conforme fait echouer le build.
+# Node epingle par version et somme SHA256 par architecture (ARG ci-dessous).
+# Sommes publiees dans https://nodejs.org/dist/v${NODE_VERSION}/SHASUMS256.txt
+# pour node-v${NODE_VERSION}-linux-x64.tar.xz et
+# node-v${NODE_VERSION}-linux-arm64.tar.xz ; le rafraichissement mensuel les
+# relit dans la branche majeure courante (ADR-0070). Une archive non conforme
+# fait echouer le build.
 ARG NODE_VERSION=22.24.0
 ARG NODE_SHA256_AMD64=d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2
 ARG NODE_SHA256_AARCH64=2c80687029b236cb3db838be270e061391b6cee0bf32ac9aa303a3f15c405152
@@ -89,20 +92,18 @@ RUN set -eux; \
     rm -f "${node_archive}"; \
     node --version; npm --version
 
-# Playwright epingle et Chromium avec ses dependances systeme, dans l'image.
+# Playwright et PptxGenJS sont epingles dans opencode_vscode/package.json et
+# package-lock.json (versions exactes et integralite des archives) et installes
+# par `npm ci`. Chromium et ses dependances systeme sont ajoutes dans l'image.
 # Navigateurs sous /opt/ms-playwright (PLAYWRIGHT_BROWSERS_PATH, pose par le
 # wrapper /etc/playwright-capture.sh) ; module resolu depuis /share/opencode/...
-# par un lien /node_modules -> /opt/playwright/node_modules. PptxGenJS (agent
-# atelier, presentations PPTX) est installe dans le meme appel npm et resolu
-# par le meme lien ; version 4.0.1 verifiee sur le registre npm le 18/12/2026.
-# La verification de build part de /tmp (hors /share) et echoue si playwright,
-# PptxGenJS ou Chromium manquent.
-ARG PLAYWRIGHT_VERSION=1.66.0
-ARG PPTXGENJS_VERSION=4.0.1
-# hadolint ignore=DL3008,DL3016
+# par un lien /node_modules -> /opt/playwright/node_modules. La verification
+# de build part de /tmp (hors /share) et echoue si playwright, PptxGenJS ou
+# Chromium manquent.
+COPY package.json package-lock.json /opt/playwright/
+# hadolint ignore=DL3008
 RUN set -eux; \
-    mkdir -p /opt/playwright; \
-    npm install --prefix /opt/playwright --no-audit --no-fund "playwright@${PLAYWRIGHT_VERSION}" "pptxgenjs@${PPTXGENJS_VERSION}"; \
+    npm ci --prefix /opt/playwright --no-audit --no-fund; \
     PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright /opt/playwright/node_modules/.bin/playwright install --with-deps chromium; \
     rm -rf /var/lib/apt/lists/* /root/.npm /root/.cache; \
     ln -s /opt/playwright/node_modules /node_modules; \

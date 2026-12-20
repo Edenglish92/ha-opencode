@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.14.7
+
+- **Politique de mise à jour des composants des apps** : image unique et même
+  version pour les trois apps, une seule cadence mensuelle (`Monthly refresh`)
+  qui porte le bump de version et la section CHANGELOG, la base Debian bookworm
+  re-tirée et **épinglée au digest résolu au build**
+  (`BUILD_FROM=${{ steps.base.outputs.ref }}@${{ steps.base.outputs.digest }}`
+  dans `build.yml`, libellés et provenance inchangés), la réinstallation des
+  paquets apt et le rafraîchissement des épingles avant le bump : Node dans sa
+  branche majeure courante seulement (un saut de majeure reste humain),
+  ShellCheck (tag et sommes des deux archives, alignés sur les trois `version:`
+  de `lint.yml`), Playwright et PptxGenJS (dernières versions stables du
+  registre npm) ; en cas d'échec ou de valeur invalide, avertissement et épingle
+  inchangée, le bump mensuel n'échoue pas. Playwright et PptxGenJS passent par
+  `opencode_vscode/package.json` + `package-lock.json` et `npm ci` (plus
+  d'`ARG` de version npm dans le Dockerfile). La PR passe par la chaîne
+  ADR-0016 et la section CHANGELOG cite les deux records. ADR: 0016, 0070.
+- **Contrôle CI des épingles** : `scripts/check-pins.sh`, appelé dans le job
+  `versions` de `lint.yml`, vérifie hors ligne que le tag ShellCheck du
+  Dockerfile égale les trois `version:` de `lint.yml`, que `package.json` et
+  `package-lock.json` existent, portent des versions exactes sans `^`/`~` et
+  que le lock correspond à `package.json`. ADR: 0070.
+- **Scan de vulnérabilités hebdomadaire** : `.github/workflows/vuln-scan.yml`
+  (cron jeudi `41 5 * * 4` + `workflow_dispatch`, `contents: read`) installe
+  Trivy épinglé par `TRIVY_VERSION` (l'archive téléchargée est vérifiée par
+  `sha256sum -c` contre `TRIVY_SHA256`) et scanne les images publiées
+  `amd64-` et `aarch64-opencode-vscode-tunnel:<version>` avec `--image-src
+  remote --ignore-unfixed --severity HIGH,CRITICAL --exit-code 2 --no-progress`
+  ; un code 2 signale des vulnérabilités HIGH/CRITICAL corrigeables et un autre
+  code non nul une erreur d'exécution, tous deux en job rouge, sans aucun
+  correctif automatique ; une image dont le tag de version n'est pas encore publié est signalée en avertissement et sautée, et si aucune image n'a pu être scannée le job échoue avec une erreur explicite. ADR: 0070.
+
 ## 0.14.6
 
 - **Portail famille — suppression de fichiers (membre et admin)** :

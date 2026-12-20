@@ -131,6 +131,9 @@ jobs:
             echo "::error::Cannot resolve the digest of $ref"
             exit 1
           fi
+          # The resolved digest is passed to build-image as ref@digest and
+          # recorded in the labels and provenance (ADR-0070). The builder action
+          # performs the build; nothing here inspects the built base layer.
           echo "Base $ref -> $digest"
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
@@ -159,7 +162,7 @@ jobs:
           version: ${{ needs.init.outputs.version }}
           context: opencode_vscode
           build-args: |
-            BUILD_FROM=ghcr.io/home-assistant/${{ matrix.arch }}-base-debian:bookworm
+            BUILD_FROM=${{ steps.base.outputs.ref }}@${{ steps.base.outputs.digest }}
           cosign: "true"
           labels: |
             org.opencontainers.image.base.name=${{ steps.base.outputs.ref }}
