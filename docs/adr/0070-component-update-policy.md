@@ -166,6 +166,21 @@ library pins and cites both records) and leaves **ADR-0018** unchanged.
   stop all releases including an unrelated fix; the weekly signal plus a manual
   dispatch is the chosen response.
 
+## Amendment (ADR-0071)
+
+- The limit "the GitHub scheduler is best effort (Q-16 …): `workflow_dispatch`
+  is the fallback" is now covered by an automated fallback: two OpenCode
+  `shell` automations (`github-mensuel`, `github-scan`) run
+  `/etc/github-fallback.sh monthly|weekly`, which reads `actions/runs` through
+  `/etc/github-api.sh` and dispatches `maintenance.yml` or `vuln-scan.yml`
+  through the dedicated `/etc/github-dispatch.sh` wrapper only when the window
+  has no run (ADR-0071, `PLAN-ADDON.md` §2.53); `workflow_dispatch` stays the
+  manual path.
+- An urgent `workflow_dispatch` of `Monthly refresh` after the month has already
+  been refreshed passes `force=true` (`maintenance.yml:13-18`, guard
+  `maintenance.yml:449-475`); without it the monthly idempotence guard skips
+  the bump, and a failed history read fails closed.
+
 ## Rollback
 
 Revert `build.yml`, `maintenance.yml`, `lint.yml`, `vuln-scan.yml`,

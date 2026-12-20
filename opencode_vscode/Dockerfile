@@ -99,7 +99,9 @@ RUN set -eux; \
 # wrapper /etc/playwright-capture.sh) ; module resolu depuis /share/opencode/...
 # par un lien /node_modules -> /opt/playwright/node_modules. La verification
 # de build part de /tmp (hors /share) et echoue si playwright, PptxGenJS ou
-# Chromium manquent.
+# Chromium manquent ; elle genere aussi une diapositive texte + image PNG
+# base64 pour couvrir le chemin image (celui qu'un futur pptxgenjs pourrait
+# faire passer par image-size, ADR-0072).
 COPY package.json package-lock.json /opt/playwright/
 # hadolint ignore=DL3008
 RUN set -eux; \
@@ -116,6 +118,7 @@ RUN set -eux; \
       "const pptx = new PptxGenJS();" \
       "const slide = pptx.addSlide();" \
       "slide.addText('ok', { x: 1, y: 1, w: 2, h: 1 });" \
+      "slide.addImage({ data: 'image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2n2sAAAAASUVORK5CYII=', x: 3, y: 1, w: 1, h: 1 });" \
       "await pptx.writeFile({ fileName: '/tmp/check-pptxgenjs.pptx' });" \
       "if (!fs.existsSync('/tmp/check-pptxgenjs.pptx') || fs.statSync('/tmp/check-pptxgenjs.pptx').size === 0) { console.error('pptxgenjs: fichier vide'); process.exit(1); }" \
       "console.log('playwright OK; chromium ' + p + '; pptxgenjs OK');" \
@@ -137,6 +140,8 @@ COPY config/memory-writer-agent.json /etc/memory-writer-agent.json
 COPY config/playwright-agent.json /etc/playwright-agent.json
 COPY config/atelier-agent.json /etc/atelier-agent.json
 COPY github-api.sh /etc/github-api.sh
+COPY github-dispatch.sh /etc/github-dispatch.sh
+COPY github-fallback.sh /etc/github-fallback.sh
 COPY git-writer.sh /etc/git-writer.sh
 COPY memory-writer.sh /etc/memory-writer.sh
 COPY playwright-capture.sh /etc/playwright-capture.sh
@@ -155,6 +160,9 @@ COPY review-gate.sh /etc/review-gate.sh
 COPY review-gate-risks.txt /etc/review-gate-risks.txt
 COPY review-gate-docs-prompt.txt /etc/review-gate-docs-prompt.txt
 COPY run.sh /run.sh
-RUN chmod +x /run.sh /etc/git-writer.sh /etc/memory-writer.sh /etc/github-api.sh /etc/playwright-capture.sh /etc/review-gate.sh /etc/atelier-create.sh /etc/atelier-web.sh
+RUN bash -n /etc/github-api.sh \
+    && bash -n /etc/github-dispatch.sh \
+    && bash -n /etc/github-fallback.sh
+RUN chmod +x /run.sh /etc/git-writer.sh /etc/memory-writer.sh /etc/github-api.sh /etc/github-dispatch.sh /etc/github-fallback.sh /etc/playwright-capture.sh /etc/review-gate.sh /etc/atelier-create.sh /etc/atelier-web.sh
 
 CMD ["/run.sh"]
