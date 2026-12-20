@@ -113,6 +113,37 @@
         continue;
       }
 
+      // Barre ~~texte~~.
+      if (ch === '~' && text.charAt(i + 1) === '~') {
+        var strikeClose = -1;
+        var strikeSearch = i + 2;
+        while (strikeSearch < length) {
+          var foundStrike = text.indexOf('~~', strikeSearch);
+          if (foundStrike === -1) break;
+          if (text.charAt(foundStrike - 1) === '\\') {
+            strikeSearch = foundStrike + 2;
+            continue;
+          }
+          if (foundStrike > i + 2) {
+            strikeClose = foundStrike;
+            break;
+          }
+          strikeSearch = foundStrike + 2;
+        }
+        if (strikeClose !== -1) {
+          flush();
+          nodes.push({
+            type: 'strike',
+            children: parseInline(text.slice(i + 2, strikeClose), inlineDepth + 1),
+          });
+          i = strikeClose + 2;
+          continue;
+        }
+        buffer += '~~';
+        i += 2;
+        continue;
+      }
+
       // Gras / italique **, __, *, _.
       if (ch === '*' || ch === '_') {
         var strong = text.charAt(i + 1) === ch;
@@ -192,6 +223,57 @@
   var UL_RE = /^ {0,3}[-*+]\s+(.*)$/;
   var OL_RE = /^ {0,3}(\d{1,9})[.)]\s+(.*)$/;
   var QUOTE_RE = /^ {0,3}>\s?(.*)$/;
+  var MAX_TABLE_COLUMNS = 8;
+  var TABLE_SEP_CELL_RE = /^:?-{3,}:?$/;
+
+  function splitTableRow(line) {
+    var trimmed = String(line == null ? '' : line).trim();
+    if (trimmed.charAt(0) === '|') trimmed = trimmed.slice(1);
+    if (
+      trimmed.length > 0 &&
+      trimmed.charAt(trimmed.length - 1) === '|' &&
+      trimmed.charAt(trimmed.length - 2) !== '\\'
+    ) {
+      trimmed = trimmed.slice(0, -1);
+    }
+    var cells = [];
+    var buffer = '';
+    for (var i = 0; i < trimmed.length; i += 1) {
+      var ch = trimmed.charAt(i);
+      if (ch === '\\' && i + 1 < trimmed.length && trimmed.charAt(i + 1) === '|') {
+        buffer += '\\|';
+        i += 1;
+        continue;
+      }
+      if (ch === '|') {
+        cells.push(buffer.trim());
+        buffer = '';
+        continue;
+      }
+      buffer += ch;
+    }
+    cells.push(buffer.trim());
+    return cells;
+  }
+
+  function isTableSeparator(line) {
+    if (String(line == null ? '' : line).indexOf('|') === -1) return false;
+    var cells = splitTableRow(line);
+    if (cells.length === 0) return false;
+    for (var i = 0; i < cells.length; i += 1) {
+      if (!TABLE_SEP_CELL_RE.test(cells[i])) return false;
+    }
+    return true;
+  }
+
+  function isTableStartAt(lines, index) {
+    if (index + 1 >= lines.length) return false;
+    if (String(lines[index] == null ? '' : lines[index]).indexOf('|') === -1) return false;
+    if (!isTableSeparator(lines[index + 1])) return false;
+    var headerCells = splitTableRow(lines[index]);
+    var sepCells = splitTableRow(lines[index + 1]);
+    return headerCells.length > 0 && headerCells.length === sepCells.length;
+  }
 
   function isBlockStart(line) {
     return (
@@ -270,6 +352,31 @@
         continue;
       }
 
+      if (isTableStartAt(lines, i)) {
+        var headerCells = splitTableRow(line);
+        var columnCount = Math.min(headerCells.length, MAX_TABLE_COLUMNS);
+        i += 2;
+        var tableRows = [];
+        while (i < lines.length && lines[i].trim() && lines[i].indexOf('|') !== -1) {
+          var rowCells = splitTableRow(lines[i]);
+          var normalized = [];
+          for (var c = 0; c < columnCount; c += 1) {
+            normalized.push({ inline: parseInline(rowCells[c] || '') });
+          }
+          tableRows.push(normalized);
+          i += 1;
+        }
+        blocks.push({
+          type: 'table',
+          columns: columnCount,
+          header: headerCells.slice(0, columnCount).map(function (cell) {
+            return { inline: parseInline(cell) };
+          }),
+          rows: tableRows,
+        });
+        continue;
+      }
+
       if (blockDepth < MAX_BLOCK_DEPTH && QUOTE_RE.test(line)) {
         var quoteLines = [];
         while (i < lines.length) {
@@ -332,6 +439,7 @@
       while (
         i < lines.length &&
         lines[i].trim() &&
+        !isTableStartAt(lines, i) &&
         (!isBlockStart(lines[i]) || (quoteAtLimit && QUOTE_RE.test(lines[i])))
       ) {
         paraLines.push(lines[i]);
@@ -369,8 +477,10 @@
         parent.appendChild(code);
         return;
       }
-      if (node.type === 'strong' || node.type === 'em') {
-        var el = doc.createElement(node.type === 'strong' ? 'strong' : 'em');
+      if (node.type === 'strong' || node.type === 'em' || node.type === 'strike') {
+        var el = doc.createElement(
+          node.type === 'strong' ? 'strong' : node.type === 'em' ? 'em' : 'del',
+        );
         appendInline(doc, el, node.children || []);
         parent.appendChild(el);
         return;
@@ -402,10 +512,41 @@
       var pre = doc.createElement('pre');
       pre.className = 'code-block';
       var code = doc.createElement('code');
-      if (block.lang) code.setAttribute('data-lang', block.lang);
+      if (block.lang) {
+        pre.setAttribute('data-lang', block.lang);
+        code.setAttribute('data-lang', block.lang);
+        code.className = 'language-' + block.lang;
+      }
       code.textContent = block.text;
       pre.appendChild(code);
       return pre;
+    }
+    if (block.type === 'table') {
+      var tableWrap = doc.createElement('div');
+      tableWrap.className = 'table-wrap';
+      var table = doc.createElement('table');
+      var thead = doc.createElement('thead');
+      var headRow = doc.createElement('tr');
+      (block.header || []).forEach(function (cell) {
+        var th = doc.createElement('th');
+        appendInline(doc, th, (cell && cell.inline) || []);
+        headRow.appendChild(th);
+      });
+      thead.appendChild(headRow);
+      table.appendChild(thead);
+      var tbody = doc.createElement('tbody');
+      (block.rows || []).forEach(function (row) {
+        var tr = doc.createElement('tr');
+        (row || []).forEach(function (cell) {
+          var td = doc.createElement('td');
+          appendInline(doc, td, (cell && cell.inline) || []);
+          tr.appendChild(td);
+        });
+        tbody.appendChild(tr);
+      });
+      table.appendChild(tbody);
+      tableWrap.appendChild(table);
+      return tableWrap;
     }
     if (block.type === 'hr') {
       return doc.createElement('hr');

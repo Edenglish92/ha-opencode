@@ -8,7 +8,7 @@
 ## Context
 
 History reload and hydration from OpenCode (ADR-0057) rely on
-`extractOpencodeMessages` (`opencode_vscode/family-portal.mjs:526-555`). On
+`extractOpencodeMessages` (`opencode_vscode/family-portal.mjs:527-556`). On
 OpenCode 2.6.4, a `user` message returned by
 `GET /api/session/<id>/message?order=desc&limit=50` carries its text in a flat
 field, `{"type":"user","text":"…"}`, with no `content` and no `parts`; an
@@ -16,27 +16,27 @@ field, `{"type":"user","text":"…"}`, with no `content` and no `parts`; an
 The extraction only read `content`/`parts` text entries, so every hydrated
 `user` message was dropped: a reopened thread showed only the assistant side,
 or nothing for a single-turn thread. The no-reply detection introduced in
-0.13.3 (`messagesAwaitAssistantReply`, `580-584`; `NO_REPLY_WARNING`,
-`576-577`) also saw no `user` message at all and could not warn about a thread
+0.13.3 (`messagesAwaitAssistantReply`, `581-585`; `NO_REPLY_WARNING`,
+`577-578`) also saw no `user` message at all and could not warn about a thread
 ending on an unanswered question.
 
 ## Decision
 
-`extractOpencodeMessages` (`526-555`) determines the role from
-`message.role ?? message.type ?? message.info?.role` (`536-537`), joins the
+`extractOpencodeMessages` (`527-556`) determines the role from
+`message.role ?? message.type ?? message.info?.role` (`537-538`), joins the
 `type === "text"` parts of `content` or `parts` when one of them is an array
-(`539-548`), and, when that yields no text, falls back to `message.text` if it
-is a string (`551`). The result is trimmed and empty messages are skipped
-(`548,551-552`), and the `{role, text}` output in chronological order
-(`order=desc` reversed, `532`) is unchanged.
+(`540-549`), and, when that yields no text, falls back to `message.text` if it
+is a string (`552`). The result is trimmed and empty messages are skipped
+(`549,552-553`), and the `{role, text}` output in chronological order
+(`order=desc` reversed, `533`) is unchanged.
 
-Because `messagesAwaitAssistantReply` (`580-584`) and
-`messagesHaveAssistantReply` (`557-572`) work on that normalised list, a
+Because `messagesAwaitAssistantReply` (`581-585`) and
+`messagesHaveAssistantReply` (`558-573`) work on that normalised list, a
 hydrated thread whose only fetched message is a flat-text `user` message now
-sets `NO_REPLY_WARNING` (`hydrateThreadHistory`, `2876-2885`), and a thread with
-an assistant reply after the user message sets no warning (`2807-2815`).
+sets `NO_REPLY_WARNING` (`hydrateThreadHistory`, `2894-2903`), and a thread with
+an assistant reply after the user message sets no warning (`2825-2833`).
 
-Three tests in `scripts/test-family-portal.mjs:4794-4865` use the real 2.6.4
+Three tests in `scripts/test-family-portal.mjs:4818-4889` use the real 2.6.4
 shapes: flat-text `user` plus `content` `assistant` hydrates to
 `[user, assistant]`; flat-text `user` alone hydrates to `[user]` with the
 no-reply warning; a flat-text `user` followed by an assistant reply carries no
@@ -48,7 +48,7 @@ warning.
   keep working with the existing `content`/`parts` assistant shape.
 - The no-reply warning and recovery paths (ADR-0058) now detect a thread ending
   on an unanswered flat-text `user` message.
-- Admin thread views reading through `fetchOpencodeMessages` (`4504-4508`)
+- Admin thread views reading through `fetchOpencodeMessages` (`4522-4526`)
   benefit from the same extraction.
 - No API, schema or persisted-state change: the extraction remains server-side.
 

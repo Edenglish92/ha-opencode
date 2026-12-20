@@ -12,6 +12,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
 
 import {
   createPortal,
@@ -2043,6 +2044,8 @@ test('galerie par personne : membre limite a son dossier, admin tous les comptes
     assert.ok(adminPage.text.includes('secret.png'));
     assert.ok(adminPage.text.includes('Lea'));
     assert.ok(adminPage.text.includes('Tom'));
+    assert.ok(adminPage.text.includes('alt="Aperçu de photo.png"'), 'alt admin coherent');
+    assert.ok(adminPage.text.includes('title="Aperçu de photo.png"'));
     assert.ok(!adminPage.text.includes('.atelier-request.json'));
 
     const adminLea = await admin.get('/api/admin/files/lea');
@@ -2144,6 +2147,7 @@ test('PWA : manifest, service worker et icones publics sans session', async () =
     assert.match(sw.headers.get('content-type'), /^application\/javascript/);
     assert.equal(sw.headers.get('x-content-type-options'), 'nosniff');
     assert.ok(sw.text.includes('/static/app.css'));
+    assert.ok(sw.text.includes('/static/theme.js'));
     assert.ok(sw.text.includes('/static/app.js'));
     assert.ok(sw.text.includes('/static/icon-192.png'));
     assert.ok(sw.text.includes('/static/icon-512.png'));
@@ -2263,6 +2267,7 @@ test('PWA : manifest, service worker et icones publics sans session', async () =
     assert.equal(addAllCalls.length, 2);
     assert.deepEqual(addAllCalls[1], [
       '/static/app.css',
+      '/static/theme.js',
       '/static/markdown.js',
       '/static/app.js',
       '/static/pwa.js',
@@ -2360,9 +2365,10 @@ test('PWA : manifest, service worker et icones publics sans session', async () =
     assert.equal(notOkApp.result.body, 'network-500');
     assert.equal(cacheStore.get('http://portal.test/static/app.js'), cachedBeforeNotOk);
 
-    // app.css et pwa.js aussi network-first et mis en cache.
+    // app.css, theme.js et pwa.js aussi network-first et mis en cache.
     for (const [asset, label] of [
       ['/static/app.css', 'css'],
+      ['/static/theme.js', 'theme'],
       ['/static/pwa.js', 'pwa'],
     ]) {
       networkPayload = label;
@@ -2386,6 +2392,15 @@ test('PWA : manifest, service worker et icones publics sans session', async () =
     assert.match(loginPage.text, /<link rel="manifest" href="\/manifest.webmanifest">/);
     assert.match(loginPage.text, /<meta name="theme-color" content="#2563eb">/);
     assert.ok(loginPage.text.includes('<script src="/static/pwa.js" defer></script>'));
+    // Pages non connectees : menu Theme present, theme.js avant app.css, pas d'inline.
+    assert.match(loginPage.text, /<header class="bar">[\s\S]*?data-theme-option="dark"/);
+    assert.ok(loginPage.text.includes('data-accent-option="violet"'));
+    assert.ok(
+      loginPage.text.indexOf('<script src="/static/theme.js"></script>') <
+        loginPage.text.indexOf('<link rel="stylesheet" href="/static/app.css">'),
+      'theme.js avant app.css sur /login',
+    );
+    assert.ok(!/<script(?![^>]*\bsrc=)[^>]*>/i.test(loginPage.text), 'aucun script inline sur /login');
     const pwaJs = await anon.get('/static/pwa.js');
     assert.equal(pwaJs.status, 200);
     assert.match(pwaJs.headers.get('content-type'), /javascript/);
@@ -3044,6 +3059,15 @@ test('discussions : isolation entre membres, admin voit tout, jamais d id OpenCo
     assert.ok(adminLeaThread.text.includes('Message de Lea'));
     assert.ok(!/ses_test_/.test(adminLeaThread.text));
     assert.ok(!adminLeaThread.text.includes('<textarea'));
+    assert.ok(
+      adminLeaThread.text.includes('class="messages admin-thread-messages"'),
+      'detail admin : conteneur de conversation',
+    );
+    assert.match(adminLeaThread.text, /<time datetime="[^"]+">[^<]+<\/time>/, 'date/heure du fil');
+    assert.ok(adminLeaThread.text.includes('class="msg-bubble"'), 'bulles de conversation admin');
+    assert.ok(adminLeaThread.text.includes('class="role">Atelier'), 'role assistant admin');
+    assert.ok(adminLeaThread.text.includes('class="role">Vous'), 'role utilisateur admin');
+    assert.ok(!adminLeaThread.text.includes('copy-btn'), 'aucun bouton Copier inerte en lecture seule');
     const adminTomThread = await admin.get(`/admin/sessions/tom/${tomThread.id}`);
     assert.equal(adminTomThread.status, 200);
     assert.ok(adminTomThread.text.includes('Reponse Tom'));
@@ -5712,12 +5736,51 @@ test('UI phase 1 : /app moderne, themes, Markdown statique, CSP et manifest sync
     assert.ok(appJs.text.includes('textContent'));
     assert.ok(appJs.text.includes('updateTyping'));
     assert.ok(app.text.includes("L'atelier travaille…"));
+    assert.ok(app.text.includes('aria-label="Joindre un fichier"'), 'label Joindre accessible');
+
+    // Phase 2 : #messages muet (role log sans aria-live), annonceur dedie,
+    // toasts avec role=status et modale decrite.
+    const messagesTagMatch = app.text.match(/<div id="messages"[^>]*>/);
+    assert.ok(messagesTagMatch, 'balise #messages presente');
+    assert.match(messagesTagMatch[0], /role="log"/);
+    assert.match(messagesTagMatch[0], /aria-live="off"/, 'role log neutralise par aria-live=off');
+    assert.ok(
+      !/aria-live="(?:polite|assertive)"/.test(messagesTagMatch[0]),
+      'aucune annonce live sur #messages',
+    );
+    assert.match(
+      app.text,
+      /<div id="live-announcer" class="sr-only" aria-live="polite" aria-atomic="true"><\/div>/,
+    );
+    assert.match(
+      app.text,
+      /<div id="toasts" class="toasts" role="status" aria-live="polite" aria-atomic="false"><\/div>/,
+    );
+    assert.match(
+      app.text,
+      /<div id="confirm-dialog"[^>]*aria-labelledby="confirm-title" aria-describedby="confirm-text"/,
+    );
+    assert.match(app.text, /<p id="confirm-text"/);
+
+    // theme.js charge dans le <head> avant app.css, sans defer.
+    const themeIndex = app.text.indexOf('<script src="/static/theme.js"></script>');
+    const cssIndex = app.text.indexOf('<link rel="stylesheet" href="/static/app.css">');
+    assert.ok(themeIndex > 0, 'theme.js charge sans defer');
+    assert.ok(cssIndex > themeIndex, 'theme.js charge avant app.css');
+    assert.match(app.text, /<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">/);
+
+    const themeJs = await admin.get('/static/theme.js');
+    assert.equal(themeJs.status, 200);
+    assert.match(themeJs.headers.get('content-type'), /javascript/);
+    assert.equal(themeJs.headers.get('x-content-type-options'), 'nosniff');
+    assert.ok(themeJs.text.includes('localStorage'));
+    assert.ok(themeJs.text.includes('theme-color'));
+    assert.ok(themeJs.text.includes('data-theme'));
 
     const pwaJs = await admin.get('/static/pwa.js');
     assert.equal(pwaJs.status, 200);
-    assert.ok(pwaJs.text.includes('localStorage'));
-    assert.ok(pwaJs.text.includes('theme-color'));
-    assert.ok(pwaJs.text.includes('data-theme'));
+    assert.ok(pwaJs.text.includes('AtelierThemeCore'), 'pwa.js partage la logique de theme.js');
+    assert.ok(!pwaJs.text.includes('THEME_COLORS'), 'pwa.js ne duplique pas la table de couleurs');
 
     const css = await admin.get('/static/app.css');
     assert.equal(css.status, 200);
@@ -6085,4 +6148,741 @@ test('OpenCode : une lecture response.text en BodyTimeoutError est classe timeou
     globalThis.fetch = originalFetch;
     await harness.close();
   }
+});
+
+// ---------------------------------------------------------------------------
+// 22. Accessibilite et polissage du portail (0.14.2)
+// ---------------------------------------------------------------------------
+
+const PORTAL_STATIC_DIR = path.join(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '..',
+  'opencode_vscode',
+  'family-portal',
+);
+
+function parseRootVars(cssText) {
+  const clean = cssText.replace(/\/\*[\s\S]*?\*\//g, '');
+  const rules = new Map();
+  const blockRe = /([^{}]+)\{([^{}]*)\}/g;
+  let block;
+  while ((block = blockRe.exec(clean)) !== null) {
+    const selector = block[1].trim().replace(/\s+/g, ' ');
+    if (!selector.startsWith(':root')) continue;
+    const vars = rules.get(selector) || {};
+    const varRe = /--([a-z0-9-]+)\s*:\s*([^;]+);/g;
+    let item;
+    while ((item = varRe.exec(block[2])) !== null) {
+      vars[`--${item[1]}`] = item[2].trim();
+    }
+    rules.set(selector, vars);
+  }
+  return rules;
+}
+
+function mobileBlockRules(cssText) {
+  const media = cssText.indexOf('@media (max-width: 859px)');
+  assert.ok(media !== -1, 'bloc mobile present');
+  const open = cssText.indexOf('{', media);
+  let depth = 0;
+  let close = -1;
+  for (let i = open; i < cssText.length; i += 1) {
+    if (cssText[i] === '{') depth += 1;
+    else if (cssText[i] === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        close = i;
+        break;
+      }
+    }
+  }
+  assert.ok(close > open, 'bloc mobile ferme');
+  const body = cssText.slice(open + 1, close).replace(/\/\*[\s\S]*?\*\//g, '');
+  const rules = [];
+  const ruleRe = /([^{}]+)\{([^{}]*)\}/g;
+  let match;
+  while ((match = ruleRe.exec(body)) !== null) {
+    rules.push({
+      selectors: match[1]
+        .split(',')
+        .map((item) => item.trim())
+        .filter(Boolean),
+      declarations: match[2],
+    });
+  }
+  return rules;
+}
+
+function assertMobileTapTargets(cssText, selectors) {
+  const rules = mobileBlockRules(cssText);
+  for (const selector of selectors) {
+    const rule = rules.find(
+      (item) =>
+        item.selectors.includes(selector) &&
+        /min-height\s*:\s*44px/.test(item.declarations) &&
+        /min-width\s*:\s*44px/.test(item.declarations),
+    );
+    assert.ok(rule, `cible tactile mobile 44x44 (regle dediee): ${selector}`);
+  }
+}
+
+function extractShowToastCalls(source) {
+  const calls = [];
+  const re = /\bshowToast\(/g;
+  let match;
+  while ((match = re.exec(source)) !== null) {
+    if (source.slice(Math.max(0, match.index - 9), match.index) === 'function ') continue;
+    let i = match.index + match[0].length;
+    let depth = 1;
+    let quote = null;
+    const start = i;
+    for (; i < source.length; i += 1) {
+      const ch = source[i];
+      if (quote) {
+        if (ch === '\\') i += 1;
+        else if (ch === quote) quote = null;
+        continue;
+      }
+      if (ch === "'" || ch === '"' || ch === '`') {
+        quote = ch;
+        continue;
+      }
+      if (ch === '(') depth += 1;
+      else if (ch === ')') {
+        depth -= 1;
+        if (depth === 0) break;
+      }
+    }
+    calls.push(source.slice(start, i).replace(/\s+/g, ' ').trim());
+  }
+  return calls;
+}
+
+function resolveVars(rules, selectors) {
+  const out = {};
+  for (const selector of selectors) Object.assign(out, rules.get(selector) || {});
+  return out;
+}
+
+function srgbToLinear(channel) {
+  const c = channel / 255;
+  return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+function relativeLuminance(hex) {
+  const match = /^#([0-9a-f]{6})$/i.exec(String(hex).trim());
+  assert.ok(match, `couleur hexadecimale attendue: ${hex}`);
+  const value = parseInt(match[1], 16);
+  const r = (value >> 16) & 0xff;
+  const g = (value >> 8) & 0xff;
+  const b = value & 0xff;
+  return (
+    0.2126 * srgbToLinear(r) + 0.7152 * srgbToLinear(g) + 0.0722 * srgbToLinear(b)
+  );
+}
+
+function contrastRatio(foreground, background) {
+  const l1 = relativeLuminance(foreground);
+  const l2 = relativeLuminance(background);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+test('UI 0.14.2 (statique) : contrastes WCAG, regles 44 px mobiles, focus, theme sombre et mouvement reduit', async () => {
+  const cssText = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'app.css'), 'utf8');
+  const rules = parseRootVars(cssText);
+
+  assert.ok(rules.has(':root'), 'bloc :root clair present');
+  assert.ok(rules.has(':root[data-theme="dark"]'), 'bloc :root sombre present');
+  for (const accent of ['violet', 'amber']) {
+    assert.ok(rules.has(`:root[data-accent="${accent}"]`), `accent clair ${accent}`);
+    assert.ok(
+      rules.has(`:root[data-theme="dark"][data-accent="${accent}"]`),
+      `accent sombre explicite ${accent}`,
+    );
+    assert.ok(
+      rules.has(`:root:not([data-theme])[data-accent="${accent}"]`),
+      `accent sombre systeme ${accent}`,
+    );
+  }
+
+  const accentSelectors = {
+    blue: [],
+    violet: [':root[data-accent="violet"]'],
+    amber: [':root[data-accent="amber"]'],
+  };
+  const combos = [];
+  for (const accent of ['blue', 'violet', 'amber']) {
+    combos.push([
+      `light/${accent}`,
+      resolveVars(rules, [':root', ...accentSelectors[accent]]),
+    ]);
+    combos.push([
+      `dark/${accent}`,
+      resolveVars(rules, [
+        ':root',
+        ...accentSelectors[accent],
+        ':root[data-theme="dark"]',
+        ...(accent === 'blue' ? [] : [`:root[data-theme="dark"][data-accent="${accent}"]`]),
+      ]),
+    ]);
+  }
+  for (const accent of ['violet', 'amber']) {
+    combos.push([
+      `system-dark/${accent}`,
+      resolveVars(rules, [
+        ':root',
+        ...accentSelectors[accent],
+        ':root:not([data-theme])',
+        `:root:not([data-theme])[data-accent="${accent}"]`,
+      ]),
+    ]);
+  }
+
+  const textPairs = [
+    ['--fg', '--bg'],
+    ['--fg', '--card'],
+    ['--fg', '--bg-elev'],
+    ['--fg', '--accent-soft'],
+    ['--accent', '--bg'],
+    ['--accent', '--card'],
+    ['--accent', '--bg-elev'],
+    ['--muted', '--bg'],
+    ['--muted', '--card'],
+    ['--muted', '--bg-elev'],
+    ['--error', '--bg'],
+    ['--error', '--card'],
+    ['--error', '--bg-elev'],
+    ['--error', '--error-soft'],
+    ['--on-accent', '--accent'],
+    ['--user-fg', '--user-bubble'],
+    ['--on-danger', '--danger-bg'],
+    ['--on-success', '--success-bg'],
+  ];
+
+  for (const [label, vars] of combos) {
+    for (const surface of ['--card', '--bg-elev']) {
+      const ratio = contrastRatio(vars['--border-strong'], vars[surface]);
+      assert.ok(
+        ratio >= 3,
+        `${label}: --border-strong sur ${surface} = ${ratio.toFixed(2)} (< 3)`,
+      );
+    }
+    for (const [fg, bg] of textPairs) {
+      const ratio = contrastRatio(vars[fg], vars[bg]);
+      assert.ok(ratio >= 4.5, `${label}: ${fg} sur ${bg} = ${ratio.toFixed(2)} (< 4.5)`);
+    }
+  }
+
+  // Focus visible : plus de outline:none sur le composer, focus sur le label Joindre.
+  assert.ok(
+    !/\.composer\s+textarea:focus\s*\{[^}]*outline\s*:\s*none/.test(cssText),
+    'le textarea du composer ne masque plus son focus',
+  );
+  assert.ok(
+    cssText.includes('#attach-input:focus-visible + .attach-label'),
+    'focus visible sur le label Joindre',
+  );
+
+  // Mouvement reduit : animation supprimee explicitement.
+  const reduceBlock = cssText.slice(
+    cssText.indexOf('@media (prefers-reduced-motion: reduce)'),
+  );
+  assert.ok(reduceBlock.includes('.icon-btn.is-refreshing .icon'), 'spinner refresh neutralise');
+  assert.ok(/animation\s*:\s*none\s*!important/.test(reduceBlock), 'animation: none !important');
+
+  // Cibles tactiles mobiles sous 860 px : chaque selecteur liste doit etre
+  // present dans une regle du bloc mobile avec min-height ET min-width 44px.
+  assertMobileTapTargets(cssText, [
+    '.thread-action',
+    '.thread-open',
+    '.theme-options button',
+    '.copy-btn',
+    '.code-copy',
+    '.attach-remove',
+    '.attach-label',
+    '.bar nav a',
+    '.bar nav button',
+    '.theme-menu summary',
+    '.suggestion',
+    'button.linklike',
+    '.new-thread',
+    '.send-btn',
+    '.icon-btn',
+    '.action button',
+    'label.check',
+    'td.actions a',
+    'button',
+    'main p a',
+    '.file-name',
+    '.thread-admin-item a',
+  ]);
+  const mobileRules = mobileBlockRules(cssText);
+  assert.ok(
+    mobileRules.some(
+      (rule) =>
+        rule.selectors.includes('input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"])') &&
+        /min-height\s*:\s*44px/.test(rule.declarations),
+    ),
+    'champs de saisie mobiles a minima 44px de haut',
+  );
+
+  // Layout chat en flex : plus de hauteur calc(100dvh - ...) et safe-area en haut.
+  assert.ok(!/\.chat-shell\s*\{[^}]*calc\(100d?vh\s*-/.test(cssText), 'chat-shell sans hauteur calc');
+  assert.ok(!/calc\(100d?vh\s*-/.test(cssText), 'aucune hauteur calc(100dvh - ...) restante');
+  assert.ok(cssText.includes('env(safe-area-inset-top)'), 'marge safe-area en haut');
+  assert.ok(cssText.includes('env(safe-area-inset-bottom)'), 'safe-area bas conservee');
+
+  // Contraste non textuel applique aux contours porteurs de sens.
+  assert.match(
+    cssText,
+    /input\[type="text"\][^{]*\{[^}]*border:\s*1px solid var\(--border-strong\)/,
+    'champs avec --border-strong',
+  );
+  assert.match(cssText, /\.composer-box\s*\{[^}]*border:\s*1px solid var\(--border-strong\)/);
+  assert.match(cssText, /button\.ghost\s*\{[^}]*border:\s*1px solid var\(--border-strong\)/);
+  assert.match(cssText, /button\.linklike\s*\{[^}]*border:\s*1px solid var\(--border-strong\)/);
+
+  // theme.js sans dependance et charge avant app.css, pwa.js partage sa logique.
+  const themeJs = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'theme.js'), 'utf8');
+  assert.ok(themeJs.includes('AtelierThemeCore'));
+  assert.ok(!/\bimport\s|\brequire\s*\(/.test(themeJs), 'theme.js sans dependance');
+  const pwaJs = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'pwa.js'), 'utf8');
+  assert.ok(pwaJs.includes('AtelierThemeCore'));
+  const swJs = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'sw.js'), 'utf8');
+  assert.match(swJs, /const CACHE_NAME = 'atelier-static-v4'/);
+  assert.ok(swJs.includes('/static/theme.js'));
+});
+
+test('UI 0.14.2 phase 2 (statique) : tiroir inerte, modale, toasts, hors-ligne, annonceur et copie', () => {
+  const appSource = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'app.js'), 'utf8');
+  const cssText = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'app.css'), 'utf8');
+
+  // 1. Tiroir mobile : inert, focus initial, piege Tab factorise, restitution.
+  assert.match(
+    appSource,
+    /function setInert\(node, value\) \{[\s\S]*?node\.setAttribute\('inert', ''\);[\s\S]*?node\.removeAttribute\('inert'\);/,
+  );
+  const syncStart = appSource.indexOf('function syncOverlayInert()');
+  const syncEnd = appSource.indexOf('\n    function detachToast(', syncStart);
+  const syncBody = appSource.slice(syncStart, syncEnd);
+  assert.match(syncBody, /var modalOpen = Boolean\(confirmDialog && !confirmDialog\.hidden\);/);
+  assert.match(syncBody, /var drawerOpen = chat\.classList\.contains\('drawer-open'\);/);
+  assert.match(syncBody, /setInert\(chatMain, modalOpen \|\| drawerOpen\);/);
+  assert.match(syncBody, /setInert\(threadsPanel, modalOpen\);/);
+  assert.match(syncBody, /setInert\(barEl, modalOpen\);/);
+  assert.match(syncBody, /document\.body\.classList\.toggle\('modal-open', modalOpen\)/);
+
+  const openStart = appSource.indexOf('function openDrawer()');
+  const openEnd = appSource.indexOf('\n    function closeDrawer(', openStart);
+  const openBody = appSource.slice(openStart, openEnd);
+  assert.match(openBody, /syncOverlayInert\(\);/);
+  assert.match(openBody, /focusableElements\(threadsPanel\)/);
+  assert.match(openBody, /var target = drawerClose \|\| focusables\[0\] \|\| null;/);
+  assert.match(openBody, /target\.focus\(\);/);
+
+  const closeStart = appSource.indexOf('function closeDrawer(');
+  const closeEnd = appSource.indexOf('\n    function isNearBottom(', closeStart);
+  const closeBody = appSource.slice(closeStart, closeEnd);
+  assert.match(closeBody, /var wasOpen = chat\.classList\.contains\('drawer-open'\);/);
+  assert.match(closeBody, /syncOverlayInert\(\);/);
+  assert.match(closeBody, /drawerToggle\.focus\(\);/);
+  assert.match(closeBody, /restoreFocus !== false/);
+
+  assert.match(appSource, /function focusableElements\(container\)/);
+  assert.match(appSource, /function trapFocus\(container, event\)/);
+  assert.match(appSource, /function trapConfirmFocus\(event\) \{[\s\S]*?trapFocus\(confirmDialog, event\);/);
+  assert.match(appSource, /function trapDrawerFocus\(event\) \{[\s\S]*?trapFocus\(threadsPanel, event\);/);
+  assert.match(appSource, /trapConfirmFocus\(event\);/);
+  assert.match(appSource, /trapDrawerFocus\(event\)/);
+  assert.match(appSource, /window\.matchMedia\('\(min-width: 860px\)'\)/);
+  assert.match(appSource, /function handleDesktopQuery\(\) \{[\s\S]*?closeDrawer\(false\);/);
+  assert.match(appSource, /desktopQuery\.addEventListener\('change', handleDesktopQuery\)/);
+
+  // 2. Modale : inert au reste de l'interface, verrou de scroll, focus conserve.
+  const askStart = appSource.indexOf('function askConfirm(message)');
+  const askEnd = appSource.indexOf('\n    function focusableElements(', askStart);
+  const askBody = appSource.slice(askStart, askEnd);
+  assert.match(askBody, /confirmDialog\.hidden = false;\s*syncOverlayInert\(\);/);
+  assert.match(askBody, /confirmCancel\.focus\(\);/);
+  const settleStart = appSource.indexOf('function settleConfirm(value)');
+  const settleEnd = appSource.indexOf('\n    function askConfirm(', settleStart);
+  const settleBody = appSource.slice(settleStart, settleEnd);
+  assert.match(settleBody, /confirmDialog\.hidden = true;\s*syncOverlayInert\(\);/);
+  assert.match(settleBody, /trigger\.focus\(\);/);
+  assert.match(cssText, /body\.modal-open\s*\{[^}]*overflow:\s*hidden/);
+
+  // 3. Toasts : max 3, bouton Fermer accessible, pause/reprise.
+  assert.match(appSource, /var MAX_TOASTS = 3;/);
+  assert.match(appSource, /var TOAST_DURATION_MS = 4200;/);
+  assert.match(
+    appSource,
+    /while \(toastsEl\.children\.length >= MAX_TOASTS\) \{\s*detachToast\(toastsEl\.firstElementChild\);/,
+  );
+  assert.match(appSource, /close\.setAttribute\('aria-label', 'Fermer la notification'\);/);
+  assert.match(appSource, /close\.addEventListener\('click', function \(\)/);
+  assert.match(appSource, /toast\.addEventListener\('mouseenter', function \(\) \{\s*pauseToast\(toast\);/);
+  assert.match(appSource, /toast\.addEventListener\('mouseleave', function \(\) \{\s*resumeToast\(toast\);/);
+  assert.match(appSource, /toast\.addEventListener\('focusin', function \(\) \{\s*pauseToast\(toast\);/);
+  assert.match(appSource, /toast\.addEventListener\('focusout', function \(event\) \{/);
+  assert.match(appSource, /function pauseToast\(toast\) \{[\s\S]*?window\.clearTimeout\(state\.timer\);/);
+  assert.match(appSource, /function resumeToast\(toast\) \{[\s\S]*?state\.timer = window\.setTimeout\(/);
+  assert.match(cssText, /\.toasts\s*\{[^}]*bottom:\s*calc\(7rem \+ env\(safe-area-inset-bottom\)\)/);
+  assert.match(cssText, /\.toast-close\s*\{/);
+  assertMobileTapTargets(cssText, ['.toast-close']);
+
+  // Hors-ligne : aucun toast, #status (role=status) est le seul canal live.
+  assert.ok(!appSource.includes('offlineToast'), 'aucune reference de toast hors-ligne');
+  assert.ok(!appSource.includes('options.silent'), 'aucun chemin silent dans showToast');
+  assert.match(appSource, /function showToast\(message, kind\) \{/);
+  assert.ok(
+    !appSource.includes("toast.setAttribute('role'"),
+    'pas de role live imbrique dans le conteneur #toasts',
+  );
+  const showOfflineStart = appSource.indexOf('function showOffline()');
+  const showOfflineEnd = appSource.indexOf('\n    function clearOffline(', showOfflineStart);
+  const showOfflineBody = appSource.slice(showOfflineStart, showOfflineEnd);
+  assert.match(
+    showOfflineBody,
+    /setText\(statusEl, 'Connexion perdue, nouvelle tentative…'\);/,
+  );
+  assert.ok(!showOfflineBody.includes('showToast'), 'showOffline ne cree aucun toast');
+  const clearOfflineStart = appSource.indexOf('function clearOffline()');
+  const clearOfflineEnd = appSource.indexOf('\n    function locationThreadId(', clearOfflineStart);
+  const clearOfflineBody = appSource.slice(clearOfflineStart, clearOfflineEnd);
+  assert.match(
+    clearOfflineBody,
+    /if \(statusEl && statusEl\.textContent === 'Connexion perdue, nouvelle tentative…'\) \{\s*setText\(statusEl, 'Prêt\.'\);\s*\}/,
+    'clearOffline remplace le statut hors-ligne sans attendre le prochain poll',
+  );
+  const detachStart = appSource.indexOf('function detachToast(toast)');
+  const detachEnd = appSource.indexOf('\n    function pauseToast(', detachStart);
+  const detachBody = appSource.slice(detachStart, detachEnd);
+  assert.match(detachBody, /window\.clearTimeout\(state\.timer\);/);
+  assert.match(detachBody, /toast\.parentNode\.removeChild\(toast\);/);
+  assert.ok(!detachBody.includes('offlineToast'));
+
+  // 4. Etats : attente, ecritures conditionnelles, hors-ligne unique.
+  assert.match(
+    appSource,
+    /function setText\(node, value\) \{[\s\S]*?if \(node\.textContent !== next\) node\.textContent = next;/,
+  );
+  const renderStateStart = appSource.indexOf('function renderState(data)');
+  const renderStateBody = appSource.slice(
+    renderStateStart,
+    appSource.indexOf('\n    function refreshThreads(', renderStateStart),
+  );
+  assert.match(
+    renderStateBody,
+    /else if \(data\.recovering \|\| awaitingReply\) nextStatus = "Réponse en attente de l'agent…";/,
+  );
+  assert.match(renderStateBody, /setText\(statusEl, nextStatus\);/);
+  assert.match(renderStateBody, /setText\(errorEl, data\.lastError \? String\(data\.lastError\) : ''\);/);
+  assert.match(
+    appSource,
+    /function showOffline\(\) \{\s*if \(offline\) return;[\s\S]*?setText\(statusEl, 'Connexion perdue, nouvelle tentative…'\);\s*\}/,
+  );
+  assert.match(
+    appSource,
+    /function clearOffline\(\) \{\s*offline = false;[\s\S]*?setText\(statusEl, 'Prêt\.'\);/,
+  );
+  const pollStart = appSource.indexOf('function poll()');
+  const pollEnd = appSource.indexOf('\n    function restartPoll(', pollStart);
+  const pollBody = appSource.slice(pollStart, pollEnd);
+  assert.match(pollBody, /\.then\(function \(data\) \{\s*if \(generation !== pollGeneration \|\| threadId !== selectedThreadId\) return;\s*clearOffline\(\);/);
+  const catchIndex = pollBody.indexOf('.catch(function (err)');
+  const catchBody = pollBody.slice(catchIndex, pollBody.indexOf('.finally(', catchIndex));
+  assert.match(
+    catchBody,
+    /if \(generation === pollGeneration && threadId === selectedThreadId\) clearOffline\(\);/,
+    'branche auth : ne leve hors-ligne que pour le fil courant',
+  );
+  assert.match(
+    catchBody,
+    /if \(generation !== pollGeneration \|\| threadId !== selectedThreadId\) return;[\s\S]*?var httpResponse = Boolean\(err && typeof err\.status === 'number'\);\s*if \(httpResponse\) clearOffline\(\);\s*if \(err && err\.status === 404\)/,
+    'garde de generation evaluee avant clearOffline ; toute reponse HTTP (dont 404) leve l etat hors-ligne',
+  );
+  assert.match(catchBody, /if \(!httpResponse\) showOffline\(\);\s*schedule\(4000\);/);
+  assert.equal(
+    (pollBody.match(/showToast\(/g) || []).length,
+    0,
+    'le poll ne spamme pas de toast a chaque tentative',
+  );
+
+  // 6. Pas de double annonce : #error[role=alert] porte seul ces erreurs.
+  // Analyse des vrais appels showToast (mono/multiligne) et de leurs arguments.
+  const toastCalls = extractShowToastCalls(appSource);
+  assert.ok(toastCalls.length > 0, 'des appels showToast ponctuels subsistent');
+  const errorToastCalls = toastCalls.filter((call) => /,\s*'error'\s*,?\s*$/.test(call));
+  assert.ok(errorToastCalls.length > 0);
+  assert.ok(
+    !errorToastCalls.some((call) => /MAX_ATTACHMENTS|pièces jointes maximum par message/.test(call)),
+    'pas de toast error pour le plafond de pieces jointes (texte concatene)',
+  );
+  assert.ok(
+    !errorToastCalls.some((call) => /'Écrivez un message ou joignez un fichier\.'/.test(call)),
+    'pas de toast error pour le message vide',
+  );
+  assert.ok(
+    !errorToastCalls.some((call) => /MAX_MESSAGE_CHARS|Message trop long avec les pièces jointes/.test(call)),
+    'pas de toast error pour le message trop long (texte concatene/multiligne)',
+  );
+  assert.ok(
+    !errorToastCalls.some((call) => /^(?:String\()?err\.message\)?, 'error',?$/.test(call)),
+    'pas de toast error dupliquant err.message (fil ou echec d envoi)',
+  );
+  assert.ok(
+    !errorToastCalls.some((call) => /String\(data\.lastError\)/.test(call)),
+    'pas de toast error dupliquant data.lastError deja dans #error',
+  );
+  assert.ok(
+    !toastCalls.some((call) => /Connexion perdue/.test(call)),
+    'aucun toast hors-ligne (un seul canal live #status)',
+  );
+
+  // 5. Annonceur : nouvelle reponse ou stabilisation finale, texte borne.
+  assert.match(appSource, /var announcerEl = document\.getElementById\('live-announcer'\);/);
+  assert.match(appSource, /var announcementCounter = 0;/);
+  assert.match(appSource, /var lastAnnouncementText = '';/);
+  assert.match(appSource, /function truncateAnnouncement\(text\) \{[\s\S]*?if \(clean\.length > 200\) return clean\.slice\(0, 199\) \+ '…';/);
+  assert.match(
+    appSource,
+    /function nextAnnouncementText\(previous, summary\) \{[\s\S]*?if \(message === previous\) message \+= '\\u200B';[\s\S]*?return message;/,
+    'variation invisible quand deux annonces consecutives sont identiques',
+  );
+  assert.match(
+    appSource,
+    /function announceReply\(text\) \{[\s\S]*?announcementCounter \+= 1;[\s\S]*?var message = nextAnnouncementText\(lastAnnouncementText, summary\);[\s\S]*?lastAnnouncementText = message;[\s\S]*?announcerEl\.replaceChildren\(\);[\s\S]*?node\.setAttribute\('data-announcement', String\(announcementCounter\)\);[\s\S]*?node\.textContent = message;[\s\S]*?announcerEl\.appendChild\(node\);/,
+    'annonce par nouveau noeud + compteur, sans setText deduplicateur',
+  );
+  assert.ok(
+    !/function announceReply\(text\) \{[\s\S]*?setText\(announcerEl/.test(appSource),
+    'announceReply ne depend plus de setText',
+  );
+  // Verification comportementale : deux reponses identiques produisent deux
+  // textes annonces distincts (suffixe invisible alterne).
+  const nextStart = appSource.indexOf('function nextAnnouncementText(previous, summary)');
+  const nextEnd = appSource.indexOf('\n    function announceReply(', nextStart);
+  const nextContext = vm.createContext({});
+  vm.runInContext(
+    `${appSource.slice(nextStart, nextEnd)}\nthis.nextAnnouncementText = nextAnnouncementText;`,
+    nextContext,
+  );
+  const firstAnnouncement = nextContext.nextAnnouncementText('', 'Réponse identique');
+  const secondAnnouncement = nextContext.nextAnnouncementText(firstAnnouncement, 'Réponse identique');
+  const thirdAnnouncement = nextContext.nextAnnouncementText(secondAnnouncement, 'Réponse identique');
+  assert.notEqual(firstAnnouncement, secondAnnouncement, 'annonce 1 et 2 differentes');
+  assert.notEqual(secondAnnouncement, thirdAnnouncement, 'annonce 2 et 3 differentes');
+  assert.equal(firstAnnouncement.replace(/\u200B/g, ''), secondAnnouncement.replace(/\u200B/g, ''));
+  const announceStart = appSource.indexOf('function announceAssistantUpdates(messages, isFinal)');
+  const announceEnd = appSource.indexOf('\n    function resetThreadView(', announceStart);
+  const announceBody = appSource.slice(announceStart, announceEnd);
+  assert.match(announceBody, /if \(announcementGeneration !== viewGeneration\) \{[\s\S]*?return;/);
+  assert.match(announceBody, /if \(!prior\) \{[\s\S]*?announceReply\(entry\.text\);/);
+  assert.match(announceBody, /else if \(isFinal && prior\.spoke !== entry\.text\) \{[\s\S]*?announceReply\(entry\.text\);/);
+  assert.match(
+    renderStateBody,
+    /announceAssistantUpdates\(\s*data\.messages,\s*!busy && !accountBusy && !data\.recovering && !awaitingReply,\s*\);/,
+  );
+  safeSliceCheck: {
+    const renderMessagesStart = appSource.indexOf('function renderMessages(');
+    const renderMessagesEnd = appSource.indexOf('\n    function charLength(', renderMessagesStart);
+    assert.ok(
+      !appSource.slice(renderMessagesStart, renderMessagesEnd).includes('announceReply'),
+      'renderMessages n annonce pas a chaque rendu',
+    );
+  }
+
+  // 6. Copie : repli sur echec de l'API et retrait garanti dans finally.
+  const fallbackStart = appSource.indexOf('function fallbackCopyText(value)');
+  const fallbackEnd = appSource.indexOf('\n  function copyText(', fallbackStart);
+  const fallbackBody = appSource.slice(fallbackStart, fallbackEnd);
+  assert.match(fallbackBody, /finally \{[\s\S]*?document\.body\.removeChild\(area\);[\s\S]*?\}/);
+  assert.match(
+    appSource,
+    /return navigator\.clipboard\.writeText\(value\)\.catch\(function \(\) \{\s*return fallbackCopyText\(value\);\s*\}\);/,
+  );
+});
+
+// ---------------------------------------------------------------------------
+// 23. Markdown : tableaux pipe, barre, langage et echappement hostile (0.14.2)
+// ---------------------------------------------------------------------------
+
+test('Markdown 0.14.2 : tableaux pipe bornes, barre ~~, langage de code et cellules hostiles', () => {
+  const source = fs.readFileSync(
+    new URL('../opencode_vscode/family-portal/markdown.js', import.meta.url),
+    'utf8',
+  );
+  assert.ok(!source.includes('innerHTML'), 'markdown.js sans innerHTML');
+  const context = vm.createContext({});
+  vm.runInContext(source, context, { filename: 'markdown.js' });
+  const md = context.AtelierMarkdown;
+
+  const tableFixture = [
+    '| Nom | Lien | Note |',
+    '| --- | :---: | ---: |',
+    '| **Alice** | [ok](https://example.org/x) | ~~ancien~~ |',
+    '| <img src=x onerror=alert(1)> | <script>alert(1)</script> | [bad](javascript:alert(1)) |',
+  ].join('\n');
+  const tableNodes = md.renderMarkdown(makeFakeDocument(), tableFixture);
+  const tags = collectFakeTags(tableNodes);
+  for (const tag of ['div', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'strong', 'del', 'a']) {
+    assert.ok(tags.includes(tag), `balise table/barre attendue: ${tag}`);
+  }
+  for (const forbidden of ['script', 'img', 'iframe']) {
+    assert.ok(!tags.includes(forbidden), `balise interdite dans une cellule: ${forbidden}`);
+  }
+  let table = null;
+  walkFakeNodes(tableNodes, (node) => {
+    if (node && node.nodeType === 1 && node.tagName === 'table' && !table) table = node;
+  });
+  assert.ok(table, 'table rendue');
+  const thead = table.children.find((child) => child.tagName === 'thead');
+  const tbody = table.children.find((child) => child.tagName === 'tbody');
+  assert.ok(thead && tbody, 'thead et tbody presents');
+  const headerRow = thead.children[0];
+  assert.equal(headerRow.children.length, 3, 'trois colonnes d en-tete');
+  assert.equal(tbody.children.length, 2, 'deux lignes de donnees');
+  assert.equal(tbody.children[0].children.length, 3, 'lignes normalisees a trois colonnes');
+
+  let cellText = collectFakeText(tableNodes);
+  assert.ok(cellText.includes('<img src=x onerror=alert(1)>'), 'balise img conservee en texte');
+  assert.ok(cellText.includes('<script>alert(1)</script>'), 'script conserve en texte');
+  assert.ok(cellText.includes('ancien'), 'texte barre present');
+
+  const anchors = [];
+  walkFakeNodes(tableNodes, (node) => {
+    if (node && node.nodeType === 1 && node.tagName === 'a') anchors.push(node);
+  });
+  assert.ok(anchors.length >= 1, 'lien sur rendu');
+  for (const anchor of anchors) {
+    assert.match(anchor.attributes.href, /^https?:\/\//);
+    assert.equal(anchor.attributes.rel, 'noopener noreferrer');
+  }
+  walkFakeNodes(tableNodes, (node) => {
+    if (!node || node.nodeType !== 1) return;
+    for (const [name, value] of Object.entries(node.attributes || {})) {
+      assert.ok(!/^on/i.test(name), `attribut evenement rendu: ${name}`);
+      assert.ok(!/^\s*javascript:/i.test(String(value)), `URL javascript rendue: ${value}`);
+    }
+  });
+
+  // Colonnes bornees a 8.
+  const wideHeader = Array.from({ length: 15 }, (_, i) => `c${i}`).join(' | ');
+  const wideSep = Array.from({ length: 15 }, () => '---').join(' | ');
+  const wideTable = md.renderMarkdown(
+    makeFakeDocument(),
+    `| ${wideHeader} |\n| ${wideSep} |\n| ${Array.from({ length: 15 }, (_, i) => `v${i}`).join(' | ')} |`,
+  );
+  let thCount = 0;
+  let tdCount = 0;
+  walkFakeNodes(wideTable, (node) => {
+    if (!node || node.nodeType !== 1) return;
+    if (node.tagName === 'th') thCount += 1;
+    if (node.tagName === 'td') tdCount += 1;
+  });
+  assert.equal(thCount, 8, 'colonnes d en-tete bornees a 8');
+  assert.equal(tdCount, 8, 'cellules bornees a 8');
+
+  // Barre et langage de bloc de code.
+  const richNodes = md.renderMarkdown(
+    makeFakeDocument(),
+    '~~texte barre~~ et https://example.org/x\n\n```javascript\nconst x = 1;\n```',
+  );
+  const richTags = collectFakeTags(richNodes);
+  assert.ok(richTags.includes('del'), 'barré rendu en del');
+  let preNode = null;
+  let codeNode = null;
+  walkFakeNodes(richNodes, (node) => {
+    if (!node || node.nodeType !== 1) return;
+    if (node.tagName === 'pre') preNode = node;
+    if (node.tagName === 'code' && node.attributes) codeNode = node;
+  });
+  assert.ok(preNode && preNode.attributes['data-lang'] === 'javascript');
+  assert.ok(codeNode && codeNode.attributes['data-lang'] === 'javascript');
+  assert.equal(codeNode.className, 'language-javascript');
+
+  // Table sans separateur valide : reste un paragraphe, pas de table.
+  const notTable = md.renderMarkdown(makeFakeDocument(), '| a | b |\n| pas un separateur |');
+  assert.ok(!collectFakeTags(notTable).includes('table'));
+});
+
+// ---------------------------------------------------------------------------
+// 24. Finitions UI 0.14.2 (phase 3) : classes, galerie, code, revenir en bas
+// ---------------------------------------------------------------------------
+
+test('UI 0.14.2 phase 3 (statique) : classes CSS, menu anon, galerie, markdown et bouton bas', () => {
+  const cssText = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'app.css'), 'utf8');
+  const appSource = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'app.js'), 'utf8');
+  const portalSource = fs.readFileSync(
+    new URL('../opencode_vscode/family-portal.mjs', import.meta.url),
+    'utf8',
+  );
+  const markdownSource = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'markdown.js'), 'utf8');
+
+  // 12a. .empty, .primary, hierarchie admin, doublon .thread-title supprime.
+  assert.match(cssText, /\.empty\s*\{[^}]*text-align:\s*center/);
+  assert.match(cssText, /\.primary\s*\{[^}]*background:\s*var\(--accent\)/);
+  assert.equal(
+    (cssText.match(/(?:^|\n)\.thread-title\s*\{/g) || []).length,
+    1,
+    'une seule definition de .thread-title',
+  );
+  assert.ok(portalSource.includes('class="ghost">Réinitialiser mot de passe</button>'));
+  assert.ok(portalSource.includes('class="ghost">Réinitialiser MFA</button>'));
+  assert.ok(portalSource.includes('class="ghost">Nouvelle session OpenCode</button>'));
+  assert.ok(portalSource.includes("item.active ? ' class=\"danger\"' : ' class=\"primary\"'"));
+  assert.ok(
+    portalSource.includes('/admin/accounts/${u}/${item.active ? \'disable\' : \'enable\'}'),
+  );
+
+  // 12b. Menu Theme sur les pages non connectees (layout sans compte).
+  assert.match(
+    portalSource,
+    /} else \{\s*header =\s*`<header class="bar">` \+[\s\S]*?\$\{themeMenuHtml\(\)\}<\/nav><\/header>`;/,
+  );
+  assert.ok(portalSource.includes("'theme.js': 'text/javascript; charset=utf-8'"));
+
+  // 12c. Galerie/admin : alt/title identiques, apercus bornes, tuiles harmonisees.
+  assert.match(appSource, /img\.alt = 'Aperçu de ' \+ name;/);
+  assert.match(appSource, /img\.title = 'Aperçu de ' \+ name;/);
+  assert.match(
+    portalSource,
+    /alt="Aperçu de \$\{escapeHtml\(\s*file\.name,\s*\)\}" title="Aperçu de \$\{escapeHtml\(file\.name\)\}"/,
+  );
+  assert.match(cssText, /\.file-preview\s*\{[^}]*max-height:\s*220px/);
+  assert.match(cssText, /\.file-preview\s*\{[^}]*object-fit:\s*cover/);
+  assert.match(cssText, /\.files\s*\{[^}]*display:\s*grid/);
+  assert.match(cssText, /\.file\s*\{[^}]*min-width:\s*0/);
+  assert.match(portalSource, /class="messages admin-thread-messages"/);
+  assert.match(portalSource, /<time datetime="\$\{escapeHtml\(String\(thread\.createdAt\)\)\}"/);
+  assert.ok(!portalSource.includes('copy-btn'), 'pas de bouton Copier cote serveur admin');
+
+  // 13b. Code : langage + place reservee au bouton Copier.
+  assert.match(markdownSource, /pre\.setAttribute\('data-lang', block\.lang\);/);
+  assert.match(markdownSource, /code\.className = 'language-' \+ block\.lang;/);
+  assert.match(cssText, /\.code-wrap pre\s*\{[^}]*padding-right:\s*5\.75rem/);
+  assert.match(cssText, /\.code-wrap pre\[data-lang\]::before\s*\{[^}]*content:\s*attr\(data-lang\)/);
+
+  // 13c. Bouton Revenir en bas.
+  assert.match(portalSource, /id="scroll-bottom" class="scroll-bottom" aria-label="Revenir en bas" title="Revenir en bas" hidden/);
+  assert.ok(portalSource.includes("down: '<path d=\"M12 5v14\"/><path d=\"M19 12l-7 7-7-7\"/>'"));
+  assert.match(
+    portalSource,
+    /id="scroll-bottom"[^>]*>\$\{svgIcon\('down'\)\}<\/button>/,
+  );
+  assert.match(appSource, /function updateScrollBottomButton\(\) \{[\s\S]*?messagesEl\.querySelector\('\.msg'\)[\s\S]*?scrollBottomBtn\.hidden = !\(hasMessages && !isNearBottom\(\)\);/);
+  assert.match(appSource, /function prefersReducedMotion\(\) \{[\s\S]*?prefers-reduced-motion: reduce/);
+  assert.match(appSource, /var behavior = prefersReducedMotion\(\) \? 'auto' : 'smooth';/);
+  assert.match(appSource, /messagesEl\.scrollTo\(\{ top: messagesEl\.scrollHeight, behavior: behavior \}\);/);
+  assert.ok(appSource.includes("scrollBottomBtn.addEventListener('click'"));
+  assert.match(cssText, /\.scroll-bottom\s*\{[^}]*min-width:\s*44px/);
+  assert.match(cssText, /\.scroll-bottom\s*\{[^}]*min-height:\s*44px/);
+  assertMobileTapTargets(cssText, ['.scroll-bottom']);
+
+  // 7a. Menu Theme : focus rendu au summary quand le details se referme.
+  const pwaSource = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'pwa.js'), 'utf8');
+  assert.match(pwaSource, /function restoreThemeMenuFocus\(details\) \{[\s\S]*?var summary = details\.querySelector\('summary'\);[\s\S]*?details\.contains && active && details\.contains\(active\)[\s\S]*?summary\.focus\(\);/);
+  assert.match(pwaSource, /function closeThemeMenu\(details\) \{[\s\S]*?details\.open = false;[\s\S]*?restoreThemeMenuFocus\(details\);/);
+  assert.match(pwaSource, /event\.key !== 'Escape'[\s\S]*?event\.preventDefault\(\);[\s\S]*?closeThemeMenu\(details\);/);
+  assert.match(pwaSource, /details\.theme-menu/);
 });

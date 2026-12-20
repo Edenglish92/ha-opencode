@@ -106,6 +106,7 @@ const STATIC_FILES = {
   'app.css': 'text/css; charset=utf-8',
   'app.js': 'text/javascript; charset=utf-8',
   'markdown.js': 'text/javascript; charset=utf-8',
+  'theme.js': 'text/javascript; charset=utf-8',
   'pwa.js': 'text/javascript; charset=utf-8',
   'icon-192.png': 'image/png',
   'icon-512.png': 'image/png',
@@ -644,6 +645,7 @@ const ICONS = {
     '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/>',
   refresh:
     '<path d="M23 4v6h-6"/><path d="M1 20v-6h6"/><path d="M3.51 9a9 9 0 0114.85-3.36L23 10"/><path d="M1 14l4.64 4.36A9 9 0 0020.49 15"/>',
+  down: '<path d="M12 5v14"/><path d="M19 12l-7 7-7-7"/>',
 };
 
 function svgIcon(name, size = 18) {
@@ -689,18 +691,24 @@ function layout({ title, content, csrf = '', account = null, wide = false }) {
       `<input type="hidden" name="_csrf" value="${escapeHtml(csrf)}">` +
       `<button type="submit" class="linklike">Se déconnecter</button>` +
       `</form>${themeMenuHtml()}</nav></header>`;
+  } else {
+    header =
+      `<header class="bar">` +
+      `<span class="who">Atelier famille</span>` +
+      `<nav>${themeMenuHtml()}</nav></header>`;
   }
   return `<!doctype html>
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#2563eb">
 <title>${escapeHtml(title)} — Atelier famille</title>
 ${meta}
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" type="image/png" href="/static/icon-192.png">
+<script src="/static/theme.js"></script>
 <link rel="stylesheet" href="/static/app.css">
 <script src="/static/pwa.js" defer></script>
 </head>
@@ -892,27 +900,29 @@ function renderAppPage({
 <button type="submit">Enregistrer</button>
 <button type="button" id="rename-cancel" class="ghost">Annuler</button>
 </form>
-<div id="messages" class="messages" aria-live="polite" tabindex="0">${renderMessagesHtml(
+<div id="messages" class="messages" role="log" aria-live="off" tabindex="0">${renderMessagesHtml(
       messages,
       historyUnavailable && !lastError
         ? 'Historique indisponible pour le moment.'
         : 'Aucun message.',
     )}</div>
+<div id="live-announcer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
 <div id="typing" class="typing" role="status" hidden><span class="spinner" aria-hidden="true"></span><span>L'atelier travaille…</span></div>
+<button type="button" id="scroll-bottom" class="scroll-bottom" aria-label="Revenir en bas" title="Revenir en bas" hidden>${svgIcon('down')}</button>
 <p id="error" class="error" role="alert">${lastError ? escapeHtml(lastError) : ''}</p>
 <form id="chat-form" class="composer">
 <ul id="attach-list" class="attach-list" aria-live="polite"></ul>
 <div class="composer-box">
 <input type="file" id="attach-input" name="attachments" class="sr-only" accept="image/png,image/jpeg,image/webp,image/gif,.txt,.md,.csv" multiple>
-<label for="attach-input" class="icon-btn attach-label" title="Joindre un fichier">${svgIcon('paperclip')}<span>Joindre</span></label>
+<label for="attach-input" class="icon-btn attach-label" title="Joindre un fichier" aria-label="Joindre un fichier">${svgIcon('paperclip')}<span>Joindre</span></label>
 <textarea id="text" name="text" maxlength="${MAX_MESSAGE_CHARS}" rows="1" placeholder="Écrivez un message…" aria-label="Écrire un message"></textarea>
 <button type="submit" class="send-btn" aria-label="Envoyer">${svgIcon('send')}<span class="send-label">Envoyer</span></button>
 </div>
 </form>
 </div>
 </section>
-<div id="toasts" class="toasts" aria-live="polite" aria-atomic="false"></div>
-<div id="confirm-dialog" class="modal" role="dialog" aria-modal="true" aria-labelledby="confirm-title" hidden>
+<div id="toasts" class="toasts" role="status" aria-live="polite" aria-atomic="false"></div>
+<div id="confirm-dialog" class="modal" role="dialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-text" hidden>
 <div class="modal-backdrop" data-confirm-cancel></div>
 <div class="modal-panel">
 <h3 id="confirm-title">Supprimer cette discussion ?</h3>
@@ -1020,7 +1030,9 @@ function renderAdminFilesPage({ account, csrf, groups }) {
             .map((file) => {
               const href = `/api/admin/files/${encodeURIComponent(item.username)}/${encodeURIComponent(file.name)}`;
               const preview = rasterImageType(file.name)
-                ? `<img class="file-preview" src="${escapeHtml(href)}" alt="" loading="lazy">`
+                ? `<img class="file-preview" src="${escapeHtml(href)}" alt="Aperçu de ${escapeHtml(
+                    file.name,
+                  )}" title="Aperçu de ${escapeHtml(file.name)}" loading="lazy">`
                 : '';
               return `<li class="file"><div class="file-head"><span class="file-icon" aria-hidden="true">${escapeHtml(
                 fileIconGlyph(file.name),
@@ -1065,19 +1077,19 @@ function renderAdminPage({ account, csrf, accounts, notice = '', error = '' }) {
 <form method="post" action="/admin/accounts/${u}/reset-password" class="action">
 <input type="hidden" name="_csrf" value="${escapeHtml(csrf)}">
 <input type="password" name="password" minlength="${MIN_MEMBER_PASSWORD}" maxlength="${MAX_PASSWORD_CHARS}" placeholder="Nouveau mot de passe (12+)" required aria-label="Nouveau mot de passe pour ${u}">
-<button type="submit">Réinitialiser mot de passe</button>
+<button type="submit" class="ghost">Réinitialiser mot de passe</button>
 </form>
 <form method="post" action="/admin/accounts/${u}/reset-mfa" class="action">
 <input type="hidden" name="_csrf" value="${escapeHtml(csrf)}">
-<button type="submit">Réinitialiser MFA</button>
+<button type="submit" class="ghost">Réinitialiser MFA</button>
 </form>
 <form method="post" action="/admin/accounts/${u}/new-session" class="action">
 <input type="hidden" name="_csrf" value="${escapeHtml(csrf)}">
-<button type="submit">Nouvelle session OpenCode</button>
+<button type="submit" class="ghost">Nouvelle session OpenCode</button>
 </form>
 <form method="post" action="/admin/accounts/${u}/${item.active ? 'disable' : 'enable'}" class="action">
 <input type="hidden" name="_csrf" value="${escapeHtml(csrf)}">
-<button type="submit"${item.active ? '' : ' class="primary"'}>${item.active ? 'Désactiver' : 'Réactiver'}</button>
+<button type="submit"${item.active ? ' class="danger"' : ' class="primary"'}>${item.active ? 'Désactiver' : 'Réactiver'}</button>
 </form>
 <a href="/admin/sessions/${u}">Lire les discussions</a>
 </td>
@@ -1199,15 +1211,21 @@ function renderAdminThreadDetailPage({
     csrf,
     account,
     content: `<h1>${escapeHtml(thread.title || DEFAULT_THREAD_TITLE)}</h1>
-<p>Compte : ${escapeHtml(target.username)} · créée ${escapeHtml(thread.createdAt || '')} · activité ${escapeHtml(
-      thread.lastAt || '',
-    )}</p>
+<p class="admin-thread-meta">Compte : ${escapeHtml(target.username)} · créée ${
+      thread.createdAt
+        ? `<time datetime="${escapeHtml(String(thread.createdAt))}">${escapeHtml(String(thread.createdAt))}</time>`
+        : ''
+    } · activité ${
+      thread.lastAt
+        ? `<time datetime="${escapeHtml(String(thread.lastAt))}">${escapeHtml(String(thread.lastAt))}</time>`
+        : ''
+    }</p>
 <p><a href="/admin/sessions/${encodeURIComponent(target.username)}">Retour aux discussions de ${escapeHtml(
       target.username,
     )}</a> · <a href="/admin/sessions">Retour aux sessions</a></p>
 <p class="muted">Lecture seule.</p>
 ${errorHtml}
-<section class="messages" id="admin-thread-messages">${renderMessagesHtml(messages)}</section>`,
+<section class="messages admin-thread-messages" id="admin-thread-messages">${renderMessagesHtml(messages)}</section>`,
   });
 }
 

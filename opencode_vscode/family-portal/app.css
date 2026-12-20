@@ -11,7 +11,7 @@
   --fg-soft: #3f3f46;
   --muted: #5c5f66;
   --border: #d9d9d3;
-  --border-strong: #b8b8b0;
+  --border-strong: #8a8a80;
   --accent: #2563eb;
   --accent-hover: #1d4ed8;
   --accent-soft: #e8f0fe;
@@ -56,7 +56,7 @@
   --fg-soft: #d1d5db;
   --muted: #a1a7b3;
   --border: #343841;
-  --border-strong: #4a505c;
+  --border-strong: #6b7280;
   --accent: #7aa2ff;
   --accent-hover: #93b4ff;
   --accent-soft: #1e2b45;
@@ -103,7 +103,7 @@
     --fg-soft: #d1d5db;
     --muted: #a1a7b3;
     --border: #343841;
-    --border-strong: #4a505c;
+    --border-strong: #6b7280;
     --accent: #7aa2ff;
     --accent-hover: #93b4ff;
     --accent-soft: #1e2b45;
@@ -116,6 +116,24 @@
     --error-soft: #3a1d1d;
     --code-bg: #111316;
     --shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+  }
+
+  :root:not([data-theme])[data-accent="violet"] {
+    --accent: #c4b5fd;
+    --accent-hover: #d8ccff;
+    --accent-soft: #2c2145;
+    --user-bubble: #2f2350;
+    --user-fg: #efe9ff;
+    --on-accent: #17102a;
+  }
+
+  :root:not([data-theme])[data-accent="amber"] {
+    --accent: #fbbf24;
+    --accent-hover: #fcd34d;
+    --accent-soft: #3b2a12;
+    --user-bubble: #3a2a12;
+    --user-fg: #fff7e6;
+    --on-accent: #1f1300;
   }
 }
 
@@ -133,6 +151,7 @@ html,
 body {
   margin: 0;
   padding: 0;
+  height: 100%;
   min-height: 100%;
   background: var(--bg);
   color: var(--fg);
@@ -147,6 +166,10 @@ body {
   flex-direction: column;
   min-height: 100vh;
   min-height: 100dvh;
+}
+
+body.modal-open {
+  overflow: hidden;
 }
 
 a {
@@ -164,6 +187,10 @@ main {
   max-width: 860px;
   margin: 0 auto;
   padding: 1rem;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 main.wide {
@@ -212,7 +239,7 @@ h2 {
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
-  padding: 0.5rem 0.85rem;
+  padding: calc(0.5rem + env(safe-area-inset-top)) 0.85rem 0.5rem;
   background: var(--card);
   border-bottom: 1px solid var(--border);
 }
@@ -355,7 +382,7 @@ select,
 textarea {
   width: 100%;
   padding: 0.6rem 0.75rem;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   border-radius: 10px;
   background: var(--bg-elev);
   color: var(--fg);
@@ -389,7 +416,7 @@ button:disabled {
 button.ghost {
   background: transparent;
   color: var(--fg-soft);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
 }
 
 button.ghost:hover:not(:disabled) {
@@ -402,9 +429,26 @@ button.danger {
   color: var(--on-danger);
 }
 
+.primary {
+  background: var(--accent);
+  color: var(--on-accent);
+  border: 1px solid var(--accent);
+  font-weight: 650;
+}
+
+.primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
 button.linklike {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   background: transparent;
   color: var(--accent);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
   padding: 0;
   font-weight: 500;
 }
@@ -499,9 +543,8 @@ summary:focus-visible,
 .chat-shell {
   position: relative;
   display: flex;
-  height: calc(100vh - 5.5rem);
-  height: calc(100dvh - 5.5rem);
-  min-height: 420px;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow: hidden;
   background: var(--card);
   border: 1px solid var(--border);
@@ -519,6 +562,7 @@ summary:focus-visible,
   flex-direction: column;
   gap: 0.55rem;
   width: min(86vw, 320px);
+  min-height: 0;
   padding: 0.75rem;
   overflow-y: auto;
   background: var(--bg-elev);
@@ -673,6 +717,7 @@ summary:focus-visible,
 }
 
 .chat-main {
+  position: relative;
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
@@ -708,6 +753,7 @@ summary:focus-visible,
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .chat-title-wrap.renaming .thread-title {
@@ -922,14 +968,33 @@ summary:focus-visible,
 }
 
 .code-wrap pre {
+  position: relative;
   margin: 0;
   padding: 0.8rem;
+  padding-right: 5.75rem;
   overflow-x: auto;
   background: var(--code-bg);
   border: 1px solid var(--border);
   border-radius: 10px;
   font-size: 0.86rem;
   line-height: 1.45;
+}
+
+.code-wrap pre[data-lang] {
+  padding-top: 1.9rem;
+}
+
+.code-wrap pre[data-lang]::before {
+  content: attr(data-lang);
+  position: absolute;
+  top: 0.4rem;
+  left: 0.8rem;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  pointer-events: none;
 }
 
 .code-wrap pre code {
@@ -959,6 +1024,44 @@ summary:focus-visible,
 
 .markdown-body strong {
   font-weight: 700;
+}
+
+.markdown-body del {
+  text-decoration: line-through;
+}
+
+.markdown-body table {
+  margin: 0.6rem 0;
+}
+
+.markdown-body th {
+  font-weight: 700;
+  background: var(--bg);
+}
+
+/* --- Revenir en bas ------------------------------------------------------- */
+
+.scroll-bottom {
+  position: absolute;
+  right: 1rem;
+  bottom: calc(5.5rem + env(safe-area-inset-bottom));
+  z-index: 15;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0.4rem;
+  background: var(--card);
+  color: var(--fg);
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  box-shadow: var(--shadow);
+}
+
+.scroll-bottom:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 /* --- Indicateur de travail et etat vide ---------------------------------- */
@@ -1002,6 +1105,17 @@ summary:focus-visible,
   padding: 1.75rem 1rem;
   max-width: 560px;
   text-align: center;
+}
+
+.empty {
+  margin: auto;
+  max-width: 560px;
+  padding: 1.5rem 1rem;
+  text-align: center;
+  color: var(--muted);
+  background: var(--bg-elev);
+  border: 1px dashed var(--border-strong);
+  border-radius: 14px;
 }
 
 .empty-mark {
@@ -1067,7 +1181,7 @@ summary:focus-visible,
   gap: 0.35rem;
   padding: 0.3rem;
   background: var(--bg-elev);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   border-radius: 14px;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
@@ -1091,10 +1205,6 @@ summary:focus-visible,
   resize: none;
 }
 
-.composer textarea:focus {
-  outline: none;
-}
-
 .composer textarea:disabled {
   opacity: 0.6;
   cursor: not-allowed;
@@ -1114,6 +1224,11 @@ summary:focus-visible,
 .attach-label.is-disabled {
   opacity: 0.5;
   pointer-events: none;
+}
+
+#attach-input:focus-visible + .attach-label {
+  outline: var(--focus);
+  outline-offset: 2px;
 }
 
 .send-btn {
@@ -1189,7 +1304,7 @@ summary:focus-visible,
 .toasts {
   position: fixed;
   left: 50%;
-  bottom: calc(1rem + env(safe-area-inset-bottom));
+  bottom: calc(7rem + env(safe-area-inset-bottom));
   z-index: 100;
   display: flex;
   flex-direction: column;
@@ -1200,6 +1315,9 @@ summary:focus-visible,
 }
 
 .toast {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
   padding: 0.65rem 0.85rem;
   border-radius: 10px;
   background: var(--fg);
@@ -1208,6 +1326,33 @@ summary:focus-visible,
   font-size: 0.9rem;
   pointer-events: auto;
   animation: toast-in 0.18s ease-out;
+}
+
+.toast-message {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.toast-close {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0 0.4rem;
+  background: transparent;
+  color: inherit;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.toast-close:hover:not(:disabled) {
+  background: rgba(127, 127, 127, 0.25);
+  color: inherit;
 }
 
 .toast-error {
@@ -1364,15 +1509,17 @@ td {
   list-style: none;
   margin: 0;
   padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.6rem;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 0.75rem;
 }
 
 .file {
   display: flex;
   flex-direction: column;
   gap: 0.35rem;
+  min-width: 0;
+  overflow: hidden;
   padding: 0.7rem 0.8rem;
   background: var(--card);
   border: 1px solid var(--border);
@@ -1405,11 +1552,22 @@ td {
 
 .file-preview {
   display: block;
+  width: 100%;
   max-width: 100%;
   height: auto;
+  max-height: 220px;
+  object-fit: cover;
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: 8px;
+}
+
+.admin-thread-messages {
+  margin-top: 0.75rem;
+  padding: 0.75rem;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 14px;
 }
 
 .threads-panel {
@@ -1431,10 +1589,6 @@ td {
   flex-direction: column;
   gap: 0.5rem;
   padding-top: 0.5rem;
-}
-
-.thread-title {
-  overflow-wrap: anywhere;
 }
 
 .thread-admin-item {
@@ -1468,8 +1622,7 @@ td {
   .chat-shell {
     display: grid;
     grid-template-columns: 300px minmax(0, 1fr);
-    height: calc(100vh - 6.5rem);
-    height: calc(100dvh - 6.5rem);
+    grid-template-rows: minmax(0, 1fr);
   }
 
   .sidebar {
@@ -1500,6 +1653,60 @@ td {
   }
 }
 
+@media (max-width: 859px) {
+  .bar nav a,
+  .bar nav button,
+  .theme-menu summary,
+  .theme-options button,
+  .thread-open,
+  .thread-action,
+  .new-thread,
+  .suggestion,
+  .copy-btn,
+  .code-copy,
+  .attach-label,
+  .attach-remove,
+  .toast-close,
+  .scroll-bottom,
+  .send-btn,
+  .icon-btn,
+  button.linklike,
+  button,
+  .action button,
+  .file-name,
+  .thread-admin-item a,
+  td.actions a,
+  main p a,
+  label.check {
+    min-height: 44px;
+    min-width: 44px;
+  }
+
+  input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]),
+  select,
+  textarea {
+    min-height: 44px;
+  }
+
+  .theme-options button,
+  .suggestion,
+  .attach-remove,
+  .toast-close,
+  .action button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .file-name,
+  .thread-admin-item a,
+  td.actions a,
+  main p a {
+    display: inline-flex;
+    align-items: center;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -1509,7 +1716,9 @@ td {
     scroll-behavior: auto !important;
   }
 
-  .spinner {
-    animation: none;
+  .spinner,
+  .toast,
+  .icon-btn.is-refreshing .icon {
+    animation: none !important;
   }
 }
