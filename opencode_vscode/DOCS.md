@@ -93,7 +93,7 @@ configuration also carries the root key `username: "opencode"`
 The `opencode_assist` component sends `Accept: application/json` on its calls
 (`integrations/opencode_assist/api.py:166-173`,
 `integrations/opencode_assist/config_flow.py:48-53`), as does the family portal
-on its outgoing OpenCode requests (`opencode_vscode/family-portal.mjs:2183-2207`);
+on its outgoing OpenCode requests (`opencode_vscode/family-portal.mjs:2223-2247`);
 both are OpenCode 2.6.x requirements (ADR-0051). The family portal UI itself
 (documented in [opencode_vscode_famille/DOCS.md](../opencode_vscode_famille/DOCS.md))
 ships the 0.14.2 accessibility/layout polish (44 px mobile targets, `theme.js`
@@ -105,7 +105,14 @@ from OpenCode assistant parts and shown in `#status` / `#typing-label`
 on every page (ADR-0066), plus capture-driven layout fixes (`--bar-h` and
 `--composer-h` measurements, toasts kept above « Revenir en bas », viewport-
 contained mobile theme panel, truncated status text and service worker
-`atelier-static-v5`).
+`atelier-static-v5`). The 0.14.4 additions clarify the navigation
+(`Ma galerie` for `/app/files`, `Fichiers des comptes` for `/admin/files`,
+current page rendered as a non-clickable `span.nav-current[aria-current="page"]`
+only on the exact `/app`, `/app/files`, `/admin` and `/admin/files` pages,
+redundant `/admin` files link removed; `opencode_vscode/family-portal.mjs:894-948,1364,1414,1443,1467`),
+stretch the thread rename/delete actions to the full thread-item height
+(`opencode_vscode/family-portal/app.css:734-756`), and add type filter and
+sorting controls to `Ma galerie` (ADR-0067).
 
 ## Hardening
 

@@ -300,6 +300,19 @@ h2 {
   color: var(--fg);
 }
 
+.bar nav .nav-current {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  padding: 0.35rem 0.55rem;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--fg);
+  font-weight: 600;
+  text-decoration: none;
+  cursor: default;
+}
+
 .who {
   font-weight: 650;
 }
@@ -720,7 +733,8 @@ summary:focus-visible,
 
 .thread-actions {
   display: flex;
-  align-items: center;
+  align-items: stretch;
+  align-self: stretch;
   gap: 0.1rem;
   padding-right: 0.15rem;
 }
@@ -729,12 +743,16 @@ summary:focus-visible,
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  align-self: stretch;
+  box-sizing: border-box;
   min-width: 40px;
   min-height: 40px;
+  height: auto;
   padding: 0.35rem;
   background: transparent;
   color: var(--muted);
-  border-radius: 8px;
+  border: 1px solid transparent;
+  border-radius: 10px;
 }
 
 .thread-rename:hover:not(:disabled) {
@@ -1557,6 +1575,26 @@ td {
   margin-top: 0.75rem;
 }
 
+.gallery-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+}
+
+.gallery-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.gallery-controls label {
+  font-weight: 500;
+}
+
 .files {
   list-style: none;
   margin: 0;
@@ -2047,11 +2085,6 @@ td {
     display: none !important;
   }
 
-  .thread-action {
-    min-width: 36px;
-    min-height: 36px;
-  }
-
   .messages {
     padding: 1.25rem 1.5rem;
   }
@@ -2063,6 +2096,7 @@ td {
 
 @media (max-width: 859px) {
   .bar nav a,
+  .bar nav .nav-current,
   .bar nav button,
   .theme-menu summary,
   .theme-options button,

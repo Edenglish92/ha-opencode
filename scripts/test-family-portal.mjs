@@ -8748,3 +8748,602 @@ test('Design systeme sombre : styles alignes sur le dark explicite, contraste gl
     'aucun ancetre html/body ne cree de bloc conteneur',
   );
 });
+
+// ---------------------------------------------------------------------------
+// 26. Navigation 0.14.4 : libelles clarifiees, page courante non cliquable,
+//     actions de fil etirees sur toute la hauteur
+// ---------------------------------------------------------------------------
+
+function extractNav(html) {
+  const match = /<nav>([\s\S]*?)<\/nav>/.exec(html);
+  assert.ok(match, 'balise nav presente');
+  return match[1];
+}
+
+test('Nav 0.14.4 : libelles admin/membre, page courante en span, liens croises conserves', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+
+    const adminPages = [
+      { path: '/app', label: 'Discussion', currentHref: '/app' },
+      { path: '/app/files', label: 'Ma galerie', currentHref: '/app/files' },
+      { path: '/admin', label: 'Administration', currentHref: '/admin' },
+      { path: '/admin/files', label: 'Fichiers des comptes', currentHref: '/admin/files' },
+    ];
+    const adminHrefs = ['/admin', '/admin/files', '/app', '/app/files'];
+    for (const { path: pagePath, label, currentHref } of adminPages) {
+      const res = await admin.get(pagePath);
+      assert.equal(res.status, 200, pagePath);
+      const nav = extractNav(res.text);
+      for (const text of ['Administration', 'Fichiers des comptes', 'Discussion', 'Ma galerie']) {
+        assert.ok(nav.includes(text), `${pagePath} : libelle ${text}`);
+      }
+      assert.ok(
+        nav.includes(`<span class="nav-current" aria-current="page">${label}</span>`),
+        `${pagePath} : page courante ${label}`,
+      );
+      assert.ok(!nav.includes(`<a href="${currentHref}">`), `${pagePath} : pas de lien vers la page courante`);
+      const anchors = [...nav.matchAll(/<a href="([^"]+)"/g)].map((m) => m[1]);
+      assert.deepEqual(
+        anchors,
+        adminHrefs.filter((href) => href !== currentHref),
+        `${pagePath} : seuls les autres liens restent cliquables`,
+      );
+    }
+
+    // Pages admin secondaires (/admin/sessions*) : aucune page courante,
+    // Administration reste un lien vers /admin.
+    for (const pagePath of ['/admin/sessions', '/admin/sessions/lea']) {
+      const res = await admin.get(pagePath);
+      assert.equal(res.status, 200, pagePath);
+      const nav = extractNav(res.text);
+      assert.ok(!nav.includes('nav-current'), `${pagePath} : pas de span nav-current`);
+      assert.ok(!nav.includes('aria-current="page"'), `${pagePath} : pas d aria-current`);
+      assert.ok(
+        nav.includes('<a href="/admin">Administration</a>'),
+        `${pagePath} : Administration reste un lien`,
+      );
+      const anchors = [...nav.matchAll(/<a href="([^"]+)"/g)].map((m) => m[1]);
+      assert.deepEqual(anchors, adminHrefs, `${pagePath} : tous les liens restent cliquables`);
+    }
+
+    // /admin : plus de lien redondant vers les fichiers, sessions conserve.
+    const adminPage = await admin.get('/admin');
+    assert.ok(!adminPage.text.includes('Voir les fichiers des comptes'));
+    assert.ok(adminPage.text.includes('<a href="/admin/sessions">Voir les sessions OpenCode</a>'));
+    // Liens croises : Fichiers des comptes depuis /admin et /admin/sessions*,
+    // Administration depuis /admin/files.
+    for (const pagePath of ['/admin', '/admin/sessions', '/admin/sessions/lea']) {
+      const res = await admin.get(pagePath);
+      const nav = extractNav(res.text);
+      assert.ok(nav.includes('<a href="/admin/files">Fichiers des comptes</a>'), `${pagePath} -> fichiers`);
+    }
+    const filesPage = await admin.get('/admin/files');
+    assert.ok(extractNav(filesPage.text).includes('<a href="/admin">Administration</a>'));
+
+    // Membre : seulement Discussion + Ma galerie.
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const memberPages = [
+      { path: '/app', label: 'Discussion', currentHref: '/app' },
+      { path: '/app/files', label: 'Ma galerie', currentHref: '/app/files' },
+    ];
+    const memberHrefs = ['/app', '/app/files'];
+    for (const { path: pagePath, label, currentHref } of memberPages) {
+      const res = await lea.get(pagePath);
+      assert.equal(res.status, 200, pagePath);
+      const nav = extractNav(res.text);
+      assert.ok(nav.includes('Discussion'));
+      assert.ok(nav.includes('Ma galerie'));
+      assert.ok(!nav.includes('Administration'), `${pagePath} : pas de libelle admin`);
+      assert.ok(!nav.includes('Fichiers des comptes'), `${pagePath} : pas de libelle fichiers admin`);
+      assert.ok(!nav.includes('href="/admin'), `${pagePath} : aucun lien admin`);
+      assert.ok(
+        nav.includes(`<span class="nav-current" aria-current="page">${label}</span>`),
+        `${pagePath} : page courante ${label}`,
+      );
+      assert.ok(!nav.includes(`<a href="${currentHref}">`));
+      const anchors = [...nav.matchAll(/<a href="([^"]+)"/g)].map((m) => m[1]);
+      assert.deepEqual(anchors, memberHrefs.filter((href) => href !== currentHref));
+    }
+
+    // Page de statut (403 membre sur /admin) : aucune page courante.
+    const denied = await lea.get('/admin');
+    assert.equal(denied.status, 403);
+    const deniedNav = extractNav(denied.text);
+    assert.ok(!deniedNav.includes('nav-current'), 'statut : pas de nav-current');
+    assert.ok(!deniedNav.includes('aria-current="page"'), 'statut : pas d aria-current');
+
+    // Pages anonymes sans compte : aucun lien de navigation ni page courante.
+    const anon = makeClient(harness.baseUrl);
+    const loginPage = await anon.get('/login');
+    assert.equal(loginPage.status, 200);
+    assert.ok(!loginPage.text.includes('nav-current'));
+    assert.ok(!loginPage.text.includes('href="/app"'));
+    assert.ok(!loginPage.text.includes('href="/admin"'));
+  } finally {
+    await harness.close();
+  }
+});
+
+test('Nav et actions de fil 0.14.4 (statique) : CSS etire, styles sans override, 44 px mobiles', () => {
+  const cssText = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'app.css'), 'utf8');
+  const cleanCss = cssText.replace(/\/\*[\s\S]*?\*\//g, '');
+  const ruleList = [...cleanCss.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({
+    selector: m[1].replace(/\s+/g, ' ').trim(),
+    declarations: m[2],
+  }));
+  const declarationValues = (declarations, property) =>
+    [...declarations.matchAll(new RegExp(`(?:^|;)\\s*${property}\\s*:\\s*([^;]+)`, 'g'))].map((m) =>
+      m[1].trim(),
+    );
+
+  const actionsRule = /(?:^|\n)\.thread-actions\s*\{([^}]*)\}/.exec(cleanCss);
+  assert.ok(actionsRule, 'regle .thread-actions presente');
+  assert.match(actionsRule[1], /align-items:\s*stretch/);
+  assert.match(actionsRule[1], /align-self:\s*stretch/);
+
+  const actionRule = /(?:^|\n)\.thread-action\s*\{([^}]*)\}/.exec(cleanCss);
+  assert.ok(actionRule, 'regle .thread-action presente');
+  assert.match(actionRule[1], /align-self:\s*stretch/);
+  assert.match(actionRule[1], /height:\s*auto/);
+  assert.match(actionRule[1], /min-width:\s*40px/);
+  assert.match(actionRule[1], /min-height:\s*40px/);
+  assert.match(actionRule[1], /box-sizing:\s*border-box/);
+
+  // Aucune regle (style ou autre) ne reimpose une hauteur/alignement contraire.
+  for (const { selector, declarations } of ruleList) {
+    const selectors = selector.split(',').map((s) => s.trim());
+    if (selectors.some((s) => /\.thread-actions(?![\w-])/.test(s))) {
+      for (const value of declarationValues(declarations, 'align-items')) {
+        assert.equal(value, 'stretch', `align-items contraire sur ${selector}`);
+      }
+      for (const value of declarationValues(declarations, 'align-self')) {
+        assert.equal(value, 'stretch', `align-self contraire sur ${selector}`);
+      }
+      for (const property of ['min-width', 'min-height']) {
+        for (const value of declarationValues(declarations, property)) {
+          assert.ok(
+            parseFloat(value) >= 40,
+            `${property} contraire (${value}) sur ${selector}`,
+          );
+        }
+      }
+      assert.equal(
+        declarationValues(declarations, 'flex').length,
+        0,
+        `flex inattendu sur ${selector}`,
+      );
+    }
+    if (selectors.some((s) => /\.thread-action(?![\w-])/.test(s))) {
+      for (const value of declarationValues(declarations, 'align-self')) {
+        assert.equal(value, 'stretch', `align-self contraire sur ${selector}`);
+      }
+      for (const value of declarationValues(declarations, 'height')) {
+        assert.equal(value, 'auto', `hauteur contraire sur ${selector}`);
+      }
+      for (const property of ['min-width', 'min-height']) {
+        for (const value of declarationValues(declarations, property)) {
+          assert.ok(
+            parseFloat(value) >= 40,
+            `${property} contraire (${value}) sur ${selector}`,
+          );
+        }
+      }
+      assert.equal(
+        declarationValues(declarations, 'flex').length,
+        0,
+        `flex inattendu sur ${selector}`,
+      );
+    }
+  }
+  // Aucun bloc de style ne touche taille, alignement ou flex des actions.
+  for (const { selector, declarations } of ruleList) {
+    if (!/data-style=/.test(selector)) continue;
+    if (!/(?:\.thread-action(?![\w-])|\.thread-actions(?![\w-])|\.thread-open(?![\w-]))/.test(selector)) {
+      continue;
+    }
+    assert.ok(
+      !/(?:^|;)\s*(?:height|max-height|min-height|min-width|flex|flex-grow|flex-shrink|flex-basis|align-items|align-self)\s*:/.test(
+        declarations,
+      ),
+      `un style ne casse pas l etirement : ${selector}`,
+    );
+  }
+
+  // Page courante de la nav : meme gabarit que les liens, non interactive.
+  const navCurrentRule = /(?:^|\n)\.bar nav \.nav-current\s*\{([^}]*)\}/.exec(cleanCss);
+  assert.ok(navCurrentRule, 'regle .bar nav .nav-current presente');
+  assert.match(navCurrentRule[1], /display:\s*inline-flex/);
+  assert.match(navCurrentRule[1], /min-height:\s*40px/);
+  assert.match(navCurrentRule[1], /padding:\s*0\.35rem 0\.55rem/);
+  assert.match(navCurrentRule[1], /color:\s*var\(--fg\)/);
+  assert.match(navCurrentRule[1], /cursor:\s*default/);
+
+  // Cibles tactiles 44 px conservees en mobile.
+  assertMobileTapTargets(cssText, [
+    '.thread-action',
+    '.thread-open',
+    '.bar nav a',
+    '.bar nav .nav-current',
+  ]);
+
+  // Contraste AA du libelle courant (--fg sur --accent-soft) dans les deux themes.
+  const rules = parseRootVars(cssText);
+  const combos = [
+    [':root'],
+    [':root', ':root[data-accent="violet"]'],
+    [':root', ':root[data-accent="amber"]'],
+    [':root[data-theme="dark"]'],
+    [':root[data-theme="dark"]', ':root[data-theme="dark"][data-accent="violet"]'],
+    [':root[data-theme="dark"]', ':root[data-theme="dark"][data-accent="amber"]'],
+  ];
+  for (const selectors of combos) {
+    const vars = resolveVars(rules, selectors);
+    const ratio = contrastRatio(vars['--fg'], vars['--accent-soft']);
+    assert.ok(ratio >= 4.5, `${selectors.join(' + ')} : --fg sur --accent-soft = ${ratio.toFixed(2)}`);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 27. Galerie 0.14.4 : filtre par type, tri, compteur et helpers testables
+// ---------------------------------------------------------------------------
+
+test('Galerie 0.14.4 : controles serveur presents dans /app/files et câblage JS', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    const page = await admin.get('/app/files');
+    assert.equal(page.status, 200);
+    assert.ok(page.text.includes('class="gallery-controls"'));
+    assert.ok(
+      page.text.indexOf('class="gallery-controls"') < page.text.indexOf('id="gallery"'),
+      'controles au-dessus de #gallery',
+    );
+    assert.ok(page.text.includes('<label for="gallery-type">Type</label>'));
+    assert.ok(page.text.includes('<select id="gallery-type">'));
+    for (const [value, label] of [
+      ['all', 'Tous'],
+      ['image', 'Images'],
+      ['presentation', 'Présentations'],
+      ['web', 'Pages web'],
+    ]) {
+      assert.ok(
+        page.text.includes(`<option value="${value}"${value === 'all' ? ' selected' : ''}>${label}</option>`),
+        `option type ${value}`,
+      );
+    }
+    assert.ok(page.text.includes('<label for="gallery-sort">Trier</label>'));
+    assert.ok(page.text.includes('<select id="gallery-sort">'));
+    for (const [value, label] of [
+      ['recent', 'Plus récents d\'abord'],
+      ['oldest', 'Plus anciens d\'abord'],
+      ['name-asc', 'Nom (A→Z)'],
+      ['name-desc', 'Nom (Z→A)'],
+      ['size-desc', 'Taille (gros → petits)'],
+      ['size-asc', 'Taille (petits → gros)'],
+    ]) {
+      assert.ok(
+        page.text.includes(`<option value="${value}"${value === 'recent' ? ' selected' : ''}>${label}</option>`),
+        `option tri ${value}`,
+      );
+    }
+    for (const id of ['gallery-status', 'gallery-error', 'gallery-list']) {
+      assert.ok(page.text.includes(`id="${id}"`), `element ${id} conserve`);
+    }
+    assert.ok(!/<script(?![^>]*\bsrc=)[^>]*>/i.test(page.text), 'aucun script inline');
+    const scriptIndex = page.text.indexOf('<script src="/static/app.js" defer></script>');
+    assert.ok(scriptIndex > page.text.indexOf('id="gallery"'), 'app.js charge apres la galerie');
+
+    const appSource = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'app.js'), 'utf8');
+    assert.ok(!appSource.includes('innerHTML'), 'aucun innerHTML dans app.js');
+    assert.match(appSource, /document\.getElementById\('gallery-type'\)/);
+    assert.match(appSource, /document\.getElementById\('gallery-sort'\)/);
+    assert.match(appSource, /typeEl\.addEventListener\('change', renderCurrent\)/);
+    assert.match(appSource, /sortEl\.addEventListener\('change', renderCurrent\)/);
+    assert.match(appSource, /sortGalleryFiles\(filterGalleryFiles\(allFiles, type\), sort\)/);
+    assert.match(appSource, /galleryStatusText\(allFiles\.length, visible\.length, filtered\)/);
+    assert.match(appSource, /var loaded = false;/);
+    assert.match(appSource, /function renderCurrent\(\) \{\s*if \(!loaded\) return;/);
+    assert.match(appSource, /loaded = true;\s*renderCurrent\(\);/);
+    assert.match(appSource, /var filtered = type !== 'all';/);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('Galerie 0.14.4 (VM) : categories, tris deterministes, filtre vide et compteurs', () => {
+  const appSource = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'app.js'), 'utf8');
+  const start = appSource.indexOf('var GALLERY_CATEGORIES');
+  const end = appSource.indexOf('\n  function renderGallery(');
+  assert.ok(start > 0 && end > start, 'helpers galerie extractibles');
+  const context = vm.createContext({});
+  vm.runInContext(
+    `${appSource.slice(start, end)}\nthis.__gallery = { galleryCategory, filterGalleryFiles, sortGalleryFiles, galleryStatusText };`,
+    context,
+  );
+  const { galleryCategory, filterGalleryFiles, sortGalleryFiles, galleryStatusText } = context.__gallery;
+
+  const files = [
+    { name: 'b.PNG', size: 300, modified: '2026-01-02T10:00:00.000Z' },
+    { name: 'a.jpg', size: 100, modified: '2026-01-02T10:00:00.000Z' },
+    { name: 'c.JPEG', size: 200, modified: '2026-01-01T10:00:00.000Z' },
+    { name: 'd.WebP', size: 400, modified: '2026-01-03T10:00:00.000Z' },
+    { name: 'e.gif', size: 500, modified: '2025-12-31T10:00:00.000Z' },
+    { name: 'f.SVG', size: 50, modified: 'pas-une-date' },
+    { name: 'g.pptx', size: 900, modified: '2026-01-04T10:00:00.000Z' },
+    { name: 'h.HTML', size: 700, modified: '2026-01-05T10:00:00.000Z' },
+    { name: 'i.txt', size: 10, modified: '2026-01-06T10:00:00.000Z' },
+    { name: 'sans-extension', size: 20, modified: '2026-01-07T10:00:00.000Z' },
+  ];
+  const names = (list) => list.map((f) => f.name);
+
+  // Categories par extension, insensibles a la casse.
+  for (const name of ['b.PNG', 'a.jpg', 'c.JPEG', 'd.WebP', 'e.gif', 'f.SVG']) {
+    assert.equal(galleryCategory({ name }), 'image', name);
+  }
+  assert.equal(galleryCategory({ name: 'g.pptx' }), 'presentation');
+  assert.equal(galleryCategory({ name: 'h.HTML' }), 'web');
+  assert.equal(galleryCategory({ name: 'i.txt' }), 'other');
+  assert.equal(galleryCategory({ name: 'sans-extension' }), 'other');
+  assert.equal(galleryCategory(null), 'other');
+
+  // Filtres.
+  assert.equal(filterGalleryFiles(files, 'all').length, files.length);
+  assert.deepEqual(
+    names(filterGalleryFiles(files, 'image')).sort(),
+    ['a.jpg', 'b.PNG', 'c.JPEG', 'd.WebP', 'e.gif', 'f.SVG'],
+  );
+  assert.deepEqual(names(filterGalleryFiles(files, 'presentation')), ['g.pptx']);
+  assert.deepEqual(names(filterGalleryFiles(files, 'web')), ['h.HTML']);
+  assert.deepEqual(names(filterGalleryFiles(files, 'inconnu')), []);
+  assert.equal(filterGalleryFiles(null, 'all').length, 0);
+
+  // Tri recent : date decroissante, dates egales -> nom croissant, dates
+  // invalides en fin de liste.
+  const recent = names(sortGalleryFiles(files, 'recent'));
+  assert.equal(recent[0], 'sans-extension');
+  assert.equal(recent[1], 'i.txt');
+  assert.equal(recent[recent.length - 1], 'f.SVG');
+  assert.ok(recent.indexOf('a.jpg') < recent.indexOf('b.PNG'), 'egalite de date : repli nom');
+  assert.ok(recent.indexOf('h.HTML') < recent.indexOf('g.pptx'));
+  assert.ok(recent.indexOf('g.pptx') < recent.indexOf('d.WebP'));
+  assert.ok(recent.indexOf('d.WebP') < recent.indexOf('a.jpg'));
+  assert.ok(recent.indexOf('c.JPEG') < recent.indexOf('e.gif'));
+
+  // Tri oldest : date croissante, invalide toujours en fin.
+  const oldest = names(sortGalleryFiles(files, 'oldest'));
+  assert.equal(oldest[0], 'e.gif');
+  assert.equal(oldest[oldest.length - 1], 'f.SVG');
+  assert.ok(oldest.indexOf('c.JPEG') < oldest.indexOf('a.jpg'));
+  assert.ok(oldest.indexOf('a.jpg') < oldest.indexOf('b.PNG'));
+  assert.ok(oldest.indexOf('b.PNG') < oldest.indexOf('d.WebP'));
+  assert.ok(oldest.indexOf('d.WebP') < oldest.indexOf('g.pptx'));
+  assert.ok(oldest.indexOf('g.pptx') < oldest.indexOf('h.HTML'));
+  assert.ok(oldest.indexOf('h.HTML') < oldest.indexOf('i.txt'));
+
+  // Tri par nom (localeCompare fr, numerique).
+  assert.deepEqual(
+    names(sortGalleryFiles(files, 'name-asc')),
+    ['a.jpg', 'b.PNG', 'c.JPEG', 'd.WebP', 'e.gif', 'f.SVG', 'g.pptx', 'h.HTML', 'i.txt', 'sans-extension'],
+  );
+  assert.deepEqual(
+    names(sortGalleryFiles(files, 'name-desc')),
+    ['sans-extension', 'i.txt', 'h.HTML', 'g.pptx', 'f.SVG', 'e.gif', 'd.WebP', 'c.JPEG', 'b.PNG', 'a.jpg'],
+  );
+  const numeric = [
+    { name: 'photo10.png', size: 1, modified: '2026-01-01T00:00:00.000Z' },
+    { name: 'photo2.png', size: 1, modified: '2026-01-01T00:00:00.000Z' },
+  ];
+  assert.deepEqual(names(sortGalleryFiles(numeric, 'name-asc')), ['photo2.png', 'photo10.png']);
+
+  // Tris par taille.
+  assert.deepEqual(
+    names(sortGalleryFiles(files, 'size-desc')),
+    ['g.pptx', 'h.HTML', 'e.gif', 'd.WebP', 'b.PNG', 'c.JPEG', 'a.jpg', 'f.SVG', 'sans-extension', 'i.txt'],
+  );
+  assert.deepEqual(
+    names(sortGalleryFiles(files, 'size-asc')),
+    ['i.txt', 'sans-extension', 'f.SVG', 'a.jpg', 'c.JPEG', 'b.PNG', 'd.WebP', 'e.gif', 'h.HTML', 'g.pptx'],
+  );
+
+  // Egalites de date et de taille : repli deterministe par nom.
+  const ties = [
+    { name: 'zeta.png', size: 5, modified: '2026-01-01T00:00:00.000Z' },
+    { name: 'alpha.png', size: 5, modified: '2026-01-01T00:00:00.000Z' },
+    { name: 'beta.png', size: 5, modified: '2026-01-01T00:00:00.000Z' },
+  ];
+  for (const mode of ['recent', 'oldest', 'size-desc', 'size-asc']) {
+    assert.deepEqual(names(sortGalleryFiles(ties, mode)), ['alpha.png', 'beta.png', 'zeta.png'], mode);
+  }
+  const invalid = [
+    { name: 'z.png', size: 1, modified: 'xx' },
+    { name: 'a.png', size: 1, modified: null },
+  ];
+  assert.deepEqual(names(sortGalleryFiles(invalid, 'recent')), ['a.png', 'z.png']);
+  assert.deepEqual(names(sortGalleryFiles(invalid, 'oldest')), ['a.png', 'z.png']);
+
+  // Compteurs et etats vides.
+  assert.equal(galleryStatusText(0, 0, false), 'Aucun fichier.');
+  assert.equal(galleryStatusText(0, 0, true), 'Aucun fichier.');
+  assert.equal(galleryStatusText(1, 1, false), '1 fichier.');
+  assert.equal(galleryStatusText(3, 3, false), '3 fichiers.');
+  assert.equal(galleryStatusText(3, 1, true), '1 fichier affiché sur 3.');
+  assert.equal(galleryStatusText(3, 2, true), '2 fichiers affichés sur 3.');
+  assert.equal(galleryStatusText(3, 0, true), 'Aucun fichier pour ce filtre.');
+  // Tri seul (type = all, filtered=false) : compteur simple, jamais "affiche sur".
+  assert.equal(galleryStatusText(6, 6, false), '6 fichiers.');
+  assert.equal(galleryStatusText(1, 1, false), '1 fichier.');
+  // Filtre Type actif (meme si tous les fichiers passent) : "affiche sur".
+  assert.equal(galleryStatusText(6, 6, true), '6 fichiers affichés sur 6.');
+  // Filtre sans resultat : la liste filtree est vide et le message est visible.
+  const emptyFiltered = filterGalleryFiles(
+    [{ name: 'photo.png', size: 10, modified: '2026-01-01T00:00:00.000Z' }],
+    'web',
+  );
+  assert.equal(emptyFiltered.length, 0);
+  assert.equal(galleryStatusText(1, emptyFiltered.length, true), 'Aucun fichier pour ce filtre.');
+});
+
+test('Galerie 0.14.4 (VM initGallery) : change avant chargement et tri seul vs filtre actif', async () => {
+  const appSource = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'app.js'), 'utf8');
+  const start = appSource.indexOf('var GALLERY_CATEGORIES');
+  const end = appSource.indexOf('\n  function initChat(');
+  assert.ok(start > 0 && end > start, 'helpers + initGallery extractibles');
+
+  function makeNode(tag) {
+    return {
+      tagName: tag || '',
+      className: '',
+      textContent: '',
+      children: [],
+      attributes: {},
+      listeners: {},
+      hidden: false,
+      value: '',
+      setAttribute(name, value) {
+        this.attributes[name] = String(value);
+      },
+      getAttribute(name) {
+        return Object.prototype.hasOwnProperty.call(this.attributes, name)
+          ? this.attributes[name]
+          : null;
+      },
+      appendChild(child) {
+        this.children.push(child);
+        return child;
+      },
+      replaceChildren() {
+        this.children = [];
+      },
+      addEventListener(type, fn) {
+        this.listeners[type] = fn;
+      },
+    };
+  }
+
+  const nodes = {
+    gallery: makeNode('section'),
+    'gallery-list': makeNode('ul'),
+    'gallery-status': makeNode('p'),
+    'gallery-error': makeNode('p'),
+    'gallery-type': makeNode('select'),
+    'gallery-sort': makeNode('select'),
+  };
+  nodes.gallery.setAttribute('data-files-url', '/api/me/files');
+  nodes['gallery-type'].value = 'all';
+  nodes['gallery-sort'].value = 'recent';
+  nodes['gallery-status'].textContent = 'Chargement…';
+
+  let resolveFetch;
+  const fetchPromise = new Promise((resolve) => {
+    resolveFetch = resolve;
+  });
+  const context = vm.createContext({
+    document: {
+      getElementById(id) {
+        return nodes[id] || null;
+      },
+      createElement(tag) {
+        return makeNode(tag);
+      },
+    },
+    window: { location: { href: '' } },
+    fetch() {
+      return fetchPromise;
+    },
+    formatSize: () => '1 Ko',
+    formatDate: () => 'date',
+    iconFor: () => '📄',
+    isRasterName: () => false,
+    isRasterFile: () => false,
+  });
+  vm.runInContext(`${appSource.slice(start, end)}\nthis.__initGallery = initGallery;`, context);
+  context.__initGallery();
+
+  // change avant le chargement : rien de trompeur, "Chargement…" conserve.
+  nodes['gallery-type'].value = 'image';
+  nodes['gallery-sort'].value = 'name-desc';
+  nodes['gallery-type'].listeners.change();
+  nodes['gallery-sort'].listeners.change();
+  assert.equal(nodes['gallery-status'].textContent, 'Chargement…');
+  assert.equal(nodes['gallery-list'].children.length, 0);
+
+  // Chargement : les choix courants sont appliques (image + name-desc).
+  resolveFetch({
+    status: 200,
+    ok: true,
+    json: () =>
+      Promise.resolve({
+        files: [
+          { name: 'page.html', size: 100, modified: '2026-01-03T00:00:00.000Z', type: 'text/html' },
+          { name: 'photo.png', size: 300, modified: '2026-01-01T00:00:00.000Z', type: 'image/png' },
+        ],
+      }),
+  });
+  for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  assert.equal(nodes['gallery-status'].textContent, '1 fichier affiché sur 2.');
+  assert.equal(nodes['gallery-list'].children.length, 1);
+
+  // Type = all + tri actif : "2 fichiers." (pas de "affiche sur").
+  nodes['gallery-type'].value = 'all';
+  nodes['gallery-type'].listeners.change();
+  assert.equal(nodes['gallery-status'].textContent, '2 fichiers.');
+  assert.equal(nodes['gallery-list'].children.length, 2);
+  assert.deepEqual(
+    nodes['gallery-list'].children.map((item) => item.children[0].children[1].textContent),
+    ['photo.png', 'page.html'],
+    'tri name-desc applique',
+  );
+
+  // Changement de tri seul : compteur simple, liste re-triee.
+  nodes['gallery-sort'].value = 'recent';
+  nodes['gallery-sort'].listeners.change();
+  assert.equal(nodes['gallery-status'].textContent, '2 fichiers.');
+  assert.equal(nodes['gallery-list'].children.length, 2);
+  assert.deepEqual(
+    nodes['gallery-list'].children.map((item) => item.children[0].children[1].textContent),
+    ['page.html', 'photo.png'],
+    'tri recent applique',
+  );
+
+  // Filtre Type actif sans resultat : message dedie et liste vide.
+  nodes['gallery-type'].value = 'presentation';
+  nodes['gallery-type'].listeners.change();
+  assert.equal(nodes['gallery-status'].textContent, 'Aucun fichier pour ce filtre.');
+  assert.equal(nodes['gallery-list'].children.length, 0);
+});
+
+test('Galerie 0.14.4 (statique) : CSS controles responsive, sans couleur de texte ajoutee, 44 px mobile', () => {
+  const cssText = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'app.css'), 'utf8');
+  const cleanCss = cssText.replace(/\/\*[\s\S]*?\*\//g, '');
+  const controlsRule = /(?:^|\n)\.gallery-controls\s*\{([^}]*)\}/.exec(cleanCss);
+  assert.ok(controlsRule, 'regle .gallery-controls presente');
+  assert.match(controlsRule[1], /display:\s*flex/);
+  assert.match(controlsRule[1], /flex-wrap:\s*wrap/);
+  assert.match(controlsRule[1], /gap:\s*0\.75rem/);
+  const fieldRule = /(?:^|\n)\.gallery-field\s*\{([^}]*)\}/.exec(cleanCss);
+  assert.ok(fieldRule, 'regle .gallery-field presente');
+  assert.match(fieldRule[1], /flex:\s*1 1 12rem/);
+  assert.match(fieldRule[1], /min-width:\s*0/);
+  // Aucune couleur de texte de base n'est redefinie par les controles.
+  assert.ok(!/(?:^|;)\s*(?:color|--fg|--fg-soft|--muted)\s*:/.test(controlsRule[1]));
+  assert.ok(!/(?:^|;)\s*(?:color|--fg|--fg-soft|--muted)\s*:/.test(fieldRule[1]));
+  const labelRule = /(?:^|\n)\.gallery-controls label\s*\{([^}]*)\}/.exec(cleanCss);
+  assert.ok(labelRule, 'regle label controles presente');
+  assert.ok(!/(?:^|;)\s*color\s*:/.test(labelRule[1]));
+
+  // Les selects gardent la cible 44 px sur mobile (regle existante).
+  const mobileRules = mobileBlockRules(cssText);
+  assert.ok(
+    mobileRules.some(
+      (rule) => rule.selectors.includes('select') && /min-height\s*:\s*44px/.test(rule.declarations),
+    ),
+    'select mobile a minima 44px de haut',
+  );
+  assert.ok(!/https?:\/\//.test(cssText), 'aucune ressource externe dans app.css');
+});

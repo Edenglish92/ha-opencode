@@ -102,3 +102,4 @@ Four digits, assigned at creation, never reused. No file is deleted.
 | [0064](0064-portal-a11y-polish.md) | Family portal: accessibility, contrast and layout polish | accepted | 2026-12-20 |
 | [0065](0065-portal-activity-status.md) | Family portal: live activity status during a turn | accepted | 2026-12-20 |
 | [0066](0066-portal-design-styles.md) | Family portal: selectable design styles and capture-driven layout fixes | accepted | 2026-12-20 |
+| [0067](0067-portal-nav-thread-actions-gallery-filters.md) | Family portal: clarified navigation, stretched thread actions and gallery filters | accepted | 2026-12-20 |
