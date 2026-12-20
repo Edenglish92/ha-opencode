@@ -464,12 +464,78 @@
     return shown + (shown > 1 ? ' fichiers.' : ' fichier.');
   }
 
+  var galleryHooks = null;
+
+  function hasClass(node, cls) {
+    if (!node) return false;
+    if (node.classList && typeof node.classList.contains === 'function') {
+      return node.classList.contains(cls);
+    }
+    var value = node.className;
+    if (typeof value !== 'string') return false;
+    return (' ' + value + ' ').indexOf(' ' + cls + ' ') !== -1;
+  }
+
+  function collectByClass(node, cls, out) {
+    var result = out || [];
+    var children = node && node.children ? node.children : [];
+    for (var i = 0; i < children.length; i += 1) {
+      var child = children[i];
+      if (!child) continue;
+      if (hasClass(child, cls)) result.push(child);
+      collectByClass(child, cls, result);
+    }
+    return result;
+  }
+
+  function setSelectedClass(node, selected) {
+    if (!node) return;
+    if (node.classList && typeof node.classList.toggle === 'function') {
+      node.classList.toggle('selected', Boolean(selected));
+      return;
+    }
+    var base =
+      typeof node.className === 'string'
+        ? node.className.replace(/\bselected\b/g, '').replace(/\s+/g, ' ').trim()
+        : 'file';
+    node.className = selected ? (base ? base + ' selected' : 'selected') : base;
+  }
+
+  function isNodeAttached(node) {
+    if (!node) return false;
+    var body = typeof document !== 'undefined' ? document.body : null;
+    if (!body) return true;
+    if (typeof body.contains === 'function') return body.contains(node);
+    var current = node;
+    while (current) {
+      if (current === body) return true;
+      current = current.parentNode || null;
+    }
+    return false;
+  }
+
+  function deleteDialogMessage(labels) {
+    var list = Array.isArray(labels) ? labels : [];
+    var count = list.length;
+    var header =
+      'Supprimer ' +
+      count +
+      ' fichier' +
+      (count > 1 ? 's' : '') +
+      ' ? Cette action est définitive.';
+    if (count === 0) return header;
+    var shown = list.slice(0, 5);
+    var names = shown.join(', ') + (count > 5 ? ' …' : '');
+    return header + '\n' + names;
+  }
+
   function renderGallery(files, filesUrl, listEl, onOpen) {
     listEl.replaceChildren();
     files.forEach(function (file, index) {
       if (!file || typeof file.name !== 'string') return;
       var name = file.name;
       var url = filesUrl + '/' + encodeURIComponent(name);
+      var selected = Boolean(galleryHooks && galleryHooks.isSelected && galleryHooks.isSelected(name));
 
       function openFromCard(event, trigger) {
         if (typeof onOpen !== 'function') return;
@@ -479,7 +545,8 @@
       }
 
       var item = document.createElement('li');
-      item.className = 'file';
+      item.className = selected ? 'file selected' : 'file';
+      item.setAttribute('data-name', name);
 
       var head = document.createElement('div');
       head.className = 'file-head';
@@ -504,6 +571,27 @@
       meta.textContent = formatSize(file.size) + ' · ' + formatDate(file.modified || file.date);
 
       item.appendChild(head);
+
+      var selectLabel = document.createElement('label');
+      selectLabel.className = 'file-select-label';
+      var selectBox = document.createElement('input');
+      selectBox.type = 'checkbox';
+      selectBox.className = 'file-select';
+      selectBox.setAttribute('aria-label', 'Sélectionner ' + name);
+      selectBox.setAttribute('data-name', name);
+      selectBox.checked = selected;
+      if (galleryHooks && typeof galleryHooks.onSelect === 'function') {
+        selectBox.addEventListener('change', function () {
+          galleryHooks.onSelect(name, Boolean(selectBox.checked));
+        });
+      }
+      selectLabel.appendChild(selectBox);
+      item.appendChild(selectLabel);
+
+      var meta = document.createElement('div');
+      meta.className = 'file-meta';
+      meta.textContent = formatSize(file.size) + ' · ' + formatDate(file.modified || file.date);
+
       item.appendChild(meta);
 
       if (isRasterName(name) || isRasterFile(file)) {
@@ -537,10 +625,155 @@
       download.setAttribute('aria-label', 'Télécharger ' + name);
       download.textContent = 'Télécharger';
       actions.appendChild(download);
+      var deleteBtn = document.createElement('button');
+      deleteBtn.type = 'button';
+      deleteBtn.className = 'file-delete';
+      deleteBtn.setAttribute('aria-label', 'Supprimer ' + name);
+      deleteBtn.setAttribute('title', 'Supprimer ' + name);
+      if (typeof document.createElementNS === 'function') {
+        deleteBtn.appendChild(svgIcon('trash', 16));
+      } else {
+        deleteBtn.textContent = 'Supprimer';
+      }
+      deleteBtn.addEventListener('click', function (event) {
+        if (event && typeof event.preventDefault === 'function') event.preventDefault();
+        if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
+        if (galleryHooks && typeof galleryHooks.onDelete === 'function') {
+          galleryHooks.onDelete(name, deleteBtn);
+        }
+      });
+      actions.appendChild(deleteBtn);
       item.appendChild(actions);
 
       listEl.appendChild(item);
     });
+  }
+
+  function createDeleteDialog(cfg) {
+    var dialog = cfg && cfg.dialog;
+    if (!dialog) return null;
+    var backdrop = cfg.backdrop || null;
+    var textEl = cfg.text || null;
+    var cancelBtn = cfg.cancel || null;
+    var confirmBtn = cfg.confirm || null;
+    var isOpen = false;
+    var pending = [];
+    var trigger = null;
+    var inertNodes = [];
+
+    function setBackgroundInert(active) {
+      var body = typeof document !== 'undefined' ? document.body : null;
+      if (active) {
+        inertNodes = [];
+        var node = dialog;
+        while (node && body && node !== body && node.parentNode) {
+          var parent = node.parentNode;
+          var siblings = parent.children || [];
+          for (var i = 0; i < siblings.length; i += 1) {
+            var sibling = siblings[i];
+            if (!sibling || sibling === node) continue;
+            if (!sibling.setAttribute) continue;
+            sibling.setAttribute('inert', '');
+            inertNodes.push(sibling);
+          }
+          node = parent;
+        }
+      } else {
+        for (var j = 0; j < inertNodes.length; j += 1) {
+          var el = inertNodes[j];
+          if (el && el.removeAttribute) el.removeAttribute('inert');
+        }
+        inertNodes = [];
+      }
+      if (body && body.classList) body.classList.toggle('modal-open', Boolean(active));
+    }
+
+    function open(items, labels, trig) {
+      pending = Array.isArray(items) ? items.slice() : [];
+      trigger =
+        trig ||
+        (typeof document !== 'undefined' && document.activeElement ? document.activeElement : null);
+      if (textEl) textEl.textContent = deleteDialogMessage(labels);
+      if (confirmBtn) confirmBtn.disabled = false;
+      isOpen = true;
+      dialog.hidden = false;
+      setBackgroundInert(true);
+      if (cancelBtn && typeof cancelBtn.focus === 'function') {
+        try {
+          cancelBtn.focus();
+        } catch (e) {
+          // Focus initial non critique.
+        }
+      }
+    }
+
+    function close(restoreFocus) {
+      if (!isOpen) return;
+      isOpen = false;
+      dialog.hidden = true;
+      setBackgroundInert(false);
+      pending = [];
+      var previous = trigger;
+      trigger = null;
+      if (
+        restoreFocus !== false &&
+        previous &&
+        typeof previous.focus === 'function' &&
+        isNodeAttached(previous)
+      ) {
+        try {
+          previous.focus();
+        } catch (e) {
+          // Restauration du focus non critique.
+        }
+      }
+    }
+
+    function handleKeydown(event) {
+      if (!isOpen) return false;
+      if (event.key === 'Escape' || event.key === 'Esc') {
+        if (typeof event.preventDefault === 'function') event.preventDefault();
+        close(true);
+        return true;
+      }
+      if (event.key === 'Tab') {
+        trapFocus(dialog, event);
+        return true;
+      }
+      return false;
+    }
+
+    function confirmDelete() {
+      if (!isOpen) return;
+      var items = pending.slice();
+      if (items.length === 0) {
+        close(true);
+        return;
+      }
+      if (confirmBtn) confirmBtn.disabled = true;
+      cfg.onConfirm(items, {
+        close: close,
+        done: function () {
+          if (confirmBtn) confirmBtn.disabled = false;
+        },
+        isOpen: function () {
+          return isOpen;
+        },
+      });
+    }
+
+    if (backdrop) backdrop.addEventListener('click', function () { close(true); });
+    if (cancelBtn) cancelBtn.addEventListener('click', function () { close(true); });
+    if (confirmBtn) confirmBtn.addEventListener('click', confirmDelete);
+
+    return {
+      open: open,
+      close: close,
+      handleKeydown: handleKeydown,
+      isOpen: function () {
+        return isOpen;
+      },
+    };
   }
 
   var layoutMeasure = null;
@@ -607,6 +840,17 @@
     var viewerTrigger = null;
     var viewerSeq = 0;
     var viewerInertNodes = [];
+    var viewerOpenName = '';
+    var selectAllEl = document.getElementById('gallery-select-all');
+    var selectedCountEl = document.getElementById('gallery-selected-count');
+    var deleteSelectedBtn = document.getElementById('gallery-delete-selected');
+    var actionStatusEl = document.getElementById('gallery-action-status');
+    var meta = typeof document.querySelector === 'function' ? document.querySelector('meta[name="csrf-token"]') : null;
+    var csrf = meta && typeof meta.getAttribute === 'function' ? meta.getAttribute('content') || '' : '';
+    var selectedFiles = new Set();
+    var loadSeq = 0;
+    var deleteDialog = null;
+    var deleteSingle = null;
 
     function setViewerBackgroundInert(active) {
       if (active) {
@@ -787,6 +1031,7 @@
       viewerIndex = index;
       var file = visibleFiles[index];
       var name = file && typeof file.name === 'string' ? file.name : '';
+      viewerOpenName = name;
       var url = filesUrl + '/' + encodeURIComponent(name);
       var kind = viewerKind(file);
       var seq = (viewerSeq += 1);
@@ -832,6 +1077,7 @@
     function closeViewer() {
       if (!viewerOpen) return;
       viewerOpen = false;
+      viewerOpenName = '';
       viewerSeq += 1;
       if (viewerDialog) viewerDialog.hidden = true;
       if (viewerBody) viewerBody.replaceChildren();
@@ -865,6 +1111,10 @@
     }
 
     function onViewerKeydown(event) {
+      if (deleteDialog && deleteDialog.isOpen()) {
+        deleteDialog.handleKeydown(event);
+        return;
+      }
       if (!viewerOpen || !viewerDialog) return;
       var key = event.key;
       if (key === 'Escape' || key === 'Esc') {
@@ -892,8 +1142,96 @@
       }
     }
 
+    function visibleSelectedNames() {
+      var names = [];
+      for (var i = 0; i < visibleFiles.length; i += 1) {
+        var name = visibleFiles[i] && visibleFiles[i].name;
+        if (typeof name === 'string' && selectedFiles.has(name)) names.push(name);
+      }
+      return names;
+    }
+
+    function updateSelectionUI() {
+      var visibleNames = [];
+      for (var i = 0; i < visibleFiles.length; i += 1) {
+        var name = visibleFiles[i] && visibleFiles[i].name;
+        if (typeof name === 'string') visibleNames.push(name);
+      }
+      var selectedCount = 0;
+      for (var j = 0; j < visibleNames.length; j += 1) {
+        if (selectedFiles.has(visibleNames[j])) selectedCount += 1;
+      }
+      if (selectAllEl) {
+        selectAllEl.checked = visibleNames.length > 0 && selectedCount === visibleNames.length;
+        selectAllEl.indeterminate = selectedCount > 0 && selectedCount < visibleNames.length;
+        selectAllEl.disabled = visibleNames.length === 0;
+      }
+      if (selectedCountEl) {
+        selectedCountEl.textContent =
+          selectedCount + (selectedCount > 1 ? ' sélectionnés' : ' sélectionné');
+      }
+      if (deleteSelectedBtn) deleteSelectedBtn.disabled = selectedCount === 0;
+      var cards = collectByClass(listEl, 'file');
+      for (var k = 0; k < cards.length; k += 1) {
+        var card = cards[k];
+        var boxes = collectByClass(card, 'file-select');
+        var selected = false;
+        for (var m = 0; m < boxes.length; m += 1) {
+          var box = boxes[m];
+          var boxName = box.getAttribute ? box.getAttribute('data-name') : null;
+          if (boxName === null) boxName = box.name || '';
+          selected = selectedFiles.has(boxName);
+          box.checked = selected;
+        }
+        setSelectedClass(card, selected);
+      }
+    }
+
+    function openGalleryDeleteDialog(names, trigger) {
+      if (!deleteDialog) return;
+      var list = Array.isArray(names) ? names.slice() : [];
+      if (list.length === 0) return;
+      var single = Boolean(list.length === 1 && trigger && hasClass(trigger, 'file-delete'));
+      var index = -1;
+      if (single) {
+        for (var i = 0; i < visibleFiles.length; i += 1) {
+          if (visibleFiles[i] && visibleFiles[i].name === list[0]) {
+            index = i;
+            break;
+          }
+        }
+      }
+      deleteSingle = single ? { name: list[0], index: index } : null;
+      deleteDialog.open(list, list, trigger);
+    }
+
+    function focusGalleryAfterDelete(single) {
+      var cards = listEl && listEl.children ? listEl.children : [];
+      var index = single && typeof single.index === 'number' ? single.index : -1;
+      var target = null;
+      if (cards.length > 0) {
+        if (index >= 0 && index < cards.length) target = cards[index];
+        else if (index > 0) target = cards[Math.min(index - 1, cards.length - 1)];
+        else if (index < 0) target = cards[0];
+      }
+      var nameEl = null;
+      if (target) {
+        var names = collectByClass(target, 'file-name');
+        if (names.length > 0) nameEl = names[0];
+      }
+      var focusTarget = nameEl || selectAllEl || null;
+      if (focusTarget && typeof focusTarget.focus === 'function') {
+        try {
+          focusTarget.focus();
+        } catch (e) {
+          // Focus non critique.
+        }
+      }
+    }
+
     function renderCurrent() {
       if (!loaded) return;
+      selectedFiles.clear();
       var type = typeEl && typeEl.value ? typeEl.value : 'all';
       var sort = sortEl && sortEl.value ? sortEl.value : 'recent';
       var visible = sortGalleryFiles(filterGalleryFiles(allFiles, type), sort);
@@ -903,10 +1241,163 @@
         var filtered = type !== 'all';
         statusEl.textContent = galleryStatusText(allFiles.length, visible.length, filtered);
       }
+      updateSelectionUI();
     }
+
+    function loadFiles() {
+      var seq = (loadSeq += 1);
+      return fetch(filesUrl, {
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json' },
+      })
+        .then(function (response) {
+          if (seq !== loadSeq) return null;
+          if (response.status === 401) {
+            window.location.href = '/login';
+            throw new Error('auth');
+          }
+          if (!response.ok) throw new Error('HTTP ' + response.status);
+          return response.json();
+        })
+        .then(function (data) {
+          if (seq !== loadSeq) return;
+          allFiles = data && Array.isArray(data.files) ? data.files : [];
+          loaded = true;
+          renderCurrent();
+          if (viewerOpen) {
+            var stillVisible = false;
+            for (var i = 0; i < visibleFiles.length; i += 1) {
+              if (visibleFiles[i] && visibleFiles[i].name === viewerOpenName) {
+                stillVisible = true;
+                break;
+              }
+            }
+            if (!stillVisible) closeViewer();
+          }
+        })
+        .catch(function (err) {
+          if (seq !== loadSeq) return;
+          if (statusEl) statusEl.textContent = '';
+          if (errorEl && err && err.message !== 'auth') {
+            errorEl.textContent = 'Impossible de charger la galerie.';
+          }
+        });
+    }
+
+    deleteDialog = createDeleteDialog({
+      dialog: document.getElementById('gallery-delete-dialog'),
+      backdrop: document.getElementById('gallery-delete-backdrop'),
+      text: document.getElementById('gallery-delete-text'),
+      cancel: document.getElementById('gallery-delete-cancel'),
+      confirm: document.getElementById('gallery-delete-confirm'),
+      onConfirm: function (names, ctrl) {
+        var single = deleteSingle;
+        deleteSingle = null;
+        fetch('/api/me/files/delete', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            'X-CSRF-Token': csrf,
+          },
+          body: JSON.stringify({ names: names }),
+        })
+          .then(function (response) {
+            if (response.status === 401) {
+              window.location.href = '/login';
+              throw new Error('auth');
+            }
+            var parse =
+              typeof response.json === 'function' ? response.json() : Promise.resolve(null);
+            return parse.then(function (data) {
+              if (!response.ok) {
+                var message =
+                  data && typeof data.error === 'string'
+                    ? data.error
+                    : 'HTTP ' + response.status;
+                throw new Error(message);
+              }
+              return data || {};
+            });
+          })
+          .then(function (data) {
+            var deleted = data && Array.isArray(data.deleted) ? data.deleted : [];
+            var errors = data && Array.isArray(data.errors) ? data.errors : [];
+            for (var i = 0; i < deleted.length; i += 1) {
+              selectedFiles.delete(deleted[i]);
+            }
+            if (viewerOpen && deleted.indexOf(viewerOpenName) !== -1) closeViewer();
+            ctrl.close(!single);
+            if (actionStatusEl) {
+              var message =
+                deleted.length +
+                ' fichier' +
+                (deleted.length > 1 ? 's' : '') +
+                ' supprimé' +
+                (deleted.length > 1 ? 's' : '') +
+                '.';
+              if (errors.length) {
+                message +=
+                  ' ' +
+                  errors.length +
+                  ' erreur' +
+                  (errors.length > 1 ? 's' : '') +
+                  '.';
+              }
+              actionStatusEl.textContent = message;
+            }
+            if (errorEl) errorEl.textContent = '';
+            return loadFiles().then(function () {
+              if (single) focusGalleryAfterDelete(single);
+            });
+          })
+          .catch(function (err) {
+            ctrl.done();
+            ctrl.close(true);
+            if (err && err.message === 'auth') return;
+            if (errorEl) {
+              errorEl.textContent =
+                'Suppression impossible.' + (err && err.message ? ' ' + err.message : '');
+            }
+          });
+      },
+    });
+
+    galleryHooks = {
+      isSelected: function (name) {
+        return selectedFiles.has(name);
+      },
+      onSelect: function (name, checked) {
+        if (checked) selectedFiles.add(name);
+        else selectedFiles.delete(name);
+        updateSelectionUI();
+      },
+      onDelete: function (name, trigger) {
+        openGalleryDeleteDialog([name], trigger);
+      },
+    };
 
     if (typeEl) typeEl.addEventListener('change', renderCurrent);
     if (sortEl) sortEl.addEventListener('change', renderCurrent);
+    if (selectAllEl) {
+      selectAllEl.addEventListener('change', function () {
+        var checked = Boolean(selectAllEl.checked);
+        for (var i = 0; i < visibleFiles.length; i += 1) {
+          var name = visibleFiles[i] && visibleFiles[i].name;
+          if (typeof name !== 'string') continue;
+          if (checked) selectedFiles.add(name);
+          else selectedFiles.delete(name);
+        }
+        updateSelectionUI();
+      });
+    }
+    if (deleteSelectedBtn) {
+      deleteSelectedBtn.addEventListener('click', function () {
+        var names = visibleSelectedNames();
+        if (names.length > 0) openGalleryDeleteDialog(names, deleteSelectedBtn);
+      });
+    }
     if (viewerClose) viewerClose.addEventListener('click', closeViewer);
     if (viewerBackdrop) viewerBackdrop.addEventListener('click', closeViewer);
     if (viewerPrev) {
@@ -925,29 +1416,394 @@
       document.addEventListener('keydown', onViewerKeydown);
     }
 
-    fetch(filesUrl, {
-      credentials: 'same-origin',
-      headers: { Accept: 'application/json' },
-    })
-      .then(function (response) {
-        if (response.status === 401) {
-          window.location.href = '/login';
-          throw new Error('auth');
+    loadFiles();
+  }
+
+  function initAdminFiles() {
+    var root = document.getElementById('admin-files');
+    if (!root) return;
+    var typeEl = document.getElementById('admin-files-type');
+    var sortEl = document.getElementById('admin-files-sort');
+    var selectAllEl = document.getElementById('admin-files-select-all');
+    var selectedCountEl = document.getElementById('admin-files-selected-count');
+    var deleteSelectedBtn = document.getElementById('admin-files-delete-selected');
+    var actionStatusEl = document.getElementById('admin-files-action-status');
+    var statusEl = document.getElementById('admin-files-status');
+    var errorEl = document.getElementById('admin-files-error');
+    var meta = typeof document.querySelector === 'function' ? document.querySelector('meta[name="csrf-token"]') : null;
+    var csrf = meta && typeof meta.getAttribute === 'function' ? meta.getAttribute('content') || '' : '';
+    var deleteUrl = root.getAttribute('data-delete-url') || '/api/admin/files/delete';
+    var selected = new Set();
+    var deleteSingle = null;
+
+    function keyFor(account, name) {
+      return account + '\u0000' + name;
+    }
+
+    function itemKey(item) {
+      return keyFor(item.account, item.name);
+    }
+
+    function sections() {
+      return collectByClass(root, 'admin-files-account');
+    }
+
+    function sectionItems(section) {
+      var lists = collectByClass(section, 'files');
+      var ul = lists.length ? lists[0] : section;
+      var items = [];
+      var children = ul && ul.children ? ul.children : [];
+      for (var i = 0; i < children.length; i += 1) {
+        var child = children[i];
+        if (!hasClass(child, 'file')) continue;
+        var account = child.getAttribute ? child.getAttribute('data-account') : '';
+        var name = child.getAttribute ? child.getAttribute('data-name') : '';
+        var sizeRaw = child.getAttribute ? child.getAttribute('data-size') : '';
+        var modified = child.getAttribute ? child.getAttribute('data-modified') : '';
+        var size = Number(sizeRaw);
+        items.push({
+          el: child,
+          ul: ul,
+          account: account || '',
+          name: name || '',
+          size: isFinite(size) ? size : 0,
+          modified: modified || '',
+        });
+      }
+      return { ul: ul, items: items };
+    }
+
+    function currentType() {
+      return typeEl && typeEl.value ? typeEl.value : 'all';
+    }
+
+    function currentSort() {
+      return sortEl && sortEl.value ? sortEl.value : 'recent';
+    }
+
+    function allItems() {
+      var out = [];
+      var secs = sections();
+      for (var i = 0; i < secs.length; i += 1) {
+        var data = sectionItems(secs[i]);
+        for (var j = 0; j < data.items.length; j += 1) out.push(data.items[j]);
+      }
+      return out;
+    }
+
+    function visibleItems() {
+      return sortGalleryFiles(filterGalleryFiles(allItems(), currentType()), currentSort());
+    }
+
+    function updateSelection() {
+      var visible = visibleItems();
+      var count = 0;
+      for (var i = 0; i < visible.length; i += 1) {
+        if (selected.has(itemKey(visible[i]))) count += 1;
+      }
+      if (selectAllEl) {
+        selectAllEl.checked = visible.length > 0 && count === visible.length;
+        selectAllEl.indeterminate = count > 0 && count < visible.length;
+        selectAllEl.disabled = visible.length === 0;
+      }
+      if (selectedCountEl) {
+        selectedCountEl.textContent =
+          count + (count > 1 ? ' sélectionnés' : ' sélectionné');
+      }
+      if (deleteSelectedBtn) deleteSelectedBtn.disabled = count === 0;
+      var secs = sections();
+      for (var s = 0; s < secs.length; s += 1) {
+        var data = sectionItems(secs[s]);
+        for (var j = 0; j < data.items.length; j += 1) {
+          var item = data.items[j];
+          var isSelected = selected.has(itemKey(item));
+          setSelectedClass(item.el, isSelected);
+          var boxes = collectByClass(item.el, 'file-select');
+          for (var b = 0; b < boxes.length; b += 1) boxes[b].checked = isSelected;
         }
-        if (!response.ok) throw new Error('HTTP ' + response.status);
-        return response.json();
-      })
-      .then(function (data) {
-        allFiles = data && Array.isArray(data.files) ? data.files : [];
-        loaded = true;
-        renderCurrent();
-      })
-      .catch(function (err) {
-        if (statusEl) statusEl.textContent = '';
-        if (errorEl && err && err.message !== 'auth') {
-          errorEl.textContent = 'Impossible de charger la galerie.';
+      }
+    }
+
+    function applyView() {
+      var type = currentType();
+      var sort = currentSort();
+      var secs = sections();
+      var totalAll = 0;
+      var totalShown = 0;
+      for (var i = 0; i < secs.length; i += 1) {
+        var sec = secs[i];
+        var data = sectionItems(sec);
+        totalAll += data.items.length;
+        var visible = sortGalleryFiles(filterGalleryFiles(data.items, type), sort);
+        var visibleSet = new Set();
+        for (var v = 0; v < visible.length; v += 1) {
+          visibleSet.add(visible[v].el);
+          visible[v].el.hidden = false;
+          if (data.ul && typeof data.ul.appendChild === 'function') {
+            data.ul.appendChild(visible[v].el);
+          }
         }
+        for (var h = 0; h < data.items.length; h += 1) {
+          if (!visibleSet.has(data.items[h].el)) data.items[h].el.hidden = true;
+        }
+        totalShown += visible.length;
+        var emptyNone = null;
+        var emptyFiltered = null;
+        var emptyNodes = collectByClass(sec, 'admin-files-empty');
+        for (var e = 0; e < emptyNodes.length; e += 1) {
+          var kind = emptyNodes[e].getAttribute ? emptyNodes[e].getAttribute('data-empty') : '';
+          if (kind === 'empty') emptyNone = emptyNodes[e];
+          else if (kind === 'filtered') emptyFiltered = emptyNodes[e];
+        }
+        if (data.items.length === 0) {
+          if (emptyNone) emptyNone.hidden = false;
+          if (emptyFiltered) emptyFiltered.hidden = true;
+        } else {
+          if (emptyNone) emptyNone.hidden = true;
+          if (emptyFiltered) emptyFiltered.hidden = visible.length > 0;
+        }
+      }
+      if (statusEl) {
+        statusEl.textContent = galleryStatusText(totalAll, totalShown, type !== 'all');
+      }
+      updateSelection();
+    }
+
+    function openAdminDelete(items, trigger) {
+      if (!deleteDialog) return;
+      var list = Array.isArray(items) ? items.slice() : [];
+      if (list.length === 0) return;
+      var labels = list.map(function (it) {
+        return it.account + '/' + it.name;
       });
+      var single =
+        list.length === 1 && trigger && hasClass(trigger, 'file-delete')
+          ? { account: list[0].account, name: list[0].name, index: -1 }
+          : null;
+      if (single) {
+        var secs = sections();
+        for (var s = 0; s < secs.length; s += 1) {
+          var account = secs[s].getAttribute ? secs[s].getAttribute('data-account') : '';
+          if (account !== single.account) continue;
+          var data = sectionItems(secs[s]);
+          var visible = sortGalleryFiles(
+            filterGalleryFiles(data.items, currentType()),
+            currentSort(),
+          );
+          for (var i = 0; i < visible.length; i += 1) {
+            if (visible[i].name === single.name) {
+              single.index = i;
+              break;
+            }
+          }
+          break;
+        }
+      }
+      deleteSingle = single;
+      deleteDialog.open(list, labels, trigger);
+    }
+
+    function focusAdminAfterDelete(single) {
+      var nameEl = null;
+      if (single) {
+        var secs = sections();
+        for (var s = 0; s < secs.length; s += 1) {
+          var account = secs[s].getAttribute ? secs[s].getAttribute('data-account') : '';
+          if (account !== single.account) continue;
+          var data = sectionItems(secs[s]);
+          var visible = sortGalleryFiles(
+            filterGalleryFiles(data.items, currentType()),
+            currentSort(),
+          );
+          var index = typeof single.index === 'number' ? single.index : -1;
+          var chosen = null;
+          if (visible.length > 0) {
+            if (index >= 0 && index < visible.length) chosen = visible[index];
+            else if (index > 0) chosen = visible[Math.min(index - 1, visible.length - 1)];
+            else if (index < 0) chosen = visible[0];
+          }
+          if (chosen) {
+            var names = collectByClass(chosen.el, 'file-name');
+            if (names.length > 0) nameEl = names[0];
+          }
+          break;
+        }
+      }
+      var focusTarget = nameEl || selectAllEl || null;
+      if (focusTarget && typeof focusTarget.focus === 'function') {
+        try {
+          focusTarget.focus();
+        } catch (e) {
+          // Focus non critique.
+        }
+      }
+    }
+
+    var deleteDialog = createDeleteDialog({
+      dialog: document.getElementById('admin-files-delete-dialog'),
+      backdrop: document.getElementById('admin-files-delete-backdrop'),
+      text: document.getElementById('admin-files-delete-text'),
+      cancel: document.getElementById('admin-files-delete-cancel'),
+      confirm: document.getElementById('admin-files-delete-confirm'),
+      onConfirm: function (items, ctrl) {
+        var single = deleteSingle;
+        deleteSingle = null;
+        var payload = items.map(function (it) {
+          return { account: it.account, name: it.name };
+        });
+        fetch(deleteUrl, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            'X-CSRF-Token': csrf,
+          },
+          body: JSON.stringify({ items: payload }),
+        })
+          .then(function (response) {
+            if (response.status === 401) {
+              window.location.href = '/login';
+              throw new Error('auth');
+            }
+            var parse =
+              typeof response.json === 'function' ? response.json() : Promise.resolve(null);
+            return parse.then(function (data) {
+              if (!response.ok) {
+                var message =
+                  data && typeof data.error === 'string'
+                    ? data.error
+                    : 'HTTP ' + response.status;
+                throw new Error(message);
+              }
+              return data || {};
+            });
+          })
+          .then(function (data) {
+            var deleted = data && Array.isArray(data.deleted) ? data.deleted : [];
+            var errors = data && Array.isArray(data.errors) ? data.errors : [];
+            for (var i = 0; i < deleted.length; i += 1) {
+              var entry = deleted[i];
+              if (!entry) continue;
+              selected.delete(keyFor(entry.account, entry.name));
+              var secs = sections();
+              for (var s = 0; s < secs.length; s += 1) {
+                var items = sectionItems(secs[s]).items;
+                for (var j = 0; j < items.length; j += 1) {
+                  var it = items[j];
+                  if (it.account !== entry.account || it.name !== entry.name) continue;
+                  var el = it.el;
+                  if (el.parentNode && typeof el.parentNode.removeChild === 'function') {
+                    el.parentNode.removeChild(el);
+                  } else if (el.parentNode && el.parentNode.children) {
+                    var idx = el.parentNode.children.indexOf(el);
+                    if (idx !== -1) el.parentNode.children.splice(idx, 1);
+                  }
+                }
+              }
+            }
+            ctrl.close(true);
+            if (actionStatusEl) {
+              var message =
+                deleted.length +
+                ' fichier' +
+                (deleted.length > 1 ? 's' : '') +
+                ' supprimé' +
+                (deleted.length > 1 ? 's' : '') +
+                '.';
+              if (errors.length) {
+                message +=
+                  ' ' +
+                  errors.length +
+                  ' erreur' +
+                  (errors.length > 1 ? 's' : '') +
+                  '.';
+              }
+              actionStatusEl.textContent = message;
+            }
+            if (errorEl) errorEl.textContent = '';
+            applyView();
+            if (single) focusAdminAfterDelete(single);
+          })
+          .catch(function (err) {
+            ctrl.done();
+            ctrl.close(true);
+            if (err && err.message === 'auth') return;
+            if (errorEl) {
+              errorEl.textContent =
+                'Suppression impossible.' + (err && err.message ? ' ' + err.message : '');
+            }
+          });
+      },
+    });
+
+    function bindItem(item) {
+      var key = itemKey(item);
+      var boxes = collectByClass(item.el, 'file-select');
+      for (var b = 0; b < boxes.length; b += 1) {
+        (function (box) {
+          box.addEventListener('change', function () {
+            if (box.checked) selected.add(key);
+            else selected.delete(key);
+            updateSelection();
+          });
+        })(boxes[b]);
+      }
+      var deleteBtns = collectByClass(item.el, 'file-delete');
+      for (var d = 0; d < deleteBtns.length; d += 1) {
+        (function (btn) {
+          btn.addEventListener('click', function (event) {
+            if (event && typeof event.preventDefault === 'function') event.preventDefault();
+            openAdminDelete([{ account: item.account, name: item.name }], btn);
+          });
+        })(deleteBtns[d]);
+      }
+    }
+
+    if (typeEl) {
+      typeEl.addEventListener('change', function () {
+        selected.clear();
+        applyView();
+      });
+    }
+    if (sortEl) {
+      sortEl.addEventListener('change', function () {
+        selected.clear();
+        applyView();
+      });
+    }
+    if (selectAllEl) {
+      selectAllEl.addEventListener('change', function () {
+        var visible = visibleItems();
+        var checked = Boolean(selectAllEl.checked);
+        for (var i = 0; i < visible.length; i += 1) {
+          var key = itemKey(visible[i]);
+          if (checked) selected.add(key);
+          else selected.delete(key);
+        }
+        updateSelection();
+      });
+    }
+    if (deleteSelectedBtn) {
+      deleteSelectedBtn.addEventListener('click', function () {
+        var visible = visibleItems();
+        var items = [];
+        for (var i = 0; i < visible.length; i += 1) {
+          if (selected.has(itemKey(visible[i]))) {
+            items.push({ account: visible[i].account, name: visible[i].name });
+          }
+        }
+        if (items.length > 0) openAdminDelete(items, deleteSelectedBtn);
+      });
+    }
+    if (typeof document.addEventListener === 'function') {
+      document.addEventListener('keydown', function (event) {
+        if (deleteDialog && deleteDialog.isOpen()) deleteDialog.handleKeydown(event);
+      });
+    }
+    var initial = allItems();
+    for (var i = 0; i < initial.length; i += 1) bindItem(initial[i]);
+    applyView();
   }
 
   function initChat() {
@@ -2622,4 +3478,5 @@
   initLayoutMetrics();
   initChat();
   initGallery();
+  initAdminFiles();
 })();

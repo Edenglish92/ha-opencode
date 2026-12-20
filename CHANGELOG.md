@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.14.6
+
+- **Portail famille — suppression de fichiers (membre et admin)** :
+  `POST /api/me/files/delete` (membre authentifié, JSON `{names}` de 1 à 100
+  noms uniques validés par `isValidFileName` et `ALLOWED_FILE_EXTS`, doublons et
+  entrées invalides refusés en `400` avant toute suppression, Origin/CSRF,
+  corps borné à `MAX_API_BYTES`) et `POST /api/admin/files/delete` (admin
+  uniquement, `{items:[{account,name}]}`, compte existant requis, mêmes
+  contrôles) ; suppression confinée au dossier du compte via
+  `openAccountDirFd` (`O_DIRECTORY|O_NOFOLLOW`), `lstat` sur
+  `/proc/self/fd/<dirfd>/<name>` et `unlink` sans suivre le composant final
+  (symlink, répertoire et non-fichier refusés) ; nom absent → erreur par entrée,
+  réponse `200 {ok:true, deleted, errors}`, journal `auth.log` `file_delete` /
+  `admin_file_delete` ; routes POST testées avant les routes GET (`405` sinon).
+  ADR: 0069.
+- **Portail famille — Ma galerie : sélection et suppression** : barre
+  `.gallery-selection` (`#gallery-select-all` limité aux fichiers affichés,
+  `#gallery-selected-count` `aria-live="polite"`, `#gallery-delete-selected`
+  désactivé à zéro, `#gallery-action-status`), case `.file-select` par carte
+  dans `.file-select-label`, bouton corbeille `.file-delete`, compteur
+  `n sélectionné(s)`, `indeterminate`, carte `.selected`, sélection vidée au
+  changement de filtre/tri et après rechargement ; modale
+  `#gallery-delete-dialog` (`.modal`, `role="dialog"`, `aria-modal="true"`,
+  Annuler focus initial, focus piégé, fond `inert`, `body.modal-open`,
+  Échap/backdrop/Annuler, restitution du focus au déclencheur attaché), texte
+  `Supprimer N fichier(s) ? Cette action est définitive.` avec noms (max 5 puis
+  `…`), POST `/api/me/files/delete` avec `X-CSRF-Token`, `401` → `/login`,
+  gestion `{deleted, errors}`, statut `N fichier(s) supprimé(s).` (+ erreurs),
+  rechargement par `loadFiles()` avec jeton anti-course, fermeture de la
+  visionneuse si le fichier ouvert est supprimé, focus après suppression
+  individuelle sur la carte suivante/précédente sinon `#gallery-select-all`
+  (lot : retour au bouton) ; 44 px mobiles, cinq styles conservés, aucun
+  `innerHTML`. ADR: 0069.
+- **Portail famille — Fichiers des comptes : filtres, tri et suppression** :
+  `#admin-files-type` / `#admin-files-sort` (mêmes options et défauts que la
+  galerie), filtre Type et tri par compte côté client (réordonnancement des
+  `li`, masquage, messages « Aucun fichier pour ce filtre. » / « Aucun
+  fichier. »), compteur global, sélection multi-comptes (clé compte+nom),
+  « Tout sélectionner » affiché, suppression individuelle/lot via
+  `POST /api/admin/files/delete` avec retrait DOM et recalcul, `401` →
+  `/login`, `403`/erreur dans `#admin-files-error`, modale
+  `#admin-files-delete-dialog`, focus après suppression individuelle sur le
+  fichier suivant/précédent de la même section sinon
+  `#admin-files-select-all`, `app.js` chargé sur `/admin/files` (chat et galerie sans effet
+  car absents de la page). 7 nouveaux tests (2 routes + 5 UI) (suite 108 verts). ADR: 0069.
+
 ## 0.14.5
 
 - **Portail famille — visionneuse intégrée dans Ma galerie** : un clic gauche

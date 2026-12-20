@@ -40,7 +40,7 @@ them.
   `.chat-shell.drawer-open .sidebar` `607-630`, `.drawer-backdrop`
   `632-638`; two-column desktop grid `grid-template-columns: 300px
   minmax(0, 1fr)` and static sidebar in `@media (min-width: 860px)`
-  `2254-2286`). The composer is
+  `2339-2371`). The composer is
   sticky at the bottom of the conversation.
 - **Conversation**: distinct user/assistant bubbles; the role is always shown,
   while a local timestamp (`<time>`) is shown only for messages observed live:
@@ -49,21 +49,21 @@ them.
   during the current turn wait; hydrated history has no known time and shows
   no timestamp. Stamps `{role, stamp, text, live}` are reused only for the
   same role when live or with the same text
-  (`opencode_vscode/family-portal/app.js:1393-1478,1486-1502,1584-1593,2548-2563`).
+  (`opencode_vscode/family-portal/app.js:2249-2334,2342-2358,2440-2449,3404-3419`).
   Scrolling to the newest message happens only when the user was already near
-  the bottom (less than 80 px, `app.js:1237-1240,1404,1581`). Assistant replies
+  the bottom (less than 80 px, `app.js:2093-2096,2260,2437`). Assistant replies
   carry a copy button and each code block has its own copy button
-  (`app.js:124-156,1334-1370,1393-1595`). A spinner plus "L'atelier travaille…" is
+  (`app.js:124-156,2190-2226,2249-2451`). A spinner plus "L'atelier travaille…" is
   shown only while `lastBusy` or `awaitingReply` is true — not for
-  `accountBusy` alone or a bare upload (`app.js:1626-1630`,
+  `accountBusy` alone or a bare upload (`app.js:2482-2486`,
   `opencode_vscode/family-portal.mjs:1138`). `awaitingReply` is cleared
   (`clearAwaitingReply`, which also clears `pendingSent`) on a live assistant
   reply, `lastError`, `busy`/`accountBusy`/`recovering` seen true then false, a
   `409` response, or the `AWAITING_MAX_MS = 660000` cap (600 s server turn
-  timeout plus margin; `app.js:1028,1372-1391,1913-1959,2578-2588`). The composer
+  timeout plus margin; `app.js:1884,2228-2247,2769-2815,3434-3444`). The composer
   and file input are disabled whenever `isBlocked()` is true (`uploading`,
   `lastBusy`, `lastAccountBusy` or `awaitingReply`,
-  `app.js:1613-1624,1913-1959`).
+  `app.js:2469-2480,2769-2815`).
 - **Markdown**: a dependency-free parser in
   `opencode_vscode/family-portal/markdown.js` builds headings, ordered and
   unordered lists, bold/italic, inline code, fenced code blocks, blockquotes,
@@ -74,14 +74,14 @@ them.
   `createTextNode` / `textContent`. Model text is never parsed as HTML; raw
   HTML, `javascript:` URLs and entities stay literal text.
 - **Composer and actions**: Enter sends and Shift+Enter inserts a newline,
-  the textarea grows up to 200 px (`app.js:1632-1637,2415-2426`), the 0.13.1
+  the textarea grows up to 200 px (`app.js:2488-2493,3271-3282`), the 0.13.1
   attachment picker is integrated, and empty threads show clickable
-  suggestions (`app.js:1282-1332`). Rename happens in an inline form in the
+  suggestions (`app.js:2138-2188`). Rename happens in an inline form in the
   header (`opencode_vscode/family-portal.mjs:1118-1130`,
-  `app.js:2112-2177`), deletion uses an in-page modal and feedback uses
+  `app.js:2968-3033`), deletion uses an in-page modal and feedback uses
   toasts — no `window.prompt` or `window.confirm`
   (`opencode_vscode/family-portal.mjs:1152-1163`,
-  `app.js:1083-1140,2179-2261`).
+  `app.js:1939-1996,3035-3117`).
 - **Themes**: light / dark / system (default `prefers-color-scheme`) and
   blue / violet / amber accents are CSS custom properties
   (`opencode_vscode/family-portal/app.css:1-141`), remembered in
@@ -100,14 +100,14 @@ them.
   ADR-0066).
 - **Tests**: `scripts/test-family-portal.mjs` exercises hostile Markdown input
   (HTML tags, `<img onerror>`, `javascript:`, entities) and recursion depth
-  (`scripts/test-family-portal.mjs:5355-5494,5496-5526`), the review-fix guard
+  (`scripts/test-family-portal.mjs:5691-5830,5832-5862`), the review-fix guard
   on live timestamps, scrolling, modal focus, URL handling, `awaitingReply` and
-  the 660 s cap (`5527-5681`), and the `/app` shell (themes, accents, no inline
+  the 660 s cap (`5863-6017`), and the `/app` shell (themes, accents, no inline
   script or inline handlers, unchanged CSP, `markdown.js` served and loaded
   before `app.js`, manifest/theme-color, service worker assets, no
-  `innerHTML`, `confirm` or `prompt` in `app.js`) (`5683-5814`). Earlier guard
-  tests keep the PWA manifest/service worker contract (`2107-2431`) and the
-  escaped titles/no-`innerHTML` check (`2750-2805`).
+  `innerHTML`, `confirm` or `prompt` in `app.js`) (`6019-6150`). Earlier guard
+  tests keep the PWA manifest/service worker contract (`2443-2767`) and the
+  escaped titles/no-`innerHTML` check (`3086-3141`).
 
 ## Consequences
 

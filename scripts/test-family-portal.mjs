@@ -2102,6 +2102,342 @@ test('galerie par personne : membre limite a son dossier, admin tous les comptes
 });
 
 // ---------------------------------------------------------------------------
+// 9b. Suppression de fichiers : membre (son dossier uniquement)
+// ---------------------------------------------------------------------------
+
+test('suppression fichiers membre : 401/403/400, lot, absent, symlink, dossier isole, journal', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    assert.equal((await adminCreateMember(admin, 'tom', 'tom-password-12345', 'Tom')).status, 303);
+
+    const leaDir = path.join(harness.atelierRoot, 'lea');
+    const tomDir = path.join(harness.atelierRoot, 'tom');
+    fs.mkdirSync(leaDir, { recursive: true });
+    fs.mkdirSync(tomDir, { recursive: true });
+    const leaFiles = {
+      'photo.png': Buffer.from('89504e470d0a1a0a', 'hex'),
+      'keep.png': Buffer.from('KEEP'),
+      'note.html': Buffer.from('<p>Note</p>'),
+      'logo.svg': Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>'),
+      'deck.pptx': Buffer.from('PPTX-BYTES'),
+      'affiche été.png': Buffer.from('PNG-ACCENTS'),
+      'upload-0123456789abcdef.png': Buffer.from('89504e470d0a1a0a', 'hex'),
+      'ignore.txt': Buffer.from('pas autorise'),
+    };
+    for (const [name, data] of Object.entries(leaFiles)) {
+      fs.writeFileSync(path.join(leaDir, name), data);
+    }
+    fs.mkdirSync(path.join(leaDir, 'subdir.png'));
+    const outside = path.join(harness.root, 'outside.png');
+    fs.writeFileSync(outside, 'OUTSIDE');
+    fs.symlinkSync(outside, path.join(leaDir, 'link.png'));
+    const tomPhoto = Buffer.from('SECRET-TOM-PHOTO');
+    fs.writeFileSync(path.join(tomDir, 'photo.png'), tomPhoto);
+
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const csrf = await pageCsrf(lea);
+    const photoPath = path.join(leaDir, 'photo.png');
+    const postDelete = (names, opts = {}) =>
+      lea.post('/api/me/files/delete', {
+        json: opts.json !== undefined ? opts.json : { names },
+        csrf: opts.csrf === undefined ? csrf : opts.csrf,
+        origin: opts.origin,
+        headers: opts.headers,
+      });
+
+    // Sans session : 401.
+    const anon = makeClient(harness.baseUrl);
+    const anonRes = await anon.post('/api/me/files/delete', {
+      json: { names: ['photo.png'] },
+      csrf: 'x',
+    });
+    assert.equal(anonRes.status, 401);
+    assert.ok(fs.existsSync(photoPath));
+
+    // GET sur la route : 405 (pas capture par /api/me/files/<nom>).
+    assert.equal((await lea.get('/api/me/files/delete')).status, 405);
+    assert.equal(
+      (await lea.post('/api/me/files/photo.png', { json: {}, csrf })).status,
+      405,
+    );
+
+    // CSRF ou Origin invalide : 403, rien supprime.
+    assert.equal((await postDelete(['photo.png'], { csrf: 'mauvais' })).status, 403);
+    assert.equal((await postDelete(['photo.png'], { csrf: '' })).status, 403);
+    assert.equal(
+      (await postDelete(['photo.png'], { origin: 'http://evil.test' })).status,
+      403,
+    );
+    assert.equal(
+      (await lea.post('/api/me/files/delete', {
+        json: { names: ['photo.png'] },
+        csrf,
+        origin: null,
+      })).status,
+      403,
+    );
+    assert.ok(fs.existsSync(photoPath), 'photo.png intact apres refus CSRF/Origin');
+
+    // Entrees invalides : 400 sans aucune suppression.
+    const tooMany = Array.from({ length: 101 }, (_, i) => `f${i}.png`);
+    const invalidBodies = [
+      { json: {} },
+      { json: { names: 'photo.png' } },
+      { json: { names: [] } },
+      { json: { names: tooMany } },
+      { json: { names: [42] } },
+      { json: { names: [null] } },
+      { json: { names: ['../photo.png'] } },
+      { json: { names: ['a/b.png'] } },
+      { json: { names: ['a\\b.png'] } },
+      { json: { names: ['.cache.png'] } },
+      { json: { names: ['bad..png'] } },
+      { json: { names: ['nul\u0000.png'] } },
+      { json: { names: [`${'x'.repeat(121)}.png`] } },
+      { json: { names: ['ignore.txt'] } },
+      { json: { names: ['photo.png', 'photo.png'] } },
+      { json: { names: ['photo.png', '../photo.png'] } },
+      { json: { names: ['photo.png', 'a/b.png'] } },
+    ];
+    for (const entry of invalidBodies) {
+      const res = await postDelete(null, entry);
+      assert.equal(res.status, 400, `corps invalide ${JSON.stringify(entry.json)}`);
+      assert.equal(res.data?.ok, false);
+      assert.ok(fs.existsSync(photoPath), 'photo.png intact apres 400');
+      assert.ok(fs.existsSync(path.join(leaDir, 'keep.png')));
+    }
+
+    // Lot valide (y compris upload-*, .pptx, .html, .svg, .png accentue).
+    const batch = [
+      'upload-0123456789abcdef.png',
+      'deck.pptx',
+      'note.html',
+      'logo.svg',
+      'affiche été.png',
+      'photo.png',
+    ];
+    const batchRes = await postDelete(batch);
+    assert.equal(batchRes.status, 200);
+    assert.equal(batchRes.data.ok, true);
+    assert.deepEqual(batchRes.data.deleted, batch);
+    assert.deepEqual(batchRes.data.errors, []);
+    for (const name of batch) {
+      assert.ok(!fs.existsSync(path.join(leaDir, name)), `${name} supprime`);
+    }
+    assert.ok(fs.existsSync(path.join(leaDir, 'keep.png')));
+    assert.ok(fs.existsSync(path.join(leaDir, 'ignore.txt')), 'ignore.txt non touche');
+    assert.ok(fs.existsSync(path.join(tomDir, 'photo.png')), 'photo.png de tom intact');
+    assert.deepEqual(fs.readFileSync(path.join(tomDir, 'photo.png')), tomPhoto);
+
+    const list = await lea.get('/api/me/files');
+    assert.equal(list.status, 200);
+    assert.deepEqual(
+      list.data.files.map((f) => f.name),
+      ['keep.png'],
+    );
+
+    // Nom absent + nom valide dans le meme lot : 200, erreur par entree.
+    const mixedRes = await postDelete(['absent.png', 'keep.png']);
+    assert.equal(mixedRes.status, 200);
+    assert.equal(mixedRes.data.ok, true);
+    assert.deepEqual(mixedRes.data.deleted, ['keep.png']);
+    assert.equal(mixedRes.data.errors.length, 1);
+    assert.equal(mixedRes.data.errors[0].name, 'absent.png');
+    assert.equal(typeof mixedRes.data.errors[0].error, 'string');
+    assert.ok(mixedRes.data.errors[0].error.length > 0);
+    assert.ok(!fs.existsSync(path.join(leaDir, 'keep.png')));
+
+    // Symlink et repertoire refuses (nom valide, erreur par entree).
+    const linkRes = await postDelete(['link.png']);
+    assert.equal(linkRes.status, 200);
+    assert.deepEqual(linkRes.data.deleted, []);
+    assert.equal(linkRes.data.errors.length, 1);
+    assert.equal(linkRes.data.errors[0].name, 'link.png');
+    assert.ok(fs.lstatSync(path.join(leaDir, 'link.png')).isSymbolicLink());
+    assert.ok(fs.existsSync(outside), 'cible du symlink intacte');
+    const dirRes = await postDelete(['subdir.png']);
+    assert.equal(dirRes.status, 200);
+    assert.deepEqual(dirRes.data.deleted, []);
+    assert.equal(dirRes.data.errors.length, 1);
+    assert.ok(fs.statSync(path.join(leaDir, 'subdir.png')).isDirectory());
+
+    // Journal : evenements file_delete, aucun contenu de fichier.
+    const log = readLog(harness);
+    assert.ok(log.includes('"event":"file_delete"'));
+    assert.ok(log.includes('"account":"lea"'));
+    assert.ok(!log.includes('SECRET-TOM-PHOTO'));
+    assert.ok(!log.includes('PNG-ACCENTS'));
+  } finally {
+    await harness.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 9c. Suppression de fichiers : admin (plusieurs comptes)
+// ---------------------------------------------------------------------------
+
+test('suppression fichiers admin : 401/403/400, lot multi-comptes, absent, symlink, journal', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    assert.equal((await adminCreateMember(admin, 'tom', 'tom-password-12345', 'Tom')).status, 303);
+
+    const leaDir = path.join(harness.atelierRoot, 'lea');
+    const tomDir = path.join(harness.atelierRoot, 'tom');
+    fs.mkdirSync(leaDir, { recursive: true });
+    fs.mkdirSync(tomDir, { recursive: true });
+    fs.writeFileSync(path.join(leaDir, 'a.png'), 'A');
+    fs.writeFileSync(path.join(leaDir, 'b.png'), 'B');
+    fs.writeFileSync(path.join(tomDir, 'c.png'), 'C');
+    fs.writeFileSync(path.join(tomDir, 'secret.png'), 'TOM-SECRET');
+    const outside = path.join(harness.root, 'outside.png');
+    fs.writeFileSync(outside, 'OUTSIDE');
+    fs.symlinkSync(outside, path.join(tomDir, 'link.png'));
+
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+
+    const adminPage = await admin.get('/admin');
+    assert.equal(adminPage.status, 200);
+    const adminCsrf = extractCsrf(adminPage.text);
+    const postAdminDelete = (items, opts = {}) =>
+      admin.post('/api/admin/files/delete', {
+        json: opts.json !== undefined ? opts.json : { items },
+        csrf: opts.csrf === undefined ? adminCsrf : opts.csrf,
+        origin: opts.origin,
+        headers: opts.headers,
+      });
+
+    // Sans session : 401.
+    const anon = makeClient(harness.baseUrl);
+    const anonRes = await anon.post('/api/admin/files/delete', {
+      json: { items: [{ account: 'lea', name: 'a.png' }] },
+      csrf: 'x',
+    });
+    assert.equal(anonRes.status, 401);
+
+    // Membre non admin : 403.
+    const leaCsrf = await pageCsrf(lea);
+    const memberRes = await lea.post('/api/admin/files/delete', {
+      json: { items: [{ account: 'lea', name: 'a.png' }] },
+      csrf: leaCsrf,
+    });
+    assert.equal(memberRes.status, 403);
+    assert.ok(fs.existsSync(path.join(leaDir, 'a.png')));
+
+    // CSRF / Origin invalides : 403.
+    assert.equal(
+      (await postAdminDelete([{ account: 'lea', name: 'a.png' }], { csrf: 'mauvais' })).status,
+      403,
+    );
+    assert.equal(
+      (await postAdminDelete([{ account: 'lea', name: 'a.png' }], { origin: 'http://evil.test' })).status,
+      403,
+    );
+    assert.equal(
+      (await admin.post('/api/admin/files/delete', {
+        json: { items: [{ account: 'lea', name: 'a.png' }] },
+        csrf: adminCsrf,
+        origin: null,
+      })).status,
+      403,
+    );
+    assert.ok(fs.existsSync(path.join(leaDir, 'a.png')));
+
+    // Entrees invalides : 400 sans aucune suppression.
+    const tooMany = Array.from({ length: 101 }, (_, i) => ({
+      account: 'lea',
+      name: `f${i}.png`,
+    }));
+    const invalidBodies = [
+      { json: {} },
+      { json: { items: 'lea/a.png' } },
+      { json: { items: [] } },
+      { json: { items: tooMany } },
+      { json: { items: ['a.png'] } },
+      { json: { items: [{ account: 'inconnu', name: 'a.png' }] } },
+      { json: { items: [{ account: '../lea', name: 'a.png' }] } },
+      { json: { items: [{ account: 'lea', name: '../a.png' }] } },
+      { json: { items: [{ account: 'lea', name: 'a/b.png' }] } },
+      { json: { items: [{ account: 'lea', name: 'ignore.txt' }] } },
+      { json: { items: [{ account: 'lea', name: '.cache.png' }] } },
+      { json: { items: [{ account: 'lea', name: 42 }] } },
+      { json: { items: [{ account: 'lea' }] } },
+      { json: { items: [{ account: 'lea', name: 'a.png' }, { account: 'lea', name: 'a.png' }] } },
+      { json: { items: [{ account: 'lea', name: 'a.png' }, { account: 'inconnu', name: 'b.png' }] } },
+      { json: { items: [{ account: 'lea', name: 'a.png' }, { account: 'lea', name: '../a.png' }] } },
+    ];
+    for (const entry of invalidBodies) {
+      const res = await postAdminDelete(null, entry);
+      assert.equal(res.status, 400, `corps invalide ${JSON.stringify(entry.json)}`);
+      assert.equal(res.data?.ok, false);
+      assert.ok(fs.existsSync(path.join(leaDir, 'a.png')), 'a.png intact apres 400');
+      assert.ok(fs.existsSync(path.join(leaDir, 'b.png')));
+      assert.ok(fs.existsSync(path.join(tomDir, 'c.png')));
+    }
+
+    // Lot multi-comptes.
+    const batch = [
+      { account: 'lea', name: 'a.png' },
+      { account: 'tom', name: 'c.png' },
+      { account: 'lea', name: 'b.png' },
+    ];
+    const batchRes = await postAdminDelete(batch);
+    assert.equal(batchRes.status, 200);
+    assert.equal(batchRes.data.ok, true);
+    assert.deepEqual(batchRes.data.deleted, batch);
+    assert.deepEqual(batchRes.data.errors, []);
+    assert.ok(!fs.existsSync(path.join(leaDir, 'a.png')));
+    assert.ok(!fs.existsSync(path.join(leaDir, 'b.png')));
+    assert.ok(!fs.existsSync(path.join(tomDir, 'c.png')));
+    assert.ok(fs.existsSync(path.join(tomDir, 'secret.png')), 'secret.png non touche');
+
+    // Nom absent + nom present : 200, erreur par entree.
+    const mixedRes = await postAdminDelete([
+      { account: 'tom', name: 'absent.png' },
+      { account: 'tom', name: 'secret.png' },
+    ]);
+    assert.equal(mixedRes.status, 200);
+    assert.equal(mixedRes.data.ok, true);
+    assert.deepEqual(mixedRes.data.deleted, [{ account: 'tom', name: 'secret.png' }]);
+    assert.equal(mixedRes.data.errors.length, 1);
+    assert.equal(mixedRes.data.errors[0].account, 'tom');
+    assert.equal(mixedRes.data.errors[0].name, 'absent.png');
+    assert.equal(typeof mixedRes.data.errors[0].error, 'string');
+    assert.ok(!fs.existsSync(path.join(tomDir, 'secret.png')));
+
+    // Symlink refuse.
+    const linkRes = await postAdminDelete([{ account: 'tom', name: 'link.png' }]);
+    assert.equal(linkRes.status, 200);
+    assert.deepEqual(linkRes.data.deleted, []);
+    assert.equal(linkRes.data.errors.length, 1);
+    assert.equal(linkRes.data.errors[0].name, 'link.png');
+    assert.ok(fs.lstatSync(path.join(tomDir, 'link.png')).isSymbolicLink());
+    assert.ok(fs.existsSync(outside));
+
+    // Les routes GET admin fichiers restent intactes.
+    assert.equal((await admin.get('/api/admin/files/lea')).status, 200);
+    const tomList = await admin.get('/api/admin/files/tom');
+    assert.equal(tomList.status, 200);
+    assert.deepEqual(tomList.data.files.map((f) => f.name), []);
+    assert.equal((await admin.get('/api/admin/files/tom/link.png')).status, 404);
+
+    const log = readLog(harness);
+    assert.ok(log.includes('"event":"admin_file_delete"'));
+    assert.ok(log.includes('"actor":"admin"'));
+    assert.ok(!log.includes('TOM-SECRET'));
+  } finally {
+    await harness.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
 // 10. PWA : manifest, service worker public et icones reelles
 // ---------------------------------------------------------------------------
 
@@ -10749,4 +11085,1315 @@ test('Galerie 0.14.5 (VM initGallery) : visionneuse (image, svg, html sandbox, p
   click(linkA, { preventDefault() {} });
   click(closeBtn, {});
   assert.equal(dialog.hidden, true);
+});
+
+// ---------------------------------------------------------------------------
+// 29. Galerie 0.14.6 : selection, suppression (membre et admin), CSS
+// ---------------------------------------------------------------------------
+
+function createVmDom() {
+  const docListeners = {};
+  const byId = {};
+  const doc = {};
+
+  function makeClassList(node) {
+    function tokens() {
+      return String(node.className || '')
+        .split(/\s+/)
+        .filter(Boolean);
+    }
+    function write(list) {
+      node.className = list.join(' ');
+    }
+    return {
+      add(name) {
+        const list = tokens();
+        if (list.indexOf(name) === -1) list.push(name);
+        write(list);
+      },
+      remove(name) {
+        write(tokens().filter((item) => item !== name));
+      },
+      toggle(name, force) {
+        const list = tokens();
+        const has = list.indexOf(name) !== -1;
+        const want = force === undefined ? !has : Boolean(force);
+        if (want && !has) list.push(name);
+        if (!want && has) {
+          const idx = list.indexOf(name);
+          list.splice(idx, 1);
+        }
+        write(list);
+        return want;
+      },
+      contains(name) {
+        return tokens().indexOf(name) !== -1;
+      },
+    };
+  }
+
+  function makeNode(tag, id) {
+    const node = {
+      tagName: String(tag || '').toUpperCase(),
+      id: id || '',
+      className: '',
+      textContent: '',
+      children: [],
+      parentNode: null,
+      attributes: {},
+      listeners: {},
+      hidden: false,
+      disabled: false,
+      checked: false,
+      indeterminate: false,
+      value: '',
+      href: '',
+      focused: false,
+      setAttribute(name, value) {
+        this.attributes[name] = String(value);
+        if (name === 'id') this.id = String(value);
+        if (name === 'class') this.className = String(value);
+        if (name === 'href') this.href = String(value);
+      },
+      getAttribute(name) {
+        return Object.prototype.hasOwnProperty.call(this.attributes, name)
+          ? this.attributes[name]
+          : null;
+      },
+      removeAttribute(name) {
+        delete this.attributes[name];
+      },
+      appendChild(child) {
+        if (!child) return child;
+        if (child.parentNode) {
+          const idx = child.parentNode.children.indexOf(child);
+          if (idx !== -1) child.parentNode.children.splice(idx, 1);
+        }
+        child.parentNode = this;
+        this.children.push(child);
+        return child;
+      },
+      removeChild(child) {
+        const idx = this.children.indexOf(child);
+        if (idx !== -1) {
+          this.children.splice(idx, 1);
+          child.parentNode = null;
+        }
+        return child;
+      },
+      replaceChild(newChild, oldChild) {
+        const idx = this.children.indexOf(oldChild);
+        if (idx === -1) return oldChild;
+        this.children[idx] = newChild;
+        newChild.parentNode = this;
+        oldChild.parentNode = null;
+        return oldChild;
+      },
+      replaceChildren() {
+        this.children.forEach((child) => {
+          child.parentNode = null;
+        });
+        this.children = [];
+        for (let i = 0; i < arguments.length; i += 1) this.appendChild(arguments[i]);
+      },
+      addEventListener(type, fn) {
+        if (!this.listeners[type]) this.listeners[type] = [];
+        this.listeners[type].push(fn);
+      },
+      focus() {
+        this.focused = true;
+        doc.activeElement = this;
+      },
+      contains(other) {
+        if (!other) return false;
+        if (other === this) return true;
+        return this.children.some((child) => child.contains(other));
+      },
+      querySelectorAll(selector) {
+        const selectors = selector.split(',').map((s) => s.trim());
+        const out = [];
+        const matches = (n) =>
+          selectors.some((sel) => {
+            if (sel === 'button:not([disabled])') return n.tagName === 'BUTTON' && n.disabled !== true;
+            if (sel === '[href]') {
+              return Boolean(n.href) || Object.prototype.hasOwnProperty.call(n.attributes, 'href');
+            }
+            if (sel === 'input:not([disabled])') return n.tagName === 'INPUT' && n.disabled !== true;
+            if (sel === 'select:not([disabled])') return n.tagName === 'SELECT' && n.disabled !== true;
+            if (sel === 'textarea:not([disabled])') return n.tagName === 'TEXTAREA' && n.disabled !== true;
+            if (sel === '[tabindex]:not([tabindex="-1"])') {
+              return Boolean(n.attributes.tabindex) && n.attributes.tabindex !== '-1';
+            }
+            return false;
+          });
+        const walk = (n) => {
+          n.children.forEach((child) => {
+            if (matches(child)) out.push(child);
+            walk(child);
+          });
+        };
+        walk(this);
+        return out;
+      },
+    };
+    node.classList = makeClassList(node);
+    if (id) byId[id] = node;
+    return node;
+  }
+
+  function el(tag, opts = {}) {
+    const node = makeNode(tag, opts.id);
+    if (opts.className) node.className = opts.className;
+    if (opts.text !== undefined) node.textContent = String(opts.text);
+    if (opts.attrs) {
+      for (const [key, value] of Object.entries(opts.attrs)) node.setAttribute(key, value);
+    }
+    if (opts.hidden) node.hidden = true;
+    if (opts.disabled) node.disabled = true;
+    if (opts.value !== undefined) node.value = opts.value;
+    if (opts.parent) opts.parent.appendChild(node);
+    return node;
+  }
+
+  const meta = el('meta', { attrs: { name: 'csrf-token', content: 'csrf-test' } });
+  const body = el('body');
+  doc.body = body;
+  doc.activeElement = body;
+  doc.getElementById = (id) => byId[id] || null;
+  doc.createElement = (tag) => makeNode(tag);
+  doc.addEventListener = (type, fn) => {
+    if (!docListeners[type]) docListeners[type] = [];
+    docListeners[type].push(fn);
+  };
+  doc.querySelector = (selector) =>
+    selector === 'meta[name="csrf-token"]' ? meta : null;
+
+  function fireKeydown(key, extra = {}) {
+    const event = Object.assign(
+      {
+        key,
+        shiftKey: false,
+        target: body,
+        defaultPrevented: false,
+        preventDefault() {
+          this.defaultPrevented = true;
+        },
+      },
+      extra,
+    );
+    (docListeners.keydown || []).forEach((fn) => fn(event));
+    return event;
+  }
+
+  return { doc, byId, el, makeNode, body, meta, fireKeydown };
+}
+
+function vmAppSource() {
+  const appSource = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'app.js'), 'utf8');
+  const start = appSource.indexOf('function focusableElements(');
+  const end = appSource.indexOf('\n  function initChat(', start);
+  assert.ok(start > 0 && end > start, 'helpers, initGallery et initAdminFiles extractibles');
+  return appSource.slice(start, end);
+}
+
+function clickNode(node, extra = {}) {
+  const event = Object.assign(
+    {
+      button: 0,
+      metaKey: false,
+      ctrlKey: false,
+      shiftKey: false,
+      altKey: false,
+      preventDefault() {},
+      stopPropagation() {},
+    },
+    extra,
+  );
+  (node.listeners.click || []).forEach((fn) => fn(event));
+  return event;
+}
+
+function changeNode(node) {
+  (node.listeners.change || []).forEach((fn) => fn({ target: node }));
+}
+
+async function flushPromises() {
+  for (let i = 0; i < 30; i += 1) await Promise.resolve();
+}
+
+function buildGalleryFixture() {
+  const dom = createVmDom();
+  const bar = dom.el('header', { className: 'bar', parent: dom.body });
+  const main = dom.el('main', { parent: dom.body });
+  const gallery = dom.el('section', {
+    id: 'gallery',
+    className: 'gallery',
+    attrs: { 'data-files-url': '/api/me/files' },
+    parent: main,
+  });
+  const statusEl = dom.el('p', { id: 'gallery-status', className: 'status', text: 'Chargement…', parent: gallery });
+  const errorEl = dom.el('p', { id: 'gallery-error', className: 'error', parent: gallery });
+  const listEl = dom.el('ul', { id: 'gallery-list', className: 'files', parent: gallery });
+  const selectAll = dom.el('input', { id: 'gallery-select-all', parent: main });
+  const selectedCount = dom.el('span', { id: 'gallery-selected-count', text: '0 sélectionné', parent: main });
+  const deleteSelected = dom.el('button', {
+    id: 'gallery-delete-selected',
+    className: 'danger',
+    disabled: true,
+    parent: main,
+  });
+  const actionStatus = dom.el('span', { id: 'gallery-action-status', parent: main });
+  const typeEl = dom.el('select', { id: 'gallery-type', value: 'all', parent: main });
+  const sortEl = dom.el('select', { id: 'gallery-sort', value: 'recent', parent: main });
+
+  const dialog = dom.el('div', {
+    id: 'gallery-delete-dialog',
+    className: 'modal',
+    hidden: true,
+    parent: main,
+  });
+  const backdrop = dom.el('div', { id: 'gallery-delete-backdrop', className: 'modal-backdrop', parent: dialog });
+  const text = dom.el('p', { id: 'gallery-delete-text', parent: dialog });
+  const cancel = dom.el('button', { id: 'gallery-delete-cancel', className: 'ghost', parent: dialog });
+  const confirm = dom.el('button', { id: 'gallery-delete-confirm', className: 'danger', parent: dialog });
+
+  const viewer = dom.el('div', { id: 'viewer-dialog', className: 'modal viewer', hidden: true, parent: main });
+  const viewerBackdrop = dom.el('div', { id: 'viewer-backdrop', parent: viewer });
+  const viewerTitle = dom.el('h3', { id: 'viewer-title', parent: viewer });
+  const viewerClose = dom.el('button', { id: 'viewer-close', parent: viewer });
+  const viewerBody = dom.el('div', { id: 'viewer-body', parent: viewer });
+  const viewerMeta = dom.el('p', { id: 'viewer-meta', parent: viewer });
+  const viewerPosition = dom.el('p', { id: 'viewer-position', parent: viewer });
+  const viewerPrev = dom.el('button', { id: 'viewer-prev', parent: viewer });
+  const viewerNext = dom.el('button', { id: 'viewer-next', parent: viewer });
+  const viewerDownload = dom.el('a', { id: 'viewer-download', href: '#', parent: viewer });
+
+  return {
+    ...dom,
+    bar,
+    main,
+    gallery,
+    statusEl,
+    errorEl,
+    listEl,
+    selectAll,
+    selectedCount,
+    deleteSelected,
+    actionStatus,
+    typeEl,
+    sortEl,
+    dialog,
+    backdrop,
+    text,
+    cancel,
+    confirm,
+    viewer,
+    viewerBackdrop,
+    viewerTitle,
+    viewerClose,
+    viewerBody,
+    viewerMeta,
+    viewerPosition,
+    viewerPrev,
+    viewerNext,
+    viewerDownload,
+  };
+}
+
+function galleryCardNames(listEl) {
+  return listEl.children
+    .filter((child) => child.className.split(/\s+/).includes('file'))
+    .map((card) => card.getAttribute('data-name'));
+}
+
+test('Galerie 0.14.6 : markup selection/modale dans /app/files et admin inchange', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const leaDir = path.join(harness.atelierRoot, 'lea');
+    fs.mkdirSync(leaDir, { recursive: true });
+    fs.writeFileSync(path.join(leaDir, 'photo.png'), 'x');
+
+    const page = await admin.get('/app/files');
+    assert.equal(page.status, 200);
+    assert.equal(page.headers.get('content-security-policy'), CSP, 'CSP inchangee');
+    assert.ok(page.text.includes('class="gallery-selection"'));
+    assert.ok(
+      page.text.includes('<label><input type="checkbox" id="gallery-select-all"> Tout sélectionner</label>'),
+    );
+    assert.match(page.text, /id="gallery-selected-count"[^>]*aria-live="polite"/);
+    assert.match(
+      page.text,
+      /<button type="button" id="gallery-delete-selected" class="danger" disabled>Supprimer la sélection<\/button>/,
+    );
+    assert.match(page.text, /id="gallery-action-status"[^>]*role="status"/);
+    assert.match(page.text, /id="gallery-error"[^>]*role="alert"/);
+    assert.ok(
+      page.text.indexOf('class="gallery-controls"') <
+        page.text.indexOf('class="gallery-selection"'),
+    );
+    assert.ok(
+      page.text.indexOf('class="gallery-selection"') < page.text.indexOf('id="gallery"'),
+    );
+    assert.ok(
+      page.text.includes(
+        '<div id="gallery-delete-dialog" class="modal" role="dialog" aria-modal="true" aria-labelledby="gallery-delete-title" aria-describedby="gallery-delete-text" hidden>',
+      ),
+    );
+    assert.ok(page.text.includes('id="gallery-delete-backdrop" class="modal-backdrop"'));
+    assert.ok(page.text.includes('class="modal-panel"'));
+    assert.ok(page.text.includes('<h3 id="gallery-delete-title">'));
+    assert.ok(page.text.includes('id="gallery-delete-text"'));
+    assert.ok(page.text.includes('id="gallery-delete-cancel" class="ghost">Annuler</button>'));
+    assert.ok(page.text.includes('id="gallery-delete-confirm" class="danger">Supprimer</button>'));
+    assert.ok(
+      page.text.indexOf('id="gallery-delete-dialog"') >
+        page.text.indexOf('</header>'),
+      'modale hors de la barre',
+    );
+    assert.ok(
+      page.text.indexOf('id="gallery-delete-dialog"') <
+        page.text.indexOf('<script src="/static/app.js" defer></script>'),
+      'modale avant app.js',
+    );
+    assert.ok(!/<script(?![^>]*\bsrc=)[^>]*>/i.test(page.text), 'aucun script inline');
+
+    const adminFiles = await admin.get('/admin/files');
+    assert.equal(adminFiles.status, 200);
+    assert.ok(adminFiles.text.includes('<script src="/static/app.js" defer></script>'));
+    assert.ok(!adminFiles.text.includes('id="viewer-dialog"'), 'pas de visionneuse membre');
+    assert.ok(!adminFiles.text.includes('id="gallery"'), 'pas de galerie membre');
+    assert.ok(!adminFiles.text.includes('id="chat-form"'), 'pas de chat');
+    assert.ok(!adminFiles.text.includes('id="gallery-delete-dialog"'));
+
+    const appSource = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'app.js'), 'utf8');
+    assert.ok(!appSource.includes('innerHTML'), 'aucun innerHTML dans app.js');
+    assert.match(appSource, /function initAdminFiles\(\) \{[\s\S]*?var root = document\.getElementById\('admin-files'\);\s*if \(!root\) return;/);
+    assert.match(appSource, /initAdminFiles\(\);/);
+    assert.match(appSource, /'\/api\/me\/files\/delete'/);
+    assert.match(appSource, /'\/api\/admin\/files\/delete'/);
+    assert.match(appSource, /'X-CSRF-Token': csrf/);
+    assert.match(appSource, /JSON\.stringify\(\{ names: names \}\)/);
+    assert.match(appSource, /JSON\.stringify\(\{ items: payload \}\)/);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('Admin 0.14.6 : markup controles, data-*, cases/boutons et app.js dans /admin/files', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    assert.equal((await adminCreateMember(admin, 'tom', 'tom-password-12345', 'Tom')).status, 303);
+    const leaDir = path.join(harness.atelierRoot, 'lea');
+    const tomDir = path.join(harness.atelierRoot, 'tom');
+    fs.mkdirSync(leaDir, { recursive: true });
+    fs.mkdirSync(tomDir, { recursive: true });
+    fs.writeFileSync(path.join(leaDir, 'photo.png'), '89504e470d0a1a0a', 'hex');
+    fs.writeFileSync(path.join(tomDir, 'secret.png'), 'x');
+
+    const page = await admin.get('/admin/files');
+    assert.equal(page.status, 200);
+    assert.ok(page.text.includes('class="gallery-controls admin-files-controls"'));
+    assert.ok(page.text.includes('<label for="admin-files-type">Type</label>'));
+    assert.ok(page.text.includes('<select id="admin-files-type">'));
+    assert.ok(page.text.includes('<label for="admin-files-sort">Trier</label>'));
+    assert.ok(page.text.includes('<select id="admin-files-sort">'));
+    for (const [value, label] of [
+      ['all', 'Tous'],
+      ['image', 'Images'],
+      ['presentation', 'Présentations'],
+      ['web', 'Pages web'],
+    ]) {
+      assert.ok(
+        page.text.includes(
+          `<option value="${value}"${value === 'all' ? ' selected' : ''}>${label}</option>`,
+        ),
+        `option admin type ${value}`,
+      );
+    }
+    for (const [value, label] of [
+      ['recent', 'Plus récents d\'abord'],
+      ['oldest', 'Plus anciens d\'abord'],
+      ['name-asc', 'Nom (A→Z)'],
+      ['name-desc', 'Nom (Z→A)'],
+      ['size-desc', 'Taille (gros → petits)'],
+      ['size-asc', 'Taille (petits → gros)'],
+    ]) {
+      assert.ok(
+        page.text.includes(
+          `<option value="${value}"${value === 'recent' ? ' selected' : ''}>${label}</option>`,
+        ),
+        `option admin tri ${value}`,
+      );
+    }
+    assert.ok(
+      page.text.includes('<label><input type="checkbox" id="admin-files-select-all"> Tout sélectionner</label>'),
+    );
+    assert.match(page.text, /id="admin-files-selected-count"[^>]*aria-live="polite"/);
+    assert.match(
+      page.text,
+      /<button type="button" id="admin-files-delete-selected" class="danger" disabled>Supprimer la sélection<\/button>/,
+    );
+    assert.match(page.text, /id="admin-files-action-status"[^>]*role="status"/);
+    assert.match(page.text, /id="admin-files-status"[^>]*role="status"/);
+    assert.match(page.text, /id="admin-files-error"[^>]*role="alert"/);
+    assert.ok(page.text.includes('id="admin-files"'));
+    assert.ok(
+      page.text.includes(
+        '<div id="admin-files-delete-dialog" class="modal" role="dialog" aria-modal="true" aria-labelledby="admin-files-delete-title" aria-describedby="admin-files-delete-text" hidden>',
+      ),
+    );
+    assert.ok(page.text.includes('id="admin-files-delete-backdrop" class="modal-backdrop"'));
+    assert.ok(page.text.includes('id="admin-files-delete-text"'));
+    assert.ok(page.text.includes('id="admin-files-delete-cancel" class="ghost">Annuler</button>'));
+    assert.ok(page.text.includes('id="admin-files-delete-confirm" class="danger">Supprimer</button>'));
+    assert.ok(page.text.includes('<script src="/static/app.js" defer></script>'));
+    assert.ok(!/<script(?![^>]*\bsrc=)[^>]*>/i.test(page.text), 'aucun script inline');
+
+    assert.match(page.text, /<section class="card admin-files-account" data-account="lea">/);
+    assert.match(page.text, /<section class="card admin-files-account" data-account="tom">/);
+    assert.match(
+      page.text,
+      /<li class="file" data-account="lea" data-name="photo\.png" data-size="\d+" data-modified="[^"]+">/,
+    );
+    assert.ok(
+      page.text.includes(
+        'class="file-select" aria-label="Sélectionner photo.png" data-account="lea" data-name="photo.png"',
+      ),
+    );
+    assert.ok(
+      page.text.includes(
+        'class="file-delete" aria-label="Supprimer photo.png" title="Supprimer photo.png" data-account="lea" data-name="photo.png"',
+      ),
+    );
+    assert.ok(page.text.includes('class="muted admin-files-empty" data-empty="empty" hidden>Aucun fichier.</li>'));
+    assert.ok(
+      page.text.includes('class="muted admin-files-empty" data-empty="filtered" hidden>Aucun fichier pour ce filtre.</p>'),
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
+test('Galerie 0.14.6 (VM initGallery) : selection, modale, suppression, rechargement et visionneuse', async () => {
+  const fixture = buildGalleryFixture();
+  let listFiles = [
+    { name: 'a.png', size: 100, modified: '2026-06-06T00:00:00.000Z', type: 'image/png' },
+    { name: 'b.html', size: 200, modified: '2026-06-05T00:00:00.000Z', type: 'text/html' },
+    { name: 'c.svg', size: 300, modified: '2026-06-04T00:00:00.000Z', type: 'image/svg+xml' },
+    { name: 'd.pptx', size: 400, modified: '2026-06-03T00:00:00.000Z', type: 'presentation' },
+    { name: 'e.png', size: 500, modified: '2026-06-02T00:00:00.000Z', type: 'image/png' },
+    { name: 'f.html', size: 600, modified: '2026-06-01T00:00:00.000Z', type: 'text/html' },
+  ];
+  const fetchCalls = [];
+  let deleteImpl = null;
+  const windowMock = { location: { href: '' } };
+  const context = vm.createContext({
+    document: fixture.doc,
+    window: windowMock,
+    fetch(url, options) {
+      fetchCalls.push({ url, options });
+      if (url === '/api/me/files') {
+        return Promise.resolve({
+          status: 200,
+          ok: true,
+          json: () => Promise.resolve({ files: listFiles }),
+        });
+      }
+      if (url === '/api/me/files/delete') {
+        return deleteImpl(url, options);
+      }
+      return Promise.reject(new Error('fetch inattendu: ' + url));
+    },
+    formatSize: (bytes) => (typeof bytes === 'number' ? bytes + ' o' : ''),
+    formatDate: () => 'date',
+    iconFor: () => '📄',
+    isRasterName: (name) => /\.(png|jpe?g|webp|gif)$/i.test(name),
+    isRasterFile: () => false,
+  });
+  vm.runInContext(
+    `${vmAppSource()}\nthis.__gallery = { initGallery, deleteDialogMessage };`,
+    context,
+  );
+  context.__gallery.initGallery();
+  await flushPromises();
+
+  // Message de confirmation : max 5 noms puis ellipse.
+  const message6 = context.__gallery.deleteDialogMessage([
+    'a.png',
+    'b.html',
+    'c.svg',
+    'd.pptx',
+    'e.png',
+    'f.html',
+  ]);
+  assert.ok(message6.startsWith('Supprimer 6 fichiers ? Cette action est définitive.'));
+  assert.ok(message6.includes('a.png, b.html, c.svg, d.pptx, e.png …'));
+  assert.ok(!message6.includes('f.html'));
+
+  assert.equal(fixture.listEl.children.length, 6);
+  assert.equal(fixture.statusEl.textContent, '6 fichiers.');
+  assert.equal(fixture.selectedCount.textContent, '0 sélectionné');
+  assert.equal(fixture.deleteSelected.disabled, true);
+
+  // Tout sélectionner : cases, compteur, bouton, classes.
+  fixture.selectAll.checked = true;
+  changeNode(fixture.selectAll);
+  assert.equal(fixture.selectedCount.textContent, '6 sélectionnés');
+  assert.equal(fixture.deleteSelected.disabled, false);
+  assert.equal(fixture.selectAll.indeterminate, false);
+  for (const card of fixture.listEl.children) {
+    assert.ok(card.classList.contains('selected'), 'carte selectionnee');
+    const labels = [];
+    (function walk(node) {
+      node.children.forEach((child) => {
+        if (child.className.split(/\s+/).includes('file-select-label')) labels.push(child);
+        walk(child);
+      });
+    })(card);
+    assert.equal(labels.length, 1, 'un label .file-select-label par carte');
+    assert.equal(labels[0].children.length, 1, 'une case dans le label');
+    const box = labels[0].children[0];
+    assert.ok(box.className.split(/\s+/).includes('file-select'));
+    assert.equal(box.checked, true, 'case .file-select cochee');
+  }
+  fixture.selectAll.checked = false;
+  changeNode(fixture.selectAll);
+  assert.equal(fixture.selectedCount.textContent, '0 sélectionné');
+  assert.equal(fixture.deleteSelected.disabled, true);
+
+  // Selection individuelle + indeterminate.
+  const cardA = fixture.listEl.children[0];
+  const cardB = fixture.listEl.children[1];
+  const boxOf = (card) => {
+    let found = null;
+    (function walk(node) {
+      node.children.forEach((child) => {
+        if (!found && child.className.split(/\s+/).includes('file-select')) found = child;
+        walk(child);
+      });
+    })(card);
+    return found;
+  };
+  const boxA = boxOf(cardA);
+  const boxB = boxOf(cardB);
+  assert.equal(boxA.getAttribute('aria-label'), 'Sélectionner a.png');
+  boxA.checked = true;
+  changeNode(boxA);
+  assert.equal(fixture.selectedCount.textContent, '1 sélectionné');
+  assert.equal(fixture.selectAll.indeterminate, true);
+  assert.ok(cardA.classList.contains('selected'));
+  boxB.checked = true;
+  changeNode(boxB);
+  assert.equal(fixture.selectedCount.textContent, '2 sélectionnés');
+
+  // Changement de filtre : selection videe.
+  fixture.typeEl.value = 'image';
+  changeNode(fixture.typeEl);
+  assert.equal(fixture.selectedCount.textContent, '0 sélectionné');
+  assert.equal(fixture.deleteSelected.disabled, true);
+  assert.equal(fixture.selectAll.indeterminate, false);
+  assert.equal(fixture.statusEl.textContent, '3 fichiers affichés sur 6.');
+  assert.deepEqual(galleryCardNames(fixture.listEl), ['a.png', 'c.svg', 'e.png']);
+
+  // Changement de tri : selection videe aussi.
+  const imageBox = boxOf(fixture.listEl.children[0]);
+  imageBox.checked = true;
+  changeNode(imageBox);
+  assert.equal(fixture.selectedCount.textContent, '1 sélectionné');
+  fixture.sortEl.value = 'name-desc';
+  changeNode(fixture.sortEl);
+  assert.equal(fixture.selectedCount.textContent, '0 sélectionné');
+  fixture.typeEl.value = 'all';
+  changeNode(fixture.typeEl);
+  fixture.sortEl.value = 'recent';
+  changeNode(fixture.sortEl);
+  assert.equal(fixture.statusEl.textContent, '6 fichiers.');
+
+  // Modale de confirmation en lot : texte, focus Annuler, inert, scroll.
+  fixture.selectAll.checked = true;
+  changeNode(fixture.selectAll);
+  clickNode(fixture.deleteSelected);
+  assert.equal(fixture.dialog.hidden, false);
+  assert.ok(fixture.text.textContent.startsWith('Supprimer 6 fichiers ? Cette action est définitive.'));
+  assert.ok(fixture.text.textContent.includes('…'));
+  assert.ok(!fixture.text.textContent.includes('f.html'));
+  assert.equal(fixture.cancel.focused, true, 'focus initial sur Annuler');
+  assert.equal(fixture.body.classList.contains('modal-open'), true);
+  assert.equal(fixture.bar.getAttribute('inert'), '');
+  assert.equal(fixture.gallery.getAttribute('inert'), '');
+
+  // Echap ferme et restitue le focus.
+  const esc = fixture.fireKeydown('Escape');
+  assert.ok(esc.defaultPrevented);
+  assert.equal(fixture.dialog.hidden, true);
+  assert.equal(fixture.body.classList.contains('modal-open'), false);
+  assert.equal(fixture.bar.getAttribute('inert'), null);
+  assert.equal(fixture.gallery.getAttribute('inert'), null);
+  assert.equal(fixture.deleteSelected.focused, true, 'focus rendu au declencheur');
+
+  // Backdrop ferme.
+  clickNode(fixture.deleteSelected);
+  assert.equal(fixture.dialog.hidden, false);
+  clickNode(fixture.backdrop);
+  assert.equal(fixture.dialog.hidden, true);
+  assert.equal(fixture.deleteSelected.focused, true);
+
+  // Suppression individuelle : visionneuse ouverte sur le fichier supprime.
+  fixture.selectAll.checked = false;
+  changeNode(fixture.selectAll);
+  clickNode(fixture.listEl.children[0].children[0].children[1], { preventDefault() {} });
+  assert.equal(fixture.viewer.hidden, false, 'visionneuse ouverte');
+  const deleteA = (() => {
+    let found = null;
+    (function walk(node) {
+      node.children.forEach((child) => {
+        if (!found && child.className.split(/\s+/).includes('file-delete')) found = child;
+        walk(child);
+      });
+    })(fixture.listEl.children[0]);
+    return found;
+  })();
+  assert.equal(deleteA.getAttribute('aria-label'), 'Supprimer a.png');
+  assert.equal(deleteA.getAttribute('title'), 'Supprimer a.png');
+  clickNode(deleteA);
+  assert.equal(fixture.dialog.hidden, false);
+  assert.ok(fixture.text.textContent.startsWith('Supprimer 1 fichier ? Cette action est définitive.'));
+  assert.ok(fixture.text.textContent.includes('a.png'));
+
+  // Annuler sur une suppression individuelle : focus rendu au bouton .file-delete.
+  clickNode(fixture.cancel);
+  assert.equal(fixture.dialog.hidden, true);
+  assert.equal(fixture.doc.activeElement, deleteA, 'Annuler rend le focus au declencheur');
+  clickNode(deleteA);
+  assert.equal(fixture.dialog.hidden, false);
+
+  deleteImpl = () =>
+    Promise.resolve({
+      status: 200,
+      ok: true,
+      json: () => Promise.resolve({ ok: true, deleted: ['a.png'], errors: [] }),
+    });
+  listFiles = listFiles.filter((file) => file.name !== 'a.png');
+  const confirmCallsBefore = fetchCalls.length;
+  clickNode(fixture.confirm);
+  await flushPromises();
+  const deleteCall = fetchCalls
+    .slice(confirmCallsBefore)
+    .find((call) => call.url === '/api/me/files/delete');
+  assert.ok(deleteCall, 'POST suppression envoye');
+  assert.equal(deleteCall.options.method, 'POST');
+  assert.equal(deleteCall.options.credentials, 'same-origin');
+  assert.equal(deleteCall.options.headers['X-CSRF-Token'], 'csrf-test');
+  assert.equal(deleteCall.options.headers['Content-Type'], 'application/json');
+  assert.equal(deleteCall.options.headers.Accept, 'application/json');
+  assert.deepEqual(JSON.parse(deleteCall.options.body), { names: ['a.png'] });
+  assert.equal(fixture.dialog.hidden, true, 'modale fermee apres succes');
+  assert.equal(fixture.viewer.hidden, true, 'visionneuse fermee si fichier supprime');
+  assert.equal(fixture.actionStatus.textContent, '1 fichier supprimé.');
+  assert.equal(fixture.selectedCount.textContent, '0 sélectionné');
+  assert.equal(fixture.listEl.children.length, 5);
+  assert.equal(fixture.statusEl.textContent, '5 fichiers.');
+  const nextCardLink = fixture.listEl.children[0].children[0].children[1];
+  assert.equal(nextCardLink.textContent, 'b.html');
+  assert.equal(fixture.doc.activeElement, nextCardLink, 'focus sur la carte suivante apres suppression');
+  assert.notEqual(fixture.doc.activeElement, deleteA, 'jamais sur le bouton detache');
+  assert.equal(
+    fetchCalls.filter((call) => call.url === '/api/me/files').length,
+    2,
+    'galerie rechargee',
+  );
+
+  // Succes partiel avec erreurs.
+  const deleteB = (() => {
+    let found = null;
+    (function walk(node) {
+      node.children.forEach((child) => {
+        if (!found && child.className.split(/\s+/).includes('file-delete')) found = child;
+        walk(child);
+      });
+    })(fixture.listEl.children[0]);
+    return found;
+  })();
+  clickNode(deleteB);
+  deleteImpl = () =>
+    Promise.resolve({
+      status: 200,
+      ok: true,
+      json: () =>
+        Promise.resolve({
+          ok: true,
+          deleted: ['b.html'],
+          errors: [{ name: 'absent.png', error: 'Fichier introuvable.' }],
+        }),
+    });
+  listFiles = listFiles.filter((file) => file.name !== 'b.html');
+  clickNode(fixture.confirm);
+  await flushPromises();
+  assert.equal(fixture.actionStatus.textContent, '1 fichier supprimé. 1 erreur.');
+  assert.equal(fixture.listEl.children.length, 4);
+
+  // Erreur HTTP : #gallery-error, modale fermee, bouton reactive.
+  clickNode(deleteB);
+  deleteImpl = () =>
+    Promise.resolve({
+      status: 403,
+      ok: false,
+      json: () => Promise.resolve({ ok: false, error: 'Accès refusé.' }),
+    });
+  clickNode(fixture.confirm);
+  await flushPromises();
+  assert.equal(fixture.dialog.hidden, true);
+  assert.equal(fixture.errorEl.textContent, 'Suppression impossible. Accès refusé.');
+  assert.equal(fixture.confirm.disabled, false);
+  assert.equal(fixture.listEl.children.length, 4, 'liste inchangee apres erreur');
+
+  // Erreur reseau.
+  clickNode(deleteB);
+  deleteImpl = () => Promise.reject(new Error('reseau'));
+  clickNode(fixture.confirm);
+  await flushPromises();
+  assert.equal(fixture.errorEl.textContent, 'Suppression impossible. reseau');
+  assert.equal(fixture.dialog.hidden, true);
+
+  // 401 -> /login.
+  windowMock.location.href = '';
+  clickNode(deleteB);
+  deleteImpl = () => Promise.resolve({ status: 401, ok: false, json: () => Promise.resolve(null) });
+  clickNode(fixture.confirm);
+  await flushPromises();
+  assert.equal(windowMock.location.href, '/login');
+
+  // Suppression de la derniere carte : focus sur la precedente.
+  windowMock.location.href = '';
+  const lastDelete = (() => {
+    let found = null;
+    (function walk(node) {
+      node.children.forEach((child) => {
+        if (!found && child.className.split(/\s+/).includes('file-delete')) found = child;
+        walk(child);
+      });
+    })(fixture.listEl.children[fixture.listEl.children.length - 1]);
+    return found;
+  })();
+  clickNode(lastDelete);
+  deleteImpl = () =>
+    Promise.resolve({
+      status: 200,
+      ok: true,
+      json: () => Promise.resolve({ ok: true, deleted: ['f.html'], errors: [] }),
+    });
+  listFiles = listFiles.filter((file) => file.name !== 'f.html');
+  clickNode(fixture.confirm);
+  await flushPromises();
+  assert.equal(fixture.listEl.children.length, 3);
+  const previousCardLink =
+    fixture.listEl.children[2].children[0].children[1];
+  assert.equal(previousCardLink.textContent, 'e.png');
+  assert.equal(
+    fixture.doc.activeElement,
+    previousCardLink,
+    'focus sur la carte precedente quand la derniere est supprimee',
+  );
+
+  // Plus aucune carte : focus sur #gallery-select-all.
+  const firstDelete = (() => {
+    let found = null;
+    (function walk(node) {
+      node.children.forEach((child) => {
+        if (!found && child.className.split(/\s+/).includes('file-delete')) found = child;
+        walk(child);
+      });
+    })(fixture.listEl.children[0]);
+    return found;
+  })();
+  clickNode(firstDelete);
+  deleteImpl = () =>
+    Promise.resolve({
+      status: 200,
+      ok: true,
+      json: () => Promise.resolve({ ok: true, deleted: ['c.svg'], errors: [] }),
+    });
+  listFiles = [];
+  clickNode(fixture.confirm);
+  await flushPromises();
+  assert.equal(fixture.listEl.children.length, 0);
+  assert.equal(fixture.doc.activeElement, fixture.selectAll, 'repli focus sur Tout selectionner');
+});
+
+function buildAdminFixture() {
+  const dom = createVmDom();
+  const bar = dom.el('header', { className: 'bar', parent: dom.body });
+  const main = dom.el('main', { parent: dom.body });
+  const typeEl = dom.el('select', { id: 'admin-files-type', value: 'all', parent: main });
+  const sortEl = dom.el('select', { id: 'admin-files-sort', value: 'recent', parent: main });
+  const selectAll = dom.el('input', { id: 'admin-files-select-all', parent: main });
+  const selectedCount = dom.el('span', { id: 'admin-files-selected-count', text: '0 sélectionné', parent: main });
+  const deleteSelected = dom.el('button', {
+    id: 'admin-files-delete-selected',
+    className: 'danger',
+    disabled: true,
+    parent: main,
+  });
+  const actionStatus = dom.el('span', { id: 'admin-files-action-status', parent: main });
+  const statusEl = dom.el('p', { id: 'admin-files-status', parent: main });
+  const errorEl = dom.el('p', { id: 'admin-files-error', parent: main });
+  const root = dom.el('div', {
+    id: 'admin-files',
+    attrs: { 'data-delete-url': '/api/admin/files/delete' },
+    parent: main,
+  });
+
+  const dialog = dom.el('div', {
+    id: 'admin-files-delete-dialog',
+    className: 'modal',
+    hidden: true,
+    parent: main,
+  });
+  const backdrop = dom.el('div', { id: 'admin-files-delete-backdrop', className: 'modal-backdrop', parent: dialog });
+  const text = dom.el('p', { id: 'admin-files-delete-text', parent: dialog });
+  const cancel = dom.el('button', { id: 'admin-files-delete-cancel', className: 'ghost', parent: dialog });
+  const confirm = dom.el('button', { id: 'admin-files-delete-confirm', className: 'danger', parent: dialog });
+
+  const sections = {};
+  function addAccount(account, files) {
+    const section = dom.el('section', {
+      className: 'card admin-files-account',
+      attrs: { 'data-account': account },
+      parent: root,
+    });
+    const ul = dom.el('ul', {
+      className: 'files',
+      attrs: { 'data-account': account },
+      parent: section,
+    });
+    const items = {};
+    for (const file of files) {
+      const li = dom.el('li', {
+        className: 'file',
+        attrs: {
+          'data-account': account,
+          'data-name': file.name,
+          'data-size': String(file.size),
+          'data-modified': file.modified,
+        },
+        parent: ul,
+      });
+      const fileName = dom.el('a', {
+        className: 'file-name',
+        text: file.name,
+        attrs: { href: '/fichier/' + file.name, download: file.name },
+        parent: li,
+      });
+      const label = dom.el('label', { className: 'file-select-label', parent: li });
+      const box = dom.el('input', {
+        className: 'file-select',
+        attrs: {
+          'aria-label': 'Sélectionner ' + file.name,
+          'data-account': account,
+          'data-name': file.name,
+        },
+        parent: label,
+      });
+      const del = dom.el('button', {
+        className: 'file-delete',
+        attrs: {
+          'aria-label': 'Supprimer ' + file.name,
+          title: 'Supprimer ' + file.name,
+          'data-account': account,
+          'data-name': file.name,
+        },
+        parent: li,
+      });
+      items[file.name] = { li, fileName, box, del };
+    }
+    const emptyNone = dom.el('li', {
+      className: 'muted admin-files-empty',
+      attrs: { 'data-empty': 'empty' },
+      text: 'Aucun fichier.',
+      parent: ul,
+    });
+    emptyNone.hidden = files.length > 0;
+    const emptyFiltered = dom.el('p', {
+      className: 'muted admin-files-empty',
+      attrs: { 'data-empty': 'filtered' },
+      text: 'Aucun fichier pour ce filtre.',
+      parent: section,
+    });
+    emptyFiltered.hidden = true;
+    sections[account] = { section, ul, items, emptyNone, emptyFiltered };
+  }
+
+  addAccount('lea', [
+    { name: 'a.png', size: 100, modified: '2026-01-03T00:00:00.000Z' },
+    { name: 'b.html', size: 200, modified: '2026-01-02T00:00:00.000Z' },
+    { name: 'c.pptx', size: 300, modified: '2026-01-01T00:00:00.000Z' },
+  ]);
+  addAccount('tom', [
+    { name: 'd.png', size: 50, modified: '2026-01-04T00:00:00.000Z' },
+    { name: 'e.html', size: 150, modified: '2026-01-05T00:00:00.000Z' },
+  ]);
+  addAccount('zoe', []);
+
+  return {
+    ...dom,
+    bar,
+    main,
+    root,
+    typeEl,
+    sortEl,
+    selectAll,
+    selectedCount,
+    deleteSelected,
+    actionStatus,
+    statusEl,
+    errorEl,
+    dialog,
+    backdrop,
+    text,
+    cancel,
+    confirm,
+    sections,
+  };
+}
+
+function visibleFileNames(ul) {
+  return ul.children
+    .filter(
+      (child) =>
+        child.className.split(/\s+/).includes('file') && child.hidden !== true,
+    )
+    .map((child) => child.getAttribute('data-name'));
+}
+
+test('Admin 0.14.6 (VM initAdminFiles) : filtre/tri par compte, selection multi-comptes, suppression DOM', async () => {
+  const fixture = buildAdminFixture();
+  const fetchCalls = [];
+  let deleteImpl = null;
+  const windowMock = { location: { href: '' } };
+  const context = vm.createContext({
+    document: fixture.doc,
+    window: windowMock,
+    fetch(url, options) {
+      fetchCalls.push({ url, options });
+      if (url === '/api/admin/files/delete') return deleteImpl(url, options);
+      return Promise.reject(new Error('fetch inattendu: ' + url));
+    },
+    formatSize: (bytes) => (typeof bytes === 'number' ? bytes + ' o' : ''),
+    formatDate: () => 'date',
+    iconFor: () => '📄',
+    isRasterName: () => false,
+    isRasterFile: () => false,
+  });
+  vm.runInContext(
+    `${vmAppSource()}\nthis.__admin = { initAdminFiles, initGallery };`,
+    context,
+  );
+  // initGallery sans #gallery : retour immediat, aucun fetch.
+  context.__admin.initGallery();
+  assert.equal(fetchCalls.length, 0);
+  context.__admin.initAdminFiles();
+
+  // Tri recent par defaut, par compte ; compte vide garde son message.
+  assert.deepEqual(visibleFileNames(fixture.sections.lea.ul), ['a.png', 'b.html', 'c.pptx']);
+  assert.deepEqual(visibleFileNames(fixture.sections.tom.ul), ['e.html', 'd.png']);
+  assert.deepEqual(visibleFileNames(fixture.sections.zoe.ul), []);
+  assert.equal(fixture.sections.zoe.emptyNone.hidden, false);
+  assert.equal(fixture.sections.zoe.emptyFiltered.hidden, true);
+  assert.equal(fixture.statusEl.textContent, '5 fichiers.');
+  assert.equal(fixture.selectedCount.textContent, '0 sélectionné');
+  assert.equal(fixture.deleteSelected.disabled, true);
+
+  // Filtre Type : par compte, message "Aucun fichier pour ce filtre.".
+  fixture.typeEl.value = 'presentation';
+  changeNode(fixture.typeEl);
+  assert.deepEqual(visibleFileNames(fixture.sections.lea.ul), ['c.pptx']);
+  assert.equal(fixture.sections.lea.emptyNone.hidden, true);
+  assert.equal(fixture.sections.lea.emptyFiltered.hidden, true);
+  assert.deepEqual(visibleFileNames(fixture.sections.tom.ul), []);
+  assert.equal(fixture.sections.tom.emptyNone.hidden, true);
+  assert.equal(fixture.sections.tom.emptyFiltered.hidden, false);
+  assert.equal(fixture.sections.zoe.emptyNone.hidden, false);
+  assert.equal(fixture.sections.zoe.emptyFiltered.hidden, true);
+  assert.equal(fixture.statusEl.textContent, '1 fichier affiché sur 5.');
+
+  fixture.typeEl.value = 'image';
+  changeNode(fixture.typeEl);
+  assert.deepEqual(visibleFileNames(fixture.sections.lea.ul), ['a.png']);
+  assert.deepEqual(visibleFileNames(fixture.sections.tom.ul), ['d.png']);
+  assert.equal(fixture.statusEl.textContent, '2 fichiers affichés sur 5.');
+
+  fixture.typeEl.value = 'all';
+  changeNode(fixture.typeEl);
+  assert.equal(fixture.statusEl.textContent, '5 fichiers.');
+  assert.equal(fixture.sections.tom.emptyFiltered.hidden, true);
+
+  // Tri par nom par compte.
+  fixture.sortEl.value = 'name-asc';
+  changeNode(fixture.sortEl);
+  assert.deepEqual(visibleFileNames(fixture.sections.lea.ul), ['a.png', 'b.html', 'c.pptx']);
+  assert.deepEqual(visibleFileNames(fixture.sections.tom.ul), ['d.png', 'e.html']);
+
+  // Selection multi-comptes + indeterminate.
+  fixture.sections.lea.items['a.png'].box.checked = true;
+  changeNode(fixture.sections.lea.items['a.png'].box);
+  fixture.sections.tom.items['d.png'].box.checked = true;
+  changeNode(fixture.sections.tom.items['d.png'].box);
+  assert.equal(fixture.selectedCount.textContent, '2 sélectionnés');
+  assert.equal(fixture.selectAll.indeterminate, true);
+  assert.equal(fixture.selectAll.checked, false);
+  assert.equal(fixture.deleteSelected.disabled, false);
+  assert.ok(fixture.sections.lea.items['a.png'].li.classList.contains('selected'));
+  assert.ok(fixture.sections.tom.items['d.png'].li.classList.contains('selected'));
+
+  // Tout selectionner sur les fichiers affiches, puis tout decocher.
+  fixture.selectAll.checked = true;
+  changeNode(fixture.selectAll);
+  assert.equal(fixture.selectedCount.textContent, '5 sélectionnés');
+  fixture.selectAll.checked = false;
+  changeNode(fixture.selectAll);
+  assert.equal(fixture.selectedCount.textContent, '0 sélectionné');
+
+  // Changement de filtre/tri : selection videe.
+  fixture.sections.lea.items['a.png'].box.checked = true;
+  changeNode(fixture.sections.lea.items['a.png'].box);
+  fixture.typeEl.value = 'web';
+  changeNode(fixture.typeEl);
+  assert.equal(fixture.selectedCount.textContent, '0 sélectionné');
+  fixture.typeEl.value = 'all';
+  changeNode(fixture.typeEl);
+  fixture.sections.lea.items['a.png'].box.checked = true;
+  changeNode(fixture.sections.lea.items['a.png'].box);
+  fixture.sortEl.value = 'recent';
+  changeNode(fixture.sortEl);
+  assert.equal(fixture.selectedCount.textContent, '0 sélectionné');
+
+  // Suppression en lot multi-comptes : modale, Echap, confirmation.
+  fixture.sections.lea.items['a.png'].box.checked = true;
+  changeNode(fixture.sections.lea.items['a.png'].box);
+  fixture.sections.tom.items['d.png'].box.checked = true;
+  changeNode(fixture.sections.tom.items['d.png'].box);
+  clickNode(fixture.deleteSelected);
+  assert.equal(fixture.dialog.hidden, false);
+  assert.ok(fixture.text.textContent.startsWith('Supprimer 2 fichiers ? Cette action est définitive.'));
+  assert.ok(fixture.text.textContent.includes('tom/d.png'));
+  assert.ok(fixture.text.textContent.includes('lea/a.png'));
+  assert.equal(fixture.cancel.focused, true);
+  assert.equal(fixture.body.classList.contains('modal-open'), true);
+  assert.equal(fixture.bar.getAttribute('inert'), '');
+  assert.equal(fixture.root.getAttribute('inert'), '');
+  const esc = fixture.fireKeydown('Escape');
+  assert.ok(esc.defaultPrevented);
+  assert.equal(fixture.dialog.hidden, true);
+  assert.equal(fixture.bar.getAttribute('inert'), null);
+  assert.equal(fixture.root.getAttribute('inert'), null);
+  assert.equal(fixture.body.classList.contains('modal-open'), false);
+  assert.equal(fixture.deleteSelected.focused, true);
+
+  clickNode(fixture.deleteSelected);
+  deleteImpl = () =>
+    Promise.resolve({
+      status: 200,
+      ok: true,
+      json: () =>
+        Promise.resolve({
+          ok: true,
+          deleted: [
+            { account: 'lea', name: 'a.png' },
+            { account: 'tom', name: 'd.png' },
+          ],
+          errors: [],
+        }),
+    });
+  clickNode(fixture.confirm);
+  await flushPromises();
+  const batchCall = fetchCalls.find((call) => call.url === '/api/admin/files/delete');
+  assert.ok(batchCall, 'POST suppression admin envoye');
+  assert.equal(batchCall.options.method, 'POST');
+  assert.equal(batchCall.options.credentials, 'same-origin');
+  assert.equal(batchCall.options.headers['X-CSRF-Token'], 'csrf-test');
+  assert.equal(batchCall.options.headers['Content-Type'], 'application/json');
+  assert.equal(batchCall.options.headers.Accept, 'application/json');
+  assert.deepEqual(JSON.parse(batchCall.options.body), {
+    items: [
+      { account: 'tom', name: 'd.png' },
+      { account: 'lea', name: 'a.png' },
+    ],
+  });
+  assert.equal(fixture.dialog.hidden, true);
+  assert.equal(fixture.actionStatus.textContent, '2 fichiers supprimés.');
+  assert.equal(fixture.selectedCount.textContent, '0 sélectionné');
+  assert.equal(fixture.statusEl.textContent, '3 fichiers.');
+  assert.equal(fixture.sections.lea.ul.children.includes(fixture.sections.lea.items['a.png'].li), false);
+  assert.equal(fixture.sections.tom.ul.children.includes(fixture.sections.tom.items['d.png'].li), false);
+  assert.equal(
+    fixture.doc.activeElement,
+    fixture.deleteSelected,
+    'lot : focus reste sur Supprimer la selection',
+  );
+
+  // Suppression individuelle : Annuler rend le focus au bouton .file-delete.
+  clickNode(fixture.sections.lea.items['b.html'].del);
+  assert.equal(fixture.dialog.hidden, false);
+  assert.ok(fixture.text.textContent.includes('lea/b.html'));
+  clickNode(fixture.cancel);
+  assert.equal(fixture.dialog.hidden, true);
+  assert.equal(
+    fixture.doc.activeElement,
+    fixture.sections.lea.items['b.html'].del,
+    'Annuler rend le focus au declencheur',
+  );
+  clickNode(fixture.sections.lea.items['b.html'].del);
+  assert.equal(fixture.dialog.hidden, false);
+  deleteImpl = () =>
+    Promise.resolve({
+      status: 200,
+      ok: true,
+      json: () =>
+        Promise.resolve({
+          ok: true,
+          deleted: [{ account: 'lea', name: 'b.html' }],
+          errors: [],
+        }),
+    });
+  clickNode(fixture.confirm);
+  await flushPromises();
+  assert.equal(fixture.actionStatus.textContent, '1 fichier supprimé.');
+  assert.equal(fixture.statusEl.textContent, '2 fichiers.');
+  assert.equal(fixture.sections.lea.ul.children.includes(fixture.sections.lea.items['b.html'].li), false);
+  assert.equal(
+    fixture.doc.activeElement,
+    fixture.sections.lea.items['c.pptx'].fileName,
+    'focus sur le fichier suivant de la meme section',
+  );
+  assert.notEqual(
+    fixture.doc.activeElement,
+    fixture.sections.lea.items['b.html'].del,
+    'jamais sur un bouton retire du DOM',
+  );
+
+  // Erreur 403 : message, element conserve.
+  clickNode(fixture.sections.tom.items['e.html'].del);
+  deleteImpl = () =>
+    Promise.resolve({
+      status: 403,
+      ok: false,
+      json: () => Promise.resolve({ ok: false, error: 'Accès refusé.' }),
+    });
+  clickNode(fixture.confirm);
+  await flushPromises();
+  assert.equal(fixture.errorEl.textContent, 'Suppression impossible. Accès refusé.');
+  assert.equal(fixture.dialog.hidden, true);
+  assert.equal(fixture.sections.tom.ul.children.includes(fixture.sections.tom.items['e.html'].li), true);
+  assert.equal(fixture.statusEl.textContent, '2 fichiers.');
+
+  // Erreur reseau.
+  clickNode(fixture.sections.tom.items['e.html'].del);
+  deleteImpl = () => Promise.reject(new Error('reseau'));
+  clickNode(fixture.confirm);
+  await flushPromises();
+  assert.equal(fixture.errorEl.textContent, 'Suppression impossible. reseau');
+  assert.equal(fixture.sections.tom.ul.children.includes(fixture.sections.tom.items['e.html'].li), true);
+
+  // 401 -> /login.
+  windowMock.location.href = '';
+  clickNode(fixture.sections.tom.items['e.html'].del);
+  deleteImpl = () => Promise.resolve({ status: 401, ok: false, json: () => Promise.resolve(null) });
+  clickNode(fixture.confirm);
+  await flushPromises();
+  assert.equal(windowMock.location.href, '/login');
+
+  // Compte vide apres suppression de tous ses fichiers : message "Aucun fichier.".
+  clickNode(fixture.sections.lea.items['c.pptx'].del);
+  deleteImpl = () =>
+    Promise.resolve({
+      status: 200,
+      ok: true,
+      json: () =>
+        Promise.resolve({
+          ok: true,
+          deleted: [{ account: 'lea', name: 'c.pptx' }],
+          errors: [],
+        }),
+    });
+  clickNode(fixture.confirm);
+  await flushPromises();
+  assert.deepEqual(visibleFileNames(fixture.sections.lea.ul), []);
+  assert.equal(fixture.sections.lea.emptyNone.hidden, false);
+  assert.equal(fixture.sections.lea.emptyFiltered.hidden, true);
+  assert.equal(fixture.statusEl.textContent, '1 fichier.');
+  assert.equal(
+    fixture.doc.activeElement,
+    fixture.selectAll,
+    'section vide : repli focus sur Tout selectionner',
+  );
+
+  clickNode(fixture.sections.tom.items['e.html'].del);
+  deleteImpl = () =>
+    Promise.resolve({
+      status: 200,
+      ok: true,
+      json: () =>
+        Promise.resolve({
+          ok: true,
+          deleted: [{ account: 'tom', name: 'e.html' }],
+          errors: [],
+        }),
+    });
+  clickNode(fixture.confirm);
+  await flushPromises();
+  assert.equal(fixture.sections.tom.emptyNone.hidden, false);
+  assert.equal(fixture.statusEl.textContent, 'Aucun fichier.');
+});
+
+test('Galerie/Admin 0.14.6 (statique) : CSS 44 px, styles preserves, aucune ressource externe', () => {
+  const cssText = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'app.css'), 'utf8');
+  const cleanCss = cssText.replace(/\/\*[\s\S]*?\*\//g, '');
+  const appSource = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'app.js'), 'utf8');
+
+  for (const selector of [
+    '.gallery-selection',
+    '.file-select-label',
+    '.file-select',
+    '.file-delete',
+    '.file.selected',
+    '.modal-text',
+    '.admin-files-account',
+  ]) {
+    assert.ok(cleanCss.includes(selector + ' {') || cleanCss.includes(selector + ','), `regle ${selector}`);
+  }
+  assert.match(cleanCss, /\.gallery-selection\s*\{[^}]*display:\s*flex/);
+  assert.match(cleanCss, /\.gallery-selection\s*\{[^}]*flex-wrap:\s*wrap/);
+  assert.match(cleanCss, /\.file-select-label\s*\{[^}]*min-width:\s*40px/);
+  assert.match(cleanCss, /\.file-delete\s*\{[^}]*min-width:\s*40px/);
+  assert.match(cleanCss, /\.file\.selected\s*\{[^}]*border-color:\s*var\(--accent\)/);
+  assert.match(cleanCss, /\.modal-text\s*\{[^}]*white-space:\s*pre-line/);
+
+  // Cibles tactiles 44 px en mobile pour cases et boutons de suppression.
+  assertMobileTapTargets(cssText, ['.file-select-label', '.file-delete', '.gallery-selection label']);
+
+  // Aucune couleur de texte de base redefinie par les styles.
+  const styleRules = [
+    ...cssText.matchAll(/:root[^{}]*\[data-style="(?:flat|3d|glass|paper)"\][^{]*\{([^}]*)\}/g),
+  ];
+  assert.ok(styleRules.length > 0);
+  const styleDeclarations = styleRules.map((match) => match[1]).join('\n');
+  assert.ok(
+    !/--(?:fg|fg-soft|accent|accent-hover|accent-soft|on-accent|muted|error|error-soft|user-fg|on-danger|on-success)\s*:/.test(
+      styleDeclarations,
+    ),
+    'aucune variable de couleur de texte redefinie par un style',
+  );
+  assert.ok(!/https?:\/\//.test(cssText), 'aucune ressource externe dans app.css');
+  assert.ok(!/@import\b/.test(cssText), 'aucun @import dans app.css');
+  assert.ok(!appSource.includes('innerHTML'), 'aucun innerHTML dans app.js');
+  assert.ok(
+    !/(?:^|[^A-Za-z0-9_$])(?:window\s*\.\s*)?confirm\s*\(/m.test(appSource),
+    'aucun appel confirm() dans app.js',
+  );
 });

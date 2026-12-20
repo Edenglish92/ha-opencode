@@ -104,3 +104,4 @@ Four digits, assigned at creation, never reused. No file is deleted.
 | [0066](0066-portal-design-styles.md) | Family portal: selectable design styles and capture-driven layout fixes | accepted | 2026-12-20 |
 | [0067](0067-portal-nav-thread-actions-gallery-filters.md) | Family portal: clarified navigation, stretched thread actions and gallery filters | accepted | 2026-12-20 |
 | [0068](0068-portal-gallery-viewer.md) | Family portal: integrated gallery viewer with sandboxed HTML preview | accepted | 2026-12-20 |
+| [0069](0069-portal-file-deletion-and-admin-filters.md) | Family portal: file deletion, selection and admin file filters | accepted | 2026-12-20 |

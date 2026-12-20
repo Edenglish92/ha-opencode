@@ -26,14 +26,14 @@ stays `script-src 'self'` with no external resource or inline script
 ### Accessibility and visual polish (CSS, HTML, theme)
 
 - **44 px touch targets on mobile**: `@media (max-width: 859px)`
-  (`opencode_vscode/family-portal/app.css:2288-2346`) gives `min-height: 44px`
+  (`opencode_vscode/family-portal/app.css:2373-2436`) gives `min-height: 44px`
   and `min-width: 44px` to `.thread-action`, `.thread-open`,
   `.theme-options button`, `.copy-btn`, `.code-copy`, `.attach-remove`,
   `.attach-label`, `.bar nav a`, `.bar nav button`, `.theme-menu summary`,
   `.suggestion`, `button.linklike`, generic `button`, `.new-thread`,
   `.send-btn`, `.icon-btn`, `.action button`, `.file-name`,
   `.thread-admin-item a`, `td.actions a`, `main p a` and `label.check`, plus
-  `min-height: 44px` on visible form fields (`:2321-2325`); desktop keeps the
+  `min-height: 44px` on visible form fields (`:2409-2413`); desktop keeps the
   base 40 px thread action target (`app.css:742-757`; the former 36 px desktop
   override was removed by ADR-0067).
 - **Focus**: `.composer textarea:focus { outline: none }` is removed and
@@ -41,13 +41,13 @@ stays `script-src 'self'` with no external resource or inline script
   (`app.css:1296-1299`), backed by `aria-label="Joindre un fichier"` on the
   label (`family-portal.mjs:1145`).
 - **Reduced motion**: `@media (prefers-reduced-motion: reduce)`
-  (`app.css:2348-2363`) zeroes transition/animation durations, `scroll-behavior`
+  (`app.css:2438-2453`) zeroes transition/animation durations, `scroll-behavior`
   and removes the spinner, toast and refresh-icon animations.
 - **Flex layout + safe areas**: `html`/`body` are full-height flex columns and
   `main` is `flex: 1 1 auto; min-height: 0` (`app.css:183-231`);
   `.chat-shell`/`.chat-main` use flex (`:595-605,776-784`) with no
   `calc(100dvh - …)` height, the desktop grid keeps `grid-template-rows`
-  (`:2254-2286`) and only `.messages` scrolls (`:852-861`). `viewport-fit=cover`
+  (`:2339-2371`) and only `.messages` scrolls (`:852-861`). `viewport-fit=cover`
   (`family-portal.mjs:931`), `env(safe-area-inset-top)` on `.bar`
   (`app.css:266-278`) and `env(safe-area-inset-bottom)` on the composer
   (`:1235-1243`).
@@ -57,7 +57,7 @@ stays `script-src 'self'` with no external resource or inline script
   the WCAG test checks `--border-strong` against `--card`/`--bg-elev` (≥ 3:1)
   and the text pairs (≥ 4.5:1) for the nine theme × accent combinations
   (light, dark and system-dark × blue/violet/amber,
-  `scripts/test-family-portal.mjs:6340-6366`, loop `6389-6401`).
+  `scripts/test-family-portal.mjs:6676-6702`, loop `6725-6737`).
 - **Dark accents without `data-theme` and first paint**: the
   `prefers-color-scheme: dark` block now also defines
   `:root:not([data-theme])[data-accent="violet"|"amber"]` (`app.css:99-171`).
@@ -78,40 +78,40 @@ stays `script-src 'self'` with no external resource or inline script
 
 ### Drawer, modal, toasts and announcements
 
-- **Mobile drawer**: `openDrawer` (`app.js:1206-1220`) marks the rest of the
-  interface `inert` (`setInert`/`syncOverlayInert`, `:1041-1054`), moves focus to
+- **Mobile drawer**: `openDrawer` (`app.js:2062-2076`) marks the rest of the
+  interface `inert` (`setInert`/`syncOverlayInert`, `:1897-1910`), moves focus to
   `#drawer-close` (or the first focusable) and traps Tab/Shift+Tab through the
-  shared `focusableElements`/`trapFocus` helper (`:158-188`, `trapConfirmFocus`/`trapDrawerFocus` at `:2218-2226`); `closeDrawer`
-  (`:1222-1235`) removes `inert` and restores focus to `#drawer-toggle` except on
-  the desktop media query, which closes the drawer cleanly (`:2331-2346`).
+  shared `focusableElements`/`trapFocus` helper (`:158-188`, `trapConfirmFocus`/`trapDrawerFocus` at `:3074-3082`); `closeDrawer`
+  (`:2078-2091`) removes `inert` and restores focus to `#drawer-toggle` except on
+  the desktop media query, which closes the drawer cleanly (`:3187-3202`).
   Escape, backdrop and thread selection all close the drawer
-  (`app.js:1779-1782`, `closeDrawer()` at `:1781`; `:2328-2329,2382-2402`).
+  (`app.js:2635-2638`, `closeDrawer()` at `:2637`; `:3184-3185,3238-3258`).
 - **Delete modal**: `#confirm-dialog` gains `aria-describedby="confirm-text"`
   (`family-portal.mjs:1153-1163`); opening marks `.chat-main`, the sidebar and
   `.bar` `inert` and adds `body.modal-open` (scroll lock, `app.css:204-206`);
-  closing removes them (`app.js:2179-2216`), keeping initial focus on Cancel,
+  closing removes them (`app.js:3035-3072`), keeping initial focus on Cancel,
   the Tab trap and trigger restoration.
 - **Toasts**: max 3 with eviction of the oldest, a keyboard-accessibility
   « Fermer la notification » button, and timer pause on hover/focus with
-  resume on leave/blur (`app.js:1056-1125`); the container `#toasts` is the only
+  resume on leave/blur (`app.js:1912-1981`); the container `#toasts` is the only
   live region (`role="status"`, `aria-live="polite"`,
   `family-portal.mjs:1152`), individual toasts carry no `role`. Error paths
   that already write `#error`/`#threads-error` (`role="alert"`) no longer
   duplicate the same message into a toast.
 - **States and network**: awaiting-reply without busy/recovering now shows
-  « Réponse en attente de l'agent… » (`app.js:1943-1947`); status/error writes
-  are conditional (`setText`, `:1035-1039`); polling marks the session offline
+  « Réponse en attente de l'agent… » (`app.js:2799-2803`); status/error writes
+  are conditional (`setText`, `:1891-1895`); polling marks the session offline
   only on a fetch/network failure (no HTTP status), clears it as soon as an
   HTTP response arrives (including 404/500), ignores stale generation/thread
-  responses before touching the state (`poll`, `:1995-2051`), and resets the
-  offline status text in `clearOffline` (`:1127-1140`). Offline is announced by
+  responses before touching the state (`poll`, `:2851-2907`), and resets the
+  offline status text in `clearOffline` (`:1983-1996`). Offline is announced by
   `#status` (`role="status"`) only; no offline toast is created.
 - **Live announcements**: `#messages` is `role="log"` with
   `aria-live="off"` (`family-portal.mjs:1131-1136`) to mute ARIA's implicit log
   announcement; `#live-announcer` (`:1137`) is the single polite live region.
   `announceAssistantUpdates` announces a new assistant reply or its stabilized
-  final text only (`app.js:1818-1890`); when the computed announcement is
-  identical to the previous one, `nextAnnouncementText` (`app.js:1826-1829`)
+  final text only (`app.js:2674-2746`); when the computed announcement is
+  identical to the previous one, `nextAnnouncementText` (`app.js:2682-2685`)
   adds an invisible `\u200B` suffix (the second identical occurrence is
   suffixed, the next one is not, alternating), and `announceReply` inserts a
   fresh span node.
@@ -130,35 +130,35 @@ stays `script-src 'self'` with no external resource or inline script
   right padding reserving room for the Copy button (`app.css:1032-1074`).
   Escape/URL safety stays local (`safeUrl`, `markdown.js:10-16`).
 - **Gallery and admin**: gallery and admin previews use the same
-  `Aperçu de <name>` alt/title (`app.js:518-519`, `family-portal.mjs:1303-1305`),
+  `Aperçu de <name>` alt/title (`app.js:606-607`, `family-portal.mjs:1322-1324`),
   bounded previews (`max-height: 220px; object-fit: cover`) and shared grid
   tiles (`app.css:1598-1654`); admin actions use `button.ghost`,
-  `button.danger` and `button.primary` hierarchy (`family-portal.mjs:1351-1363`);
+  `button.danger` and `button.primary` hierarchy (`family-portal.mjs:1420-1432`);
   the admin thread view renders roles/bubbles with escaped server output,
   `<time datetime>` dates, no inert Copy button and a readable conversation
-  container (`family-portal.mjs:1472-1505`, `app.css:1825-1831`), and `.empty`
+  container (`family-portal.mjs:1541-1574`, `app.css:1910-1916`), and `.empty`
   is styled as a welcoming empty state (`app.css:1166-1206`).
 - **Back to bottom**: `#scroll-bottom` (`family-portal.mjs:1139`, icon `857`)
   appears only when messages exist and the user is not near the bottom; scroll
   updates it, clicking calls `scrollToBottom` with `smooth` unless
   `prefers-reduced-motion` is set (`auto`), and it uses the existing
-  `isNearBottom` logic (`app.js:1237-1280`; CSS `app.css:1104-1127`, mobile
-  target included at `:2303`).
+  `isNearBottom` logic (`app.js:2093-2136`; CSS `app.css:1104-1127`, mobile
+  target included at `:2388`).
 
 ### Tests
 
 `scripts/test-family-portal.mjs` had **75 tests** at that release (91 in
 0.14.3, all green): the
 accessibility/contrast/mobile/focus/reduced-motion checks
-(`6317-6493`), drawer/modal/toasts/offline/announcer/copy checks
-(`6495-6750`), Markdown table/strike/language/hostile-cell checks
-(`6752-6853`), and CSS classes/menu/anonymous gallery/scroll-button checks
-(`6855-6930`); existing Markdown, `/app` and PWA guards remain
-(`5355-5526`, `5528-5819`, `2108-2432`). Test helpers parse the real mobile
-CSS rules (`mobileBlockRules`/`assertMobileTapTargets`, `6210-6254`),
-`parseRootVars` (`6191-6208`) and WCAG helpers
-(`srgbToLinear`/`relativeLuminance`/`contrastRatio`, `6294-6315`), extract
-real `showToast(...)` calls (`extractShowToastCalls`, `6256-6286`) and
+(`6653-6829`), drawer/modal/toasts/offline/announcer/copy checks
+(`6831-7086`), Markdown table/strike/language/hostile-cell checks
+(`7088-7189`), and CSS classes/menu/anonymous gallery/scroll-button checks
+(`7191-7266`); existing Markdown, `/app` and PWA guards remain
+(`5691-5862`, `5864-6155`, `2444-2768`). Test helpers parse the real mobile
+CSS rules (`mobileBlockRules`/`assertMobileTapTargets`, `6546-6590`),
+`parseRootVars` (`6527-6544`) and WCAG helpers
+(`srgbToLinear`/`relativeLuminance`/`contrastRatio`, `6630-6651`), extract
+real `showToast(...)` calls (`extractShowToastCalls`, `6592-6622`) and
 execute `nextAnnouncementText` in a Node VM.
 
 ## Consequences

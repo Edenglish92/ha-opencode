@@ -1196,11 +1196,28 @@ function renderFilesPage({ account, csrf }) {
 </select>
 </div>
 </div>
+<div class="gallery-selection">
+<label><input type="checkbox" id="gallery-select-all"> Tout sélectionner</label>
+<span id="gallery-selected-count" class="selection-count" aria-live="polite">0 sélectionné</span>
+<button type="button" id="gallery-delete-selected" class="danger" disabled>Supprimer la sélection</button>
+<span id="gallery-action-status" class="status" role="status"></span>
+</div>
 <section id="gallery" class="gallery" data-files-url="/api/me/files">
 <p id="gallery-status" class="status" role="status">Chargement…</p>
 <p id="gallery-error" class="error" role="alert"></p>
 <ul id="gallery-list" class="files"></ul>
 </section>
+<div id="gallery-delete-dialog" class="modal" role="dialog" aria-modal="true" aria-labelledby="gallery-delete-title" aria-describedby="gallery-delete-text" hidden>
+<div id="gallery-delete-backdrop" class="modal-backdrop"></div>
+<div class="modal-panel">
+<h3 id="gallery-delete-title">Supprimer des fichiers ?</h3>
+<p id="gallery-delete-text" class="muted modal-text"></p>
+<div class="modal-actions">
+<button type="button" id="gallery-delete-cancel" class="ghost">Annuler</button>
+<button type="button" id="gallery-delete-confirm" class="danger">Supprimer</button>
+</div>
+</div>
+</div>
 <div id="viewer-dialog" class="modal viewer" role="dialog" aria-modal="true" aria-labelledby="viewer-title" hidden>
 <div id="viewer-backdrop" class="modal-backdrop" data-viewer-close></div>
 <div class="modal-panel viewer-panel" role="document">
@@ -1295,28 +1312,36 @@ function contentDisposition(disposition, name) {
 function renderAdminFilesPage({ account, csrf, groups }) {
   const sections = groups
     .map(({ item, files }) => {
+      const accountId = escapeHtml(item.username);
       const rows = files.length
         ? files
             .map((file) => {
               const href = `/api/admin/files/${encodeURIComponent(item.username)}/${encodeURIComponent(file.name)}`;
+              const name = escapeHtml(file.name);
               const preview = rasterImageType(file.name)
                 ? `<img class="file-preview" src="${escapeHtml(href)}" alt="Aperçu de ${escapeHtml(
                     file.name,
                   )}" title="Aperçu de ${escapeHtml(file.name)}" loading="lazy">`
                 : '';
-              return `<li class="file"><div class="file-head"><span class="file-icon" aria-hidden="true">${escapeHtml(
+              return `<li class="file" data-account="${accountId}" data-name="${name}" data-size="${escapeHtml(
+                String(file.size),
+              )}" data-modified="${escapeHtml(file.modified)}"><div class="file-head"><span class="file-icon" aria-hidden="true">${escapeHtml(
                 fileIconGlyph(file.name),
-              )}</span><a class="file-name" href="${escapeHtml(href)}" download="${escapeHtml(file.name)}">${escapeHtml(
-                file.name,
-              )}</a></div><div class="file-meta">${escapeHtml(formatFileSize(file.size))} · ${escapeHtml(
-                file.modified,
-              )} · ${escapeHtml(file.type)}</div>${preview}</li>`;
+              )}</span><a class="file-name" href="${escapeHtml(href)}" download="${name}">${name}</a></div><label class="file-select-label"><input type="checkbox" class="file-select" aria-label="Sélectionner ${name}" data-account="${accountId}" data-name="${name}"></label><div class="file-meta">${escapeHtml(
+                formatFileSize(file.size),
+              )} · ${escapeHtml(file.modified)} · ${escapeHtml(
+                file.type,
+              )}</div>${preview}<div class="file-actions"><button type="button" class="file-delete" aria-label="Supprimer ${name}" title="Supprimer ${name}" data-account="${accountId}" data-name="${name}">${svgIcon(
+                'trash',
+                16,
+              )}</button></div></li>`;
             })
             .join('')
-        : '<li class="muted">Aucun fichier.</li>';
-      return `<section class="card"><h2>${escapeHtml(item.displayName || item.username)} <span class="muted">(${escapeHtml(
-        item.username,
-      )})</span></h2><ul class="files">${rows}</ul></section>`;
+        : '';
+      const emptyClass = files.length ? ' hidden' : '';
+      return `<section class="card admin-files-account" data-account="${accountId}"><h2>${escapeHtml(
+        item.displayName || item.username,
+      )} <span class="muted">(${accountId})</span></h2><ul class="files" data-account="${accountId}">${rows}<li class="muted admin-files-empty" data-empty="empty"${emptyClass}>Aucun fichier.</li></ul><p class="muted admin-files-empty" data-empty="filtered" hidden>Aucun fichier pour ce filtre.</p></section>`;
     })
     .join('\n');
   return layout({
@@ -1326,7 +1351,51 @@ function renderAdminFilesPage({ account, csrf, groups }) {
     current: '/admin/files',
     content: `<h1>Fichiers des comptes</h1>
 <p><a href="/admin">Retour à l'administration</a></p>
-${sections || '<p class="muted">Aucun compte.</p>'}`,
+<div class="gallery-controls admin-files-controls">
+<div class="gallery-field">
+<label for="admin-files-type">Type</label>
+<select id="admin-files-type">
+<option value="all" selected>Tous</option>
+<option value="image">Images</option>
+<option value="presentation">Présentations</option>
+<option value="web">Pages web</option>
+</select>
+</div>
+<div class="gallery-field">
+<label for="admin-files-sort">Trier</label>
+<select id="admin-files-sort">
+<option value="recent" selected>Plus récents d'abord</option>
+<option value="oldest">Plus anciens d'abord</option>
+<option value="name-asc">Nom (A→Z)</option>
+<option value="name-desc">Nom (Z→A)</option>
+<option value="size-desc">Taille (gros → petits)</option>
+<option value="size-asc">Taille (petits → gros)</option>
+</select>
+</div>
+</div>
+<div class="gallery-selection admin-files-selection">
+<label><input type="checkbox" id="admin-files-select-all"> Tout sélectionner</label>
+<span id="admin-files-selected-count" class="selection-count" aria-live="polite">0 sélectionné</span>
+<button type="button" id="admin-files-delete-selected" class="danger" disabled>Supprimer la sélection</button>
+<span id="admin-files-action-status" class="status" role="status"></span>
+</div>
+<p id="admin-files-status" class="status" role="status"></p>
+<p id="admin-files-error" class="error" role="alert"></p>
+<div id="admin-files" class="admin-files" data-delete-url="/api/admin/files/delete">
+${sections || '<p class="muted">Aucun compte.</p>'}
+</div>
+<div id="admin-files-delete-dialog" class="modal" role="dialog" aria-modal="true" aria-labelledby="admin-files-delete-title" aria-describedby="admin-files-delete-text" hidden>
+<div id="admin-files-delete-backdrop" class="modal-backdrop"></div>
+<div class="modal-panel">
+<h3 id="admin-files-delete-title">Supprimer des fichiers ?</h3>
+<p id="admin-files-delete-text" class="muted modal-text"></p>
+<div class="modal-actions">
+<button type="button" id="admin-files-delete-cancel" class="ghost">Annuler</button>
+<button type="button" id="admin-files-delete-confirm" class="danger">Supprimer</button>
+</div>
+</div>
+</div>
+<script src="/static/app.js" defer></script>`,
   });
 }
 
@@ -2463,6 +2532,41 @@ export function createPortal(options = {}) {
     }
   }
 
+  // Supprime un fichier regulier du dossier du compte, jamais hors de ce
+  // dossier : le dossier est ouvert par descripteur (openAccountDirFd), le
+  // fichier est inspecte avec lstat (sans suivre un symlink final) puis
+  // supprime via /proc/self/fd/<dirfd>/<name> (le composant final n'est pas
+  // suivi par unlink). Repertoire, symlink ou autre type : refuse.
+  function deleteAccountFile(username, name) {
+    if (!isValidFileName(name)) return { ok: false, error: 'Nom de fichier invalide.' };
+    const dir = openAccountDirFd(username);
+    if (!dir.ok) return { ok: false, error: 'Dossier du compte introuvable.' };
+    const target = `/proc/self/fd/${dir.fd}/${name}`;
+    try {
+      let stats;
+      try {
+        stats = fs.lstatSync(target);
+      } catch {
+        return { ok: false, error: 'Fichier introuvable.' };
+      }
+      if (stats.isSymbolicLink() || !stats.isFile()) {
+        return { ok: false, error: 'Fichier refuse.' };
+      }
+      try {
+        fs.unlinkSync(target);
+      } catch {
+        return { ok: false, error: 'Suppression impossible.' };
+      }
+      return { ok: true };
+    } finally {
+      try {
+        fs.closeSync(dir.fd);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
   function accountAttachmentStats(username) {
     const dirReal = resolveAccountDirRead(username);
     if (!dirReal) return { uploadCount: 0, totalBytes: 0 };
@@ -2710,6 +2814,143 @@ export function createPortal(options = {}) {
       return;
     }
     sendFileDownload(res, opened);
+  }
+
+  const MAX_DELETE_BATCH = 100;
+
+  function validateDeleteNames(data) {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      return { ok: false, error: 'Liste de noms requise.' };
+    }
+    const names = data.names;
+    if (!Array.isArray(names) || names.length < 1 || names.length > MAX_DELETE_BATCH) {
+      return {
+        ok: false,
+        error: `Liste de noms invalide (1 a ${MAX_DELETE_BATCH} fichiers).`,
+      };
+    }
+    const seen = new Set();
+    for (const name of names) {
+      if (typeof name !== 'string' || !isValidFileName(name)) {
+        return { ok: false, error: 'Nom de fichier invalide.' };
+      }
+      if (seen.has(name)) {
+        return { ok: false, error: 'Nom de fichier en double.' };
+      }
+      seen.add(name);
+    }
+    return { ok: true, names };
+  }
+
+  function validateAdminDeleteItems(data) {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      return { ok: false, error: 'Liste de fichiers requise.' };
+    }
+    const items = data.items;
+    if (!Array.isArray(items) || items.length < 1 || items.length > MAX_DELETE_BATCH) {
+      return {
+        ok: false,
+        error: `Liste de fichiers invalide (1 a ${MAX_DELETE_BATCH} entrees).`,
+      };
+    }
+    const seen = new Set();
+    const out = [];
+    for (const item of items) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        return { ok: false, error: 'Entree de fichier invalide.' };
+      }
+      const { account, name } = item;
+      if (
+        typeof account !== 'string' ||
+        !isValidUsername(account) ||
+        !Object.prototype.hasOwnProperty.call(accounts, account)
+      ) {
+        return { ok: false, error: 'Compte introuvable.' };
+      }
+      if (typeof name !== 'string' || !isValidFileName(name)) {
+        return { ok: false, error: 'Nom de fichier invalide.' };
+      }
+      const key = `${account}\u0000${name}`;
+      if (seen.has(key)) {
+        return { ok: false, error: 'Fichier en double.' };
+      }
+      seen.add(key);
+      out.push({ account, name });
+    }
+    return { ok: true, items: out };
+  }
+
+  async function handleMeFilesDelete(req, res, sess, ip) {
+    const authed = requireAuthApi(sess, res);
+    if (!authed) return;
+    const raw = await readBody(req, MAX_API_BYTES);
+    const data = parseBodyData(raw, req.headers['content-type']);
+    if (!guardOriginAndCsrfJson(req, res, authed, data)) return;
+    const username = authed.account.username;
+    const checked = validateDeleteNames(data);
+    if (!checked.ok) {
+      logAuth({ event: 'file_delete', account: username, result: 'error', ip });
+      sendJson(res, 400, { ok: false, error: checked.error });
+      return;
+    }
+    const deleted = [];
+    const errors = [];
+    for (const name of checked.names) {
+      const outcome = deleteAccountFile(username, name);
+      if (outcome.ok) deleted.push(name);
+      else errors.push({ name, error: outcome.error });
+    }
+    logAuth({
+      event: 'file_delete',
+      account: username,
+      result: errors.length === 0 ? 'ok' : 'error',
+      ip,
+    });
+    sendJson(res, 200, { ok: true, deleted, errors });
+  }
+
+  async function handleAdminFilesDelete(req, res, sess, ip) {
+    const raw = await readBody(req, MAX_API_BYTES);
+    const data = parseBodyData(raw, req.headers['content-type']);
+    if (!guardOriginAndCsrfJson(req, res, sess, data)) return;
+    const actor = sess.account.username;
+    const checked = validateAdminDeleteItems(data);
+    if (!checked.ok) {
+      logAuth({
+        event: 'admin_file_delete',
+        actor,
+        account: '-',
+        result: 'error',
+        ip,
+      });
+      sendJson(res, 400, { ok: false, error: checked.error });
+      return;
+    }
+    const deleted = [];
+    const errors = [];
+    for (const item of checked.items) {
+      const outcome = deleteAccountFile(item.account, item.name);
+      if (outcome.ok) {
+        deleted.push({ account: item.account, name: item.name });
+        logAuth({
+          event: 'admin_file_delete',
+          actor,
+          account: item.account,
+          result: 'ok',
+          ip,
+        });
+      } else {
+        errors.push({ account: item.account, name: item.name, error: outcome.error });
+        logAuth({
+          event: 'admin_file_delete',
+          actor,
+          account: item.account,
+          result: 'error',
+          ip,
+        });
+      }
+    }
+    sendJson(res, 200, { ok: true, deleted, errors });
   }
 
   async function createOpencodeSessionFor(account) {
@@ -5002,6 +5243,14 @@ export function createPortal(options = {}) {
         sendJson(res, 403, { ok: false, error: 'Accès refusé.' });
         return;
       }
+      if (pathname === '/api/admin/files/delete') {
+        if (method !== 'POST') {
+          sendJson(res, 405, { ok: false, error: 'Méthode non autorisée.' });
+          return;
+        }
+        await handleAdminFilesDelete(req, res, sess, ip);
+        return;
+      }
       if (pathname === '/api/admin/files' || pathname.startsWith('/api/admin/files/')) {
         if (method !== 'GET') {
           sendJson(res, 405, { ok: false, error: 'Méthode non autorisée.' });
@@ -5116,6 +5365,15 @@ export function createPortal(options = {}) {
         return;
       }
       handleMeFilesList(req, res, sess);
+      return;
+    }
+
+    if (pathname === '/api/me/files/delete') {
+      if (method !== 'POST') {
+        sendJson(res, 405, { ok: false, error: 'Méthode non autorisée.' });
+        return;
+      }
+      await handleMeFilesDelete(req, res, sess, ip);
       return;
     }
 

@@ -93,7 +93,7 @@ configuration also carries the root key `username: "opencode"`
 The `opencode_assist` component sends `Accept: application/json` on its calls
 (`integrations/opencode_assist/api.py:166-173`,
 `integrations/opencode_assist/config_flow.py:48-53`), as does the family portal
-on its outgoing OpenCode requests (`opencode_vscode/family-portal.mjs:2243-2267`);
+on its outgoing OpenCode requests (`opencode_vscode/family-portal.mjs:2312-2336`);
 both are OpenCode 2.6.x requirements (ADR-0051). The family portal UI itself
 (documented in [opencode_vscode_famille/DOCS.md](../opencode_vscode_famille/DOCS.md))
 ships the 0.14.2 accessibility/layout polish (44 px mobile targets, `theme.js`
@@ -109,14 +109,14 @@ contained mobile theme panel, truncated status text and service worker
 (`Ma galerie` for `/app/files`, `Fichiers des comptes` for `/admin/files`,
 current page rendered as a non-clickable `span.nav-current[aria-current="page"]`
 only on the exact `/app`, `/app/files`, `/admin` and `/admin/files` pages,
-redundant `/admin` files link removed; `opencode_vscode/family-portal.mjs:895-949,1384,1434,1463,1487`),
+redundant `/admin` files link removed; `opencode_vscode/family-portal.mjs:895-949,1453,1503,1532,1556`),
 stretch the thread rename/delete actions to the full thread-item height
 (`opencode_vscode/family-portal/app.css:734-756`), and add type filter and
 sorting controls to `Ma galerie` (ADR-0067). The 0.14.5 addition embeds an
 integrated viewer in `Ma galerie` (`#viewer-dialog`, hidden modal with backdrop,
 `#viewer-close`, `#viewer-body`, `#viewer-meta`, `#viewer-position`,
 `#viewer-prev`/`#viewer-next`/`#viewer-download`;
-`opencode_vscode/family-portal.mjs:1204-1222`): a plain left click on `.file-name`
+`opencode_vscode/family-portal.mjs:1221-1239`): a plain left click on `.file-name`
 or the preview link `.file-preview-link` (wrapping the `<img>`) opens raster
 images directly in `<img>`, SVG fetched same-origin and shown as
 `data:image/svg+xml;charset=utf-8,…` in `<img>` (1 MiB cap, 401 → `/login`),
@@ -132,10 +132,20 @@ clicks keep the native `<a download>` link, every card has `.file-download`,
 and the viewer adds direct `#viewer-download`, keyboard navigation
 (Escape/arrows, iframe relay), focus trap/restoration, `inert` background,
 `body.modal-open`, five design styles, wrap-safe title/meta and 44 px mobile
-targets (`opencode_vscode/family-portal/app.js:190-366,467-951`,
-`opencode_vscode/family-portal/app.css:1655-1823`); `/admin/files` is unchanged
-and the suite has 101 green tests (`scripts/test-family-portal.mjs:9356-10752`,
-ADR-0068).
+targets (`opencode_vscode/family-portal/app.js:190-366,532-1807`,
+`opencode_vscode/family-portal/app.css:1655-1908`); `/admin/files` gains the
+same Type/Sort controls, selection and deletion in 0.14.6 (ADR-0069), and the
+suite has 108 green tests (7 new in 0.14.6: 2 route tests at
+`scripts/test-family-portal.mjs:2108-2277,2283-2438` and 5 UI tests at
+`:11409-12399`; earlier 0.14.5 tests at `:9692-11088`; ADR-0068). The 0.14.6 addition adds selection and deletion to `Ma galerie`
+(`.file-select`, `#gallery-select-all`, `#gallery-delete-selected`,
+`#gallery-delete-dialog`; `POST /api/me/files/delete`) and the same Type/Sort
+controls, multi-account selection and deletion to `/admin/files`
+(`#admin-files-*`, `POST /api/admin/files/delete`), with confirmation modal,
+`inert` background, focus restoration to an attached trigger or a stable
+neighbour (`opencode_vscode/family-portal.mjs:1199-1220,1312-1400,2540-2568,2819-2954`,
+`opencode_vscode/family-portal/app.js:532-1807`, `opencode_vscode/family-portal/app.css:1693-1776`,
+ADR-0069).
 
 ## Hardening
 
