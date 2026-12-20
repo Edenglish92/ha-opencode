@@ -93,7 +93,7 @@ configuration also carries the root key `username: "opencode"`
 The `opencode_assist` component sends `Accept: application/json` on its calls
 (`integrations/opencode_assist/api.py:166-173`,
 `integrations/opencode_assist/config_flow.py:48-53`), as does the family portal
-on its outgoing OpenCode requests (`opencode_vscode/family-portal.mjs:2223-2247`);
+on its outgoing OpenCode requests (`opencode_vscode/family-portal.mjs:2243-2267`);
 both are OpenCode 2.6.x requirements (ADR-0051). The family portal UI itself
 (documented in [opencode_vscode_famille/DOCS.md](../opencode_vscode_famille/DOCS.md))
 ships the 0.14.2 accessibility/layout polish (44 px mobile targets, `theme.js`
@@ -109,10 +109,33 @@ contained mobile theme panel, truncated status text and service worker
 (`Ma galerie` for `/app/files`, `Fichiers des comptes` for `/admin/files`,
 current page rendered as a non-clickable `span.nav-current[aria-current="page"]`
 only on the exact `/app`, `/app/files`, `/admin` and `/admin/files` pages,
-redundant `/admin` files link removed; `opencode_vscode/family-portal.mjs:894-948,1364,1414,1443,1467`),
+redundant `/admin` files link removed; `opencode_vscode/family-portal.mjs:895-949,1384,1434,1463,1487`),
 stretch the thread rename/delete actions to the full thread-item height
 (`opencode_vscode/family-portal/app.css:734-756`), and add type filter and
-sorting controls to `Ma galerie` (ADR-0067).
+sorting controls to `Ma galerie` (ADR-0067). The 0.14.5 addition embeds an
+integrated viewer in `Ma galerie` (`#viewer-dialog`, hidden modal with backdrop,
+`#viewer-close`, `#viewer-body`, `#viewer-meta`, `#viewer-position`,
+`#viewer-prev`/`#viewer-next`/`#viewer-download`;
+`opencode_vscode/family-portal.mjs:1204-1222`): a plain left click on `.file-name`
+or the preview link `.file-preview-link` (wrapping the `<img>`) opens raster
+images directly in `<img>`, SVG fetched same-origin and shown as
+`data:image/svg+xml;charset=utf-8,…` in `<img>` (1 MiB cap, 401 → `/login`),
+HTML fetched same-origin in a `sandbox="allow-same-origin"` iframe without
+`allow-scripts` (portal CSP grants `frame-src 'self'` and
+`font-src 'self' data:`, `opencode_vscode/family-portal.mjs:97-101`) and with a
+`DOMParser`-injected CSP (`default-src 'none'; img-src 'self' data:; style-src
+'self' 'unsafe-inline'; font-src 'self' data:; navigate-to 'none'; base-uri
+'none'; form-action 'none'`, `<base>`/meta refresh removed, click/auxclick on
+any `a`/`area` ancestor including SVG blocked in the frame, 1 MiB UTF-8 cap)
+and `.pptx`/others in an information panel; Ctrl/Cmd/Shift/Alt and middle
+clicks keep the native `<a download>` link, every card has `.file-download`,
+and the viewer adds direct `#viewer-download`, keyboard navigation
+(Escape/arrows, iframe relay), focus trap/restoration, `inert` background,
+`body.modal-open`, five design styles, wrap-safe title/meta and 44 px mobile
+targets (`opencode_vscode/family-portal/app.js:190-366,467-951`,
+`opencode_vscode/family-portal/app.css:1655-1823`); `/admin/files` is unchanged
+and the suite has 101 green tests (`scripts/test-family-portal.mjs:9356-10752`,
+ADR-0068).
 
 ## Hardening
 

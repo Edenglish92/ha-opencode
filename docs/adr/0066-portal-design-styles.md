@@ -37,38 +37,38 @@ and the `styles`/`courant`/`apply`/`set` aliases. `pwa.js`
 (`opencode_vscode/family-portal/pwa.js:13,41-49,70-76,118-128,157-171`)
 wires `[data-style-option]` buttons, their `aria-pressed` state and clicks
 (invalid values ignored), and keeps `AtelierTheme.getStyle/setStyle`.
-`themeMenuHtml` (`opencode_vscode/family-portal.mjs:864-892`) adds a « Design »
+`themeMenuHtml` (`opencode_vscode/family-portal.mjs:865-893`) adds a « Design »
 section with the five buttons, rendered by `layout` on every page
-(`family-portal.mjs:937-939` loads `theme.js` before `app.css`).
+(`family-portal.mjs:938-940` loads `theme.js` before `app.css`).
 
 The styles are scoped to `:root[data-style="…"]` and only change structure,
 radii, shadows, decorative backgrounds and typography; they never redefine
 `--fg`, `--accent`, `--on-accent`, `--muted`, `--error` or other text colour
-variables (the four style blocks, `opencode_vscode/family-portal/app.css:1693-2030`,
-verified by `scripts/test-family-portal.mjs:8198-8209`):
+variables (the four style blocks, `opencode_vscode/family-portal/app.css:1863-2206`,
+verified by `scripts/test-family-portal.mjs:8199-8210`):
 
 - `classic` keeps the existing base stylesheet with no dedicated CSS block.
-- `flat` (`app.css:1693-1748`) uses 2 px radii, strong borders, `box-shadow:
+- `flat` (`app.css:1863-1920`) uses 2 px radii, strong borders, `box-shadow:
   none`, no decorative gradient and flat buttons.
-- `3d` (`:1750-1816`) adds relief shadows, subtle gradients and short
+- `3d` (`:1922-1989`) adds relief shadows, subtle gradients and short
   transitions on bars/cards/composer/bubbles/buttons, with `:active`
   `translateY(1px)` and a reduced shadow.
-- `glass` (`app.css:1818-1922` after the system-dark duplicates at `:144-170`)
+- `glass` (`app.css:1991-2096` after the system-dark duplicates at `:144-170`)
   uses translucent `--glass-bg`/`--glass-bg-strong` surfaces with
   `backdrop-filter: blur(...) saturate(...)` and `-webkit-backdrop-filter`,
-  highlight borders and a decorative radial background (`:1840-1846`);
-  `@supports not (backdrop-filter: blur(1px))` (`:1924-1962`) swaps in the
+  highlight borders and a decorative radial background (`:2013-2019`);
+  `@supports not (backdrop-filter: blur(1px))` (`:2098-2137`) swaps in the
   opaque `--glass-bg-opaque` fallback. The glass `.bar` is the deliberate
   exception: it keeps the translucent colour/border/shadow without
-  `backdrop-filter` (`:1848-1857`) so `.theme-panel` (fixed on mobile) is not
+  `backdrop-filter` (`:2021-2030`) so `.theme-panel` (fixed on mobile) is not
   captured in a `.bar` containing block; `.bar` carries `z-index: 105`
   (`:266-269`) above `.toasts` (`z-index: 100`, `:1371-1377`), and neither
   `.bar` nor `body` has `transform`/`filter`/`perspective`/`contain`. Glass
   surfaces are composited over `--bg` and the two base gradient colours and
   tested for ≥ 4,5:1 in light and dark × 3 accents
-  (`scripts/test-family-portal.mjs:8311-8349`), and in system-dark × 3 accents
-  with style parity (`:8580-8750`).
-- `paper` (`app.css:1964-2030`) uses warm CSS washes, a soft sheet shadow,
+  (`scripts/test-family-portal.mjs:8312-8350`), and in system-dark × 3 accents
+  with style parity (`:8581-8751`).
+- `paper` (`app.css:2139-2206`) uses warm CSS washes, a soft sheet shadow,
   4 px radii and system serif titles (`Georgia, "Times New Roman", Times,
   serif`), with no external image and no base text colour change.
 
@@ -81,7 +81,7 @@ ratios on `/login`, `/setup/totp`, `/auth/totp` and `/admin*` as well.
 The « Design » buttons use a three-column grid
 (`.theme-options[aria-label="Design"]`, `app.css:377-380`) so five buttons
 form 3 + 2 instead of stretching the fifth across a row. The existing
-`prefers-reduced-motion` block (`:2152-2166`) neutralises the 3D transitions.
+`prefers-reduced-motion` block (`:2348-2363`) neutralises the 3D transitions.
 `sw.js` bumps the static cache name to `atelier-static-v5`
 (`opencode_vscode/family-portal/sw.js:7`) so existing PWAs fetch the new
 stylesheet/scripts.
@@ -98,7 +98,7 @@ of those captures:
   `--bar-h` on `documentElement` with `ResizeObserver`, `resize` and
   `DOMContentLoaded` on every page (`pwa.js:177-203`); `app.js` measures the
   visible `#chat-form`, `#typing` and `#error` heights into `--composer-h`
-  (`opencode_vscode/family-portal/app.js:301-333`), no longer observing the
+  (`opencode_vscode/family-portal/app.js:548-580`), no longer observing the
   bar twice. CSS fallbacks are `--bar-h: 3.5rem` and `--composer-h: 7rem`
   (`app.css:33-34`).
 - **Toasts and back-to-bottom**: `#toasts` sits just above the « Revenir en
@@ -113,14 +113,14 @@ of those captures:
 - **Mobile theme panel**: under 600 px `.theme-panel` is fixed inside the
   viewport (`left/right: 0.5rem`, `top: calc(var(--bar-h, 3.5rem) + 0.5rem)`,
   `max-height: calc(100dvh - var(--bar-h, 3.5rem) - 1rem)`, scrollable;
-  `app.css:2034-2045`); desktop keeps the right-aligned dropdown
+  `app.css:2210-2236`); desktop keeps the right-aligned dropdown
   (`:347-359`).
 - **Long status**: `.chat-header` (`app.css:786-796`) keeps `flex: 0 0 auto`
   with `min-width: 0`; `.chat-header .status` (`app.css:821-829`) carries
   `flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap` so a long activity label cannot widen the header.
 
-Tests in `scripts/test-family-portal.mjs:7906-8349` cover `theme.js` style
+Tests in `scripts/test-family-portal.mjs:7907-8350` cover `theme.js` style
 validation and `data-style`, `pwa.js` button wiring, the Design menu on `/app`
 and anonymous pages, the four CSS blocks/components/reduced motion/SW v5 and
 the composited glass contrast; `:8351-8578` cover the measured

@@ -29,18 +29,18 @@ them.
 ## Decision
 
 `/app` becomes a chat interface inspired by the OpenCode app, rendered by
-`renderAppPage` (`opencode_vscode/family-portal.mjs:1076-1166`) and
+`renderAppPage` (`opencode_vscode/family-portal.mjs:1077-1167`) and
 `opencode_vscode/family-portal/app.js`:
 
 - **Layout**: a left "Mes discussions" column on desktop (title, date, active
   thread, rename/delete actions, "Nouvelle discussion") and a conversation
   column; on mobile the list is an off-canvas drawer opened by a menu button
-  (`opencode_vscode/family-portal.mjs:1103-1123`; base `.chat-shell`
+  (`opencode_vscode/family-portal.mjs:1104-1124`; base `.chat-shell`
   `opencode_vscode/family-portal/app.css:595-605`, off-canvas `.sidebar` and
   `.chat-shell.drawer-open .sidebar` `607-630`, `.drawer-backdrop`
   `632-638`; two-column desktop grid `grid-template-columns: 300px
   minmax(0, 1fr)` and static sidebar in `@media (min-width: 860px)`
-  `2063-2095`). The composer is
+  `2254-2286`). The composer is
   sticky at the bottom of the conversation.
 - **Conversation**: distinct user/assistant bubbles; the role is always shown,
   while a local timestamp (`<time>`) is shown only for messages observed live:
@@ -49,21 +49,21 @@ them.
   during the current turn wait; hydrated history has no known time and shows
   no timestamp. Stamps `{role, stamp, text, live}` are reused only for the
   same role when live or with the same text
-  (`opencode_vscode/family-portal/app.js:828-913,921-937,1019-1028,2015-2030`).
+  (`opencode_vscode/family-portal/app.js:1393-1478,1486-1502,1584-1593,2548-2563`).
   Scrolling to the newest message happens only when the user was already near
-  the bottom (less than 80 px, `app.js:672-675,839,1016`). Assistant replies
+  the bottom (less than 80 px, `app.js:1237-1240,1404,1581`). Assistant replies
   carry a copy button and each code block has its own copy button
-  (`app.js:124-156,769-805,828-1030`). A spinner plus "L'atelier travaille…" is
+  (`app.js:124-156,1334-1370,1393-1595`). A spinner plus "L'atelier travaille…" is
   shown only while `lastBusy` or `awaitingReply` is true — not for
-  `accountBusy` alone or a bare upload (`app.js:1061-1065`,
-  `opencode_vscode/family-portal.mjs:1137`). `awaitingReply` is cleared
+  `accountBusy` alone or a bare upload (`app.js:1626-1630`,
+  `opencode_vscode/family-portal.mjs:1138`). `awaitingReply` is cleared
   (`clearAwaitingReply`, which also clears `pendingSent`) on a live assistant
   reply, `lastError`, `busy`/`accountBusy`/`recovering` seen true then false, a
   `409` response, or the `AWAITING_MAX_MS = 660000` cap (600 s server turn
-  timeout plus margin; `app.js:463,807-826,1348-1394,2045-2055`). The composer
+  timeout plus margin; `app.js:1028,1372-1391,1913-1959,2578-2588`). The composer
   and file input are disabled whenever `isBlocked()` is true (`uploading`,
   `lastBusy`, `lastAccountBusy` or `awaitingReply`,
-  `app.js:1048-1059,1348-1394`).
+  `app.js:1613-1624,1913-1959`).
 - **Markdown**: a dependency-free parser in
   `opencode_vscode/family-portal/markdown.js` builds headings, ordered and
   unordered lists, bold/italic, inline code, fenced code blocks, blockquotes,
@@ -74,14 +74,14 @@ them.
   `createTextNode` / `textContent`. Model text is never parsed as HTML; raw
   HTML, `javascript:` URLs and entities stay literal text.
 - **Composer and actions**: Enter sends and Shift+Enter inserts a newline,
-  the textarea grows up to 200 px (`app.js:1067-1072,1882-1893`), the 0.13.1
+  the textarea grows up to 200 px (`app.js:1632-1637,2415-2426`), the 0.13.1
   attachment picker is integrated, and empty threads show clickable
-  suggestions (`app.js:717-767`). Rename happens in an inline form in the
-  header (`opencode_vscode/family-portal.mjs:1117-1129`,
-  `app.js:1547-1612`), deletion uses an in-page modal and feedback uses
+  suggestions (`app.js:1282-1332`). Rename happens in an inline form in the
+  header (`opencode_vscode/family-portal.mjs:1118-1130`,
+  `app.js:2112-2177`), deletion uses an in-page modal and feedback uses
   toasts — no `window.prompt` or `window.confirm`
-  (`opencode_vscode/family-portal.mjs:1151-1162`,
-  `app.js:518-575,1614-1728`).
+  (`opencode_vscode/family-portal.mjs:1152-1163`,
+  `app.js:1083-1140,2179-2261`).
 - **Themes**: light / dark / system (default `prefers-color-scheme`) and
   blue / violet / amber accents are CSS custom properties
   (`opencode_vscode/family-portal/app.css:1-141`), remembered in
@@ -90,17 +90,17 @@ them.
   meta, while `pwa.js` also listens for system changes
   (`opencode_vscode/family-portal/theme.js:1-138`,
   `opencode_vscode/family-portal/pwa.js:6-172`). The layout exposes
-  the menu on every signed-in page (`opencode_vscode/family-portal.mjs:864-892,894-948`).
+  the menu on every signed-in page (`opencode_vscode/family-portal.mjs:865-893,895-949`).
 - **Shared language**: the same variables and typography style the gallery,
   login and admin pages; the CSP is unchanged (`family-portal.mjs:97-100`),
-  `markdown.js` joins `STATIC_FILES` (`family-portal.mjs:110-120`), is loaded
-  before `app.js` (`family-portal.mjs:1163-1164`) and is served network-first by
+  `markdown.js` joins `STATIC_FILES` (`family-portal.mjs:111-121`), is loaded
+  before `app.js` (`family-portal.mjs:1164-1165`) and is served network-first by
   the service worker (`opencode_vscode/family-portal/sw.js:7-14`, cache name
   later bumped to `atelier-static-v4` by ADR-0064 and `atelier-static-v5` by
   ADR-0066).
 - **Tests**: `scripts/test-family-portal.mjs` exercises hostile Markdown input
   (HTML tags, `<img onerror>`, `javascript:`, entities) and recursion depth
-  (`scripts/test-family-portal.mjs:5354-5493,5495-5525`), the review-fix guard
+  (`scripts/test-family-portal.mjs:5355-5494,5496-5526`), the review-fix guard
   on live timestamps, scrolling, modal focus, URL handling, `awaitingReply` and
   the 660 s cap (`5527-5681`), and the `/app` shell (themes, accents, no inline
   script or inline handlers, unchanged CSP, `markdown.js` served and loaded

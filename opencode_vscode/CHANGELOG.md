@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.14.5
+
+- **Portail famille — visionneuse intégrée dans Ma galerie** : un clic gauche
+  simple sur `.file-name` ou le lien d'aperçu `.file-preview-link` (enveloppant
+  `<img class="file-preview">`) ouvre `#viewer-dialog` (`role="dialog"`
+  `aria-modal="true"`, `aria-labelledby="viewer-title"`, backdrop, panneau
+  `.viewer-panel` `role="document"`, `#viewer-close`, `#viewer-body`,
+  `#viewer-meta`, `#viewer-position`, `#viewer-prev`/`#viewer-next`,
+  `#viewer-download`) ; Ctrl/Cmd/Shift/Alt et le clic milieu laissent le lien
+  `<a download>` natif ; lien direct `.file-download` sur chaque carte et
+  `#viewer-download` dans la visionneuse ; images raster
+  (`.png`/`.jpg`/`.jpeg`/`.webp`/`.gif`) en `<img>` et `.svg` récupéré par
+  `fetch` même origine puis affiché en `<img>` avec
+  `src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(text)`
+  (chargement, 401 → `/login`, réponse non ok/réseau ou > 1 Mio → message
+  `Aperçu indisponible pour ce fichier.` en `role="alert"`, téléchargement
+  conservé, `onerror` ; erreur ou 401 d'image : même message et redirection
+  `/login` sur 401, aperçu de carte traité de même) ; HTML récupéré par `fetch`
+  même origine puis `iframe` `sandbox="allow-same-origin"` **sans**
+  `allow-scripts`, `referrerpolicy="no-referrer"`, `srcdoc` avec meta CSP
+  injectée par `DOMParser` (`default-src 'none'; img-src 'self' data:;
+  style-src 'self' 'unsafe-inline'; font-src 'self' data:; navigate-to 'none';
+  base-uri 'none'; form-action 'none'`), balises `<base>` et meta refresh
+  retirées, clics et clics milieu (`click`/`auxclick`) sur tout ancêtre
+  `a`/`area` (y compris ancres SVG sans `href`, repli `parentNode`) interceptés
+  dans le cadre, CSP du portail avec `font-src 'self' data:` et
+  `frame-src 'self'`, plafond 1 Mio en octets UTF-8 (`TextEncoder`/`Blob`,
+  plus `file.size` et `content-length`), relais clavier Échap/flèches depuis
+  `iframe.contentDocument` (flèches ignorées dans
+  `INPUT`/`TEXTAREA`/`SELECT`/contentEditable) ; `.pptx` et autres formats en
+  panneau d'information (glyphe, nom, « Aperçu intégré indisponible pour ce
+  format. ») + téléchargement ; navigation sur la liste affichée
+  (filtrée/triée), bornes Précédent/Suivant et position « i sur N », jeton
+  `viewerSeq`, Échap/backdrop ferment et flèches naviguent, piège de focus
+  (`trapFocus`), focus initial sur Fermer et restitution au lien déclencheur
+  (`.file-name` ou `.file-preview-link`), fond `inert` + `body.modal-open`,
+  titre long avec `title` et retour à la ligne, méta `overflow-wrap`, cibles
+  44 px mobiles, styles `classic`/`flat`/`3d`/`glass`/`paper`, aucune ressource
+  externe, aucun `innerHTML` ; `/admin/files` inchangé ; 4 nouveaux tests
+  (suite 101 verts). ADR: 0068.
+
 ## 0.14.4
 
 - **Portail famille — navigation clarifiée et page courante** : libellés

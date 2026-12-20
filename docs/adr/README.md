@@ -103,3 +103,4 @@ Four digits, assigned at creation, never reused. No file is deleted.
 | [0065](0065-portal-activity-status.md) | Family portal: live activity status during a turn | accepted | 2026-12-20 |
 | [0066](0066-portal-design-styles.md) | Family portal: selectable design styles and capture-driven layout fixes | accepted | 2026-12-20 |
 | [0067](0067-portal-nav-thread-actions-gallery-filters.md) | Family portal: clarified navigation, stretched thread actions and gallery filters | accepted | 2026-12-20 |
+| [0068](0068-portal-gallery-viewer.md) | Family portal: integrated gallery viewer with sandboxed HTML preview | accepted | 2026-12-20 |

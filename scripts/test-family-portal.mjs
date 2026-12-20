@@ -33,7 +33,8 @@ const TEST_TIME = 1_800_000_000_000; // horloge fixe (ms)
 const CSP =
   "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; " +
   "img-src 'self' data:; connect-src 'self'; form-action 'self'; " +
-  "manifest-src 'self'; worker-src 'self'; base-uri 'none'; frame-ancestors 'none'";
+  "manifest-src 'self'; worker-src 'self'; base-uri 'none'; frame-ancestors 'none'; " +
+  "font-src 'self' data:; frame-src 'self'";
 
 // --- TOTP independant (pour ne pas tester le portail avec son propre code) --
 
@@ -9346,4 +9347,1406 @@ test('Galerie 0.14.4 (statique) : CSS controles responsive, sans couleur de text
     'select mobile a minima 44px de haut',
   );
   assert.ok(!/https?:\/\//.test(cssText), 'aucune ressource externe dans app.css');
+});
+
+// ---------------------------------------------------------------------------
+// 28. Galerie 0.14.5 : visionneuse integree (/app/files uniquement)
+// ---------------------------------------------------------------------------
+
+test('Galerie 0.14.5 : markup de la visionneuse dans /app/files, admin inchange', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    const page = await admin.get('/app/files');
+    assert.equal(page.status, 200);
+    assert.ok(
+      page.text.includes(
+        '<div id="viewer-dialog" class="modal viewer" role="dialog" aria-modal="true" aria-labelledby="viewer-title" hidden>',
+      ),
+      'modale visionneuse masquee et decrite',
+    );
+    assert.ok(page.text.includes('id="viewer-backdrop" class="modal-backdrop" data-viewer-close'));
+    assert.ok(page.text.includes('class="modal-panel viewer-panel" role="document"'));
+    assert.ok(page.text.includes('<h3 id="viewer-title" class="viewer-title"></h3>'));
+    assert.ok(page.text.includes('id="viewer-close"'));
+    assert.ok(page.text.includes('aria-label="Fermer l\'aperçu"'));
+    assert.ok(page.text.includes('id="viewer-body" class="viewer-body"'));
+    assert.ok(page.text.includes('id="viewer-meta" class="viewer-meta"'));
+    assert.ok(page.text.includes('id="viewer-position" class="viewer-position"'));
+    assert.ok(page.text.includes('id="viewer-prev"'));
+    assert.ok(page.text.includes('>Précédent</button>'));
+    assert.ok(page.text.includes('id="viewer-next"'));
+    assert.ok(page.text.includes('>Suivant</button>'));
+    assert.match(
+      page.text,
+      /<a id="viewer-download"[^>]*href="#" download>Télécharger<\/a>/,
+    );
+    // Hors de la barre (la modale reste hors .bar, fixed non casse).
+    assert.ok(
+      page.text.indexOf('id="viewer-dialog"') > page.text.indexOf('</header>'),
+      'modale hors de .bar',
+    );
+    assert.ok(!/<script(?![^>]*\bsrc=)[^>]*>/i.test(page.text), 'aucun script inline');
+    assert.ok(
+      page.text.indexOf('id="viewer-dialog"') < page.text.indexOf('<script src="/static/app.js" defer></script>'),
+      'visionneuse presente avant app.js',
+    );
+
+    // /admin/files n'embarque pas la visionneuse membre.
+    const adminFiles = await admin.get('/admin/files');
+    assert.equal(adminFiles.status, 200);
+    assert.ok(!adminFiles.text.includes('id="viewer-dialog"'), 'admin inchange');
+  } finally {
+    await harness.close();
+  }
+});
+
+test('Galerie 0.14.5 (statique) : JS visionneuse (types, sandbox, srcdoc, clavier) et CSS', () => {
+  const appSource = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'app.js'), 'utf8');
+  const cssText = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'app.css'), 'utf8');
+  const cleanCss = cssText.replace(/\/\*[\s\S]*?\*\//g, '');
+
+  // Aucune injection HTML ; carte avec lien direct de telechargement.
+  assert.ok(!appSource.includes('innerHTML'), 'aucun innerHTML dans app.js');
+  assert.match(appSource, /function viewerKind\(file\)/);
+  assert.match(appSource, /var VIEWER_HTML_MAX_BYTES = 1024 \* 1024;/);
+  assert.match(appSource, /var VIEWER_ERROR_TEXT = 'Aperçu indisponible pour ce fichier\.';/);
+  assert.match(appSource, /var VIEWER_LOADING_TEXT = "Chargement de l'aperçu…";/);
+  assert.match(appSource, /var VIEWER_UNSUPPORTED_TEXT = 'Aperçu intégré indisponible pour ce format\.';/);
+  assert.match(appSource, /link\.setAttribute\('aria-haspopup', 'dialog'\);/);
+  assert.match(appSource, /download\.className = 'file-download';/);
+  assert.match(appSource, /download\.setAttribute\('download', name\);/);
+  assert.match(appSource, /download\.textContent = 'Télécharger';/);
+  assert.match(appSource, /renderGallery\(visible, filesUrl, listEl, openViewerAt\);/);
+
+  // Image / SVG -> img ; HTML -> fetch same-origin puis iframe bac a sable.
+  assert.match(appSource, /img\.className = 'viewer-image';/);
+  assert.match(appSource, /img\.setAttribute\('decoding', 'async'\);/);
+  assert.match(
+    appSource,
+    /img\.addEventListener\('error', function \(\) \{\s*handleViewerImageError\(url, seq\);/,
+  );
+  assert.match(
+    appSource,
+    /img\.addEventListener\('error', function \(\) \{\s*showCardPreviewError\(item, img, url\);/,
+  );
+  const cardErrorStart = appSource.indexOf('function showCardPreviewError(');
+  const cardErrorBody = appSource.slice(
+    cardErrorStart,
+    appSource.indexOf('\n  function viewerKind(', cardErrorStart),
+  );
+  assert.match(cardErrorBody, /fetch\(url, \{ credentials: 'same-origin' \}\)/);
+  assert.match(cardErrorBody, /if \(response && response\.status === 401\) \{\s*window\.location\.href = '\/login';/);
+  assert.match(cardErrorBody, /note\.setAttribute\('role', 'alert'\);/);
+  assert.match(appSource, /function handleViewerImageError\(url, seq\)/);
+  assert.match(appSource, /if \(response && response\.status === 401\) \{\s*window\.location\.href = '\/login';/);
+  assert.match(appSource, /fetch\(url, \{ credentials: 'same-origin' \}\)/);
+  assert.match(appSource, /if \(response\.status === 401\) \{\s*window\.location\.href = '\/login';/);
+  assert.match(appSource, /if \(!response\.ok\) throw new Error\('http'\);/);
+  assert.match(appSource, /frame\.setAttribute\('sandbox', 'allow-same-origin'\);/);
+  const sandboxAttrs = [...appSource.matchAll(/setAttribute\('sandbox',\s*'([^']*)'\)/g)].map(
+    (m) => m[1],
+  );
+  assert.deepEqual(sandboxAttrs, ['allow-same-origin'], 'sandbox = allow-same-origin seul');
+  assert.ok(
+    !/setAttribute\('sandbox',\s*'[^']*(?:allow-scripts|allow-forms|allow-popups|allow-modals)/.test(
+      appSource,
+    ),
+    'aucun jeton sandbox dangereux',
+  );
+  assert.match(appSource, /frame\.setAttribute\('referrerpolicy', 'no-referrer'\);/);
+  assert.match(appSource, /frame\.srcdoc = viewerSrcdocWithCsp\(text\);/);
+  assert.match(
+    appSource,
+    /var VIEWER_SRCDOC_CSP =\s*"default-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; " \+\s*"font-src 'self' data:; navigate-to 'none'; base-uri 'none'; form-action 'none'";/,
+  );
+  assert.match(appSource, /navigate-to 'none'; base-uri 'none'; form-action 'none'/);
+  assert.match(appSource, /http-equiv="Content-Security-Policy"/);
+  assert.match(appSource, /function viewerSrcdocWithCsp\(html\)/);
+  assert.match(appSource, /new DOMParser\(\)\.parseFromString\(text, 'text\/html'\)/);
+  assert.match(appSource, /doc\.head\.insertBefore\(meta, doc\.head\.firstChild \|\| null\);/);
+  assert.match(appSource, /stripViewerDocumentNavigation\(doc\);/);
+  assert.match(appSource, /doc\.querySelectorAll\('base, meta'\)/);
+  assert.match(appSource, /equiv\.toLowerCase\(\) === 'refresh'/);
+  assert.match(appSource, /stripViewerHtmlNavigationFallback\(text\)/);
+  assert.match(appSource, /doctype \+ root\.outerHTML/);
+  assert.ok(!/var headMatch = \/<head/.test(appSource), 'plus d insertion par regex <head>');
+  assert.match(appSource, /frameDoc\.addEventListener\('click', blockViewerFrameNavigation, true\);/);
+  assert.match(appSource, /frameDoc\.addEventListener\('auxclick', blockViewerFrameNavigation, true\);/);
+  assert.match(appSource, /function blockViewerFrameNavigation\(event\)/);
+  assert.match(appSource, /target\.closest\('a, area'\)/);
+  assert.match(appSource, /function loadSvgPreview\(url, name, seq, declaredSize\)/);
+  assert.match(appSource, /'data:image\/svg\+xml;charset=utf-8,' \+ encodeURIComponent\(text\)/);
+  assert.match(appSource, /fetch\(url, \{ credentials: 'same-origin' \}\)/);
+  assert.match(appSource, /kind === 'svg'/);
+  assert.match(appSource, /loadSvgPreview\(url, name, seq, file && file\.size\)/);
+  assert.match(appSource, /function isEditableViewerTarget\(target\)/);
+  assert.match(
+    appSource,
+    /tag === 'INPUT' \|\| tag === 'TEXTAREA' \|\| tag === 'SELECT'/,
+  );
+  assert.match(appSource, /target\.isContentEditable === true/);
+  assert.match(appSource, /var editable = isEditableViewerTarget\(event\.target\);/);
+  assert.match(appSource, /if \(!editable && key === 'ArrowLeft'\)/);
+  assert.match(appSource, /if \(!editable && key === 'ArrowRight'\)/);
+  assert.match(appSource, /previewLink\.className = 'file-preview-link';/);
+  assert.match(appSource, /previewLink\.setAttribute\('download', name\);/);
+  assert.match(appSource, /previewLink\.appendChild\(img\);/);
+  assert.match(appSource, /openFromCard\(event, previewLink\)/);
+  assert.match(cleanCss, /\.gallery \.file-preview-link\s*\{[^}]*display:\s*block/);
+  assert.match(appSource, /frame\.setAttribute\('sandbox', 'allow-same-origin'\);/);
+  assert.match(appSource, /frame\.addEventListener\('load', function \(\) \{/);
+  assert.match(appSource, /frameDoc\.addEventListener\('keydown', onViewerKeydown\);/);
+  assert.ok(!/frame\.innerHTML/.test(appSource));
+  assert.match(appSource, /declaredSize > VIEWER_HTML_MAX_BYTES/);
+  assert.match(appSource, /function viewerTextBytes\(text\)/);
+  assert.match(appSource, /new TextEncoder\(\)\.encode\(value\)\.length/);
+  assert.match(appSource, /if \(viewerTextBytes\(text\) > VIEWER_HTML_MAX_BYTES\) throw new Error\('size'\);/);
+  assert.match(appSource, /viewerTitle\.setAttribute\('title', name\);/);
+  assert.match(appSource, /function isPlainViewerClick\(event\)/);
+  assert.match(
+    appSource,
+    /event\.button === 0 &&\s*!event\.metaKey &&\s*!event\.ctrlKey &&\s*!event\.shiftKey &&\s*!event\.altKey/,
+  );
+
+  // Navigation, clavier, focus, inert et verrou de scroll.
+  assert.match(appSource, /viewerPrev\.disabled = index <= 0;/);
+  assert.match(appSource, /viewerNext\.disabled = index >= visibleFiles\.length - 1;/);
+  assert.match(appSource, /textContent = \(index \+ 1\) \+ ' sur ' \+ visibleFiles\.length;/);
+  assert.match(appSource, /key === 'Escape' \|\| key === 'Esc'/);
+  assert.match(appSource, /key === 'ArrowLeft'/);
+  assert.match(appSource, /key === 'ArrowRight'/);
+  assert.match(appSource, /trapFocus\(viewerDialog, event\);/);
+  assert.match(appSource, /viewerBackdrop\.addEventListener\('click', closeViewer\)/);
+  assert.match(appSource, /viewerDialog\.hidden = false;\s*setViewerBackgroundInert\(true\);/);
+  assert.match(appSource, /sibling\.setAttribute\('inert', ''\);/);
+  assert.match(appSource, /document\.body\.classList\.toggle\('modal-open', Boolean\(active\)\);/);
+  assert.match(appSource, /viewerClose\.focus\(\)/);
+  assert.match(appSource, /trigger\.focus\(\);/);
+  assert.match(appSource, /function focusableElements\(container\)/);
+  assert.match(appSource, /function trapFocus\(container, event\)/);
+
+  // CSS : modale, corps, image/iframe, panneau info, styles et 44 px.
+  assert.match(cleanCss, /\.modal\.viewer\s*\{[^}]*z-index:\s*120/);
+  const viewerRule = /(?:^|\n)\.modal\.viewer\s*\{([^}]*)\}/.exec(cleanCss);
+  assert.ok(viewerRule);
+  assert.ok(!/backdrop-filter/.test(viewerRule[1]), 'aucun backdrop-filter sur la modale');
+  const viewerPanelRule = /\.modal-panel\.viewer-panel\s*\{([^}]*)\}/.exec(cleanCss);
+  assert.ok(viewerPanelRule, 'regle .viewer-panel presente');
+  assert.match(viewerPanelRule[1], /display:\s*flex/);
+  assert.match(viewerPanelRule[1], /flex-direction:\s*column/);
+  assert.match(cleanCss, /\.viewer-body\s*\{[^}]*flex:\s*1 1 auto/);
+  assert.match(cleanCss, /\.viewer-image\s*\{[^}]*max-width:\s*100%/);
+  assert.match(cleanCss, /\.viewer-image\s*\{[^}]*object-fit:\s*contain/);
+  assert.match(cleanCss, /\.viewer-frame\s*\{[^}]*width:\s*100%/);
+  assert.match(cleanCss, /\.viewer-frame\s*\{[^}]*height:\s*100%/);
+  assert.match(cleanCss, /\.viewer-info\s*\{[^}]*align-items:\s*center/);
+  assert.match(cleanCss, /\.viewer-info\s*\{[^}]*justify-content:\s*center/);
+  assert.match(cleanCss, /\.viewer-actions\s*\{[^}]*display:\s*flex/);
+  assert.match(cleanCss, /\.file-download\s*\{[^}]*display:\s*inline-flex/);
+  const viewerTitleRule = /\.viewer-panel \.viewer-title\s*\{([^}]*)\}/.exec(cleanCss);
+  assert.ok(viewerTitleRule, 'regle .viewer-title presente');
+  assert.match(viewerTitleRule[1], /white-space:\s*normal/);
+  assert.match(viewerTitleRule[1], /overflow-wrap:\s*anywhere/);
+  assert.ok(!/text-overflow:\s*ellipsis/.test(viewerTitleRule[1]), 'pas d ellipsis sur le titre');
+  const viewerMetaRule = /\.viewer-meta,\s*\.viewer-position\s*\{([^}]*)\}/.exec(cleanCss);
+  assert.ok(viewerMetaRule, 'regle .viewer-meta presente');
+  assert.match(viewerMetaRule[1], /overflow-wrap:\s*anywhere/);
+  assert.match(cleanCss, /\.file-preview-error\s*\{[^}]*overflow-wrap:\s*anywhere/);
+  for (const style of ['flat', '3d', 'glass', 'paper']) {
+    assert.ok(
+      cleanCss.includes(`:root[data-style="${style}"] .viewer-panel`),
+      `style ${style} couvre .viewer-panel`,
+    );
+  }
+  assert.ok(
+    cleanCss.includes('background: var(--glass-bg-opaque);'),
+    'repli glass conserve',
+  );
+  const reduceBlock = cssText.slice(cssText.indexOf('@media (prefers-reduced-motion: reduce)'));
+  assert.ok(reduceBlock.includes('.viewer-panel'), 'mouvement reduit couvre la visionneuse');
+  assertMobileTapTargets(cssText, ['.file-download', '.viewer-download', '.viewer-actions button']);
+  assert.ok(!/https?:\/\//.test(cssText), 'aucune ressource externe dans app.css');
+
+  // Les regles de la visionneuse ne redefinissent aucune couleur de texte de base.
+  const viewerRules = [...cleanCss.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((m) =>
+    /\.viewer|\.file-download|\.file-actions/.test(m[1]),
+  );
+  for (const [, selector, declarations] of viewerRules) {
+    assert.ok(
+      !/(?:^|;)\s*(?:--fg|--fg-soft|--muted|--bg|--card)\s*:/.test(declarations),
+      `pas de redefinition de variable de base: ${selector.trim()}`,
+    );
+  }
+});
+
+test('Galerie 0.14.5 (VM) : helpers visionneuse et carte fichier', async () => {
+  const appSource = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'app.js'), 'utf8');
+  const start = appSource.indexOf('function focusableElements(');
+  const end = appSource.indexOf('\n  var layoutMeasure = null;', start);
+  assert.ok(start > 0 && end > start, 'helpers + renderGallery extractibles');
+
+  function makeNode(tag) {
+    return {
+      tagName: String(tag || '').toUpperCase(),
+      className: '',
+      textContent: '',
+      children: [],
+      parentNode: null,
+      attributes: {},
+      listeners: {},
+      hidden: false,
+      setAttribute(name, value) {
+        this.attributes[name] = String(value);
+      },
+      getAttribute(name) {
+        return Object.prototype.hasOwnProperty.call(this.attributes, name)
+          ? this.attributes[name]
+          : null;
+      },
+      appendChild(child) {
+        if (child.parentNode && typeof child.parentNode.replaceChild === 'function') {
+          const idx = child.parentNode.children.indexOf(child);
+          if (idx !== -1) child.parentNode.children[idx] = null;
+        }
+        child.parentNode = this;
+        this.children.push(child);
+        return child;
+      },
+      replaceChild(newChild, oldChild) {
+        const idx = this.children.indexOf(oldChild);
+        if (idx === -1) return oldChild;
+        this.children[idx] = newChild;
+        newChild.parentNode = this;
+        oldChild.parentNode = null;
+        return oldChild;
+      },
+      replaceChildren() {
+        this.children = [];
+      },
+      addEventListener(type, fn) {
+        if (!this.listeners[type]) this.listeners[type] = [];
+        this.listeners[type].push(fn);
+      },
+    };
+  }
+
+  // Mini DOMParser pour tester le chemin reel (head, commentaires, sans head, fragment).
+  function maskComments(value) {
+    return value.replace(/<!--[\s\S]*?-->/g, (m) => ' '.repeat(m.length));
+  }
+  function serializeFake(node) {
+    if (!node || node.tagName !== 'META') return '';
+    const attrs = node.attributes || {};
+    return `<meta http-equiv="${attrs['http-equiv']}" content="${attrs.content}">`;
+  }
+  function FakeDOMParser() {}
+  FakeDOMParser.prototype.parseFromString = function (text) {
+    const masked = maskComments(text);
+    const headOpen = /<head(?:\s[^>]*)?>/i.exec(masked);
+    const headClose = headOpen
+      ? /<\/head\s*>/i.exec(masked.slice(headOpen.index + headOpen[0].length))
+      : null;
+    let headInner = '';
+    if (headOpen && headClose) {
+      const hStart = headOpen.index + headOpen[0].length;
+      headInner = text.slice(hStart, hStart + headClose.index);
+    }
+    const bodyOpen = /<body(?:\s[^>]*)?>/i.exec(masked);
+    const bodyClose = bodyOpen
+      ? /<\/body\s*>/i.exec(masked.slice(bodyOpen.index + bodyOpen[0].length))
+      : null;
+    let bodyInner = '';
+    if (bodyOpen && bodyClose) {
+      const bStart = bodyOpen.index + bodyOpen[0].length;
+      bodyInner = text.slice(bStart, bStart + bodyClose.index);
+    } else if (!/<html(?:\s[^>]*)?>/i.test(masked)) {
+      bodyInner = text;
+    }
+    const parseAttrs = (tag) => {
+      const attrs = {};
+      const re = /([a-zA-Z-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g;
+      let m;
+      while ((m = re.exec(tag)) !== null) {
+        attrs[m[1].toLowerCase()] = m[2] ?? m[3] ?? m[4] ?? '';
+      }
+      return attrs;
+    };
+    const doc = {
+      doctype: /<!doctype\s+html/i.test(masked) ? { name: 'html' } : null,
+      head: {
+        inner: headInner,
+        firstChild: headInner ? {} : null,
+        insertBefore(node) {
+          this.inner = serializeFake(node) + this.inner;
+          this.firstChild = node;
+          return node;
+        },
+      },
+      documentElement: {},
+      createElement(tag) {
+        return {
+          tagName: String(tag).toUpperCase(),
+          attributes: {},
+          setAttribute(key, value) {
+            this.attributes[key] = String(value);
+          },
+        };
+      },
+      querySelectorAll(selector) {
+        const wanted = selector.split(',').map((s) => s.trim().toLowerCase());
+        const out = [];
+        const scan = (getInner, setInner, which) => {
+          const inner = getInner();
+          const re = /<(base|meta)\b[^>]*>/gi;
+          let match;
+          while ((match = re.exec(inner)) !== null) {
+            const tagName = match[1].toUpperCase();
+            if (!wanted.includes(tagName.toLowerCase())) continue;
+            const attrs = parseAttrs(match[0]);
+            const parent = {
+              removeChild() {
+                if (which === 'head') doc.head.inner = doc.head.inner.replace(match[0], '');
+                else setInner(getInner().replace(match[0], ''));
+              },
+            };
+            out.push({
+              tagName,
+              parentNode: parent,
+              getAttribute(name) {
+                const key = String(name).toLowerCase();
+                return Object.prototype.hasOwnProperty.call(attrs, key) ? attrs[key] : null;
+              },
+            });
+          }
+        };
+        scan(() => doc.head.inner, () => {}, 'head');
+        scan(
+          () => bodyInner,
+          (value) => {
+            bodyInner = value;
+          },
+          'body',
+        );
+        return out;
+      },
+    };
+    Object.defineProperty(doc.documentElement, 'outerHTML', {
+      get() {
+        return `<html><head>${doc.head.inner}</head><body>${bodyInner}</body></html>`;
+      },
+    });
+    return doc;
+  }
+
+  const windowMock = { location: { href: '' } };
+  const fetchCalls = [];
+  const context = vm.createContext({
+    document: { createElement: (tag) => makeNode(tag) },
+    DOMParser: FakeDOMParser,
+    TextEncoder: globalThis.TextEncoder,
+    window: windowMock,
+    fetch(url, options) {
+      fetchCalls.push({ url, options });
+      return Promise.resolve({ status: 401, ok: false });
+    },
+    formatSize: (bytes) => (typeof bytes === 'number' ? bytes + ' o' : ''),
+    formatDate: () => 'date',
+    iconFor: () => '📄',
+    isRasterName: (name) => /\.(png|jpe?g|webp|gif)$/i.test(name),
+    isRasterFile: () => false,
+  });
+  vm.runInContext(
+    `${appSource.slice(start, end)}\nthis.__viewer = { viewerKind, viewerMetaText, renderGallery, viewerSrcdocWithCsp, viewerTextBytes, isPlainViewerClick, blockViewerFrameNavigation };`,
+    context,
+  );
+  const {
+    viewerKind,
+    viewerMetaText,
+    renderGallery,
+    viewerSrcdocWithCsp,
+    viewerTextBytes,
+    isPlainViewerClick,
+    blockViewerFrameNavigation,
+  } = context.__viewer;
+
+  // CSP injectee via DOMParser dans doc.head (en premier), puis serialisation.
+  const cspMeta =
+    '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src \'self\' data:; style-src \'self\' \'unsafe-inline\'; font-src \'self\' data:; navigate-to \'none\'; base-uri \'none\'; form-action \'none\'">';
+  assert.ok(cspMeta.includes("'self'"), 'CSP autorise self');
+  assert.ok(cspMeta.includes("navigate-to 'none'"), 'CSP srcdoc interdit la navigation');
+  assert.ok(cspMeta.includes("base-uri 'none'; form-action 'none'"), 'CSP srcdoc borne base/forms');
+  const withHead = viewerSrcdocWithCsp(
+    '<!doctype html><html><head><title>x</title></head><body>ok</body></html>',
+  );
+  assert.equal(
+    withHead,
+    `<!DOCTYPE html><html><head>${cspMeta}<title>x</title></head><body>ok</body></html>`,
+    'head normal : meta inseree en premier dans head',
+  );
+  const tricky = viewerSrcdocWithCsp(
+    '<!doctype html><!-- <head> --><html><head><title>x</title></head><body><p>ok</p></body></html>',
+  );
+  assert.ok(
+    tricky.includes(`<head>${cspMeta}<title>x</title></head>`),
+    'commentaire piegeux ignore : meta dans le vrai head',
+  );
+  assert.equal(
+    (tricky.match(/Content-Security-Policy/g) || []).length,
+    1,
+    'une seule meta CSP',
+  );
+  const noHead = viewerSrcdocWithCsp('<html><body><p>x</p></body></html>');
+  assert.equal(
+    noHead,
+    `<!DOCTYPE html><html><head>${cspMeta}</head><body><p>x</p></body></html>`,
+    'html sans head : head cree par le parseur',
+  );
+  const fragment = viewerSrcdocWithCsp('<p>fragment</p>');
+  assert.equal(
+    fragment,
+    `<!DOCTYPE html><html><head>${cspMeta}</head><body><p>fragment</p></body></html>`,
+    'fragment enveloppe par le parseur',
+  );
+  // Meta refresh et base retires du document previsualise.
+  const malicious = viewerSrcdocWithCsp(
+    '<!doctype html><html><head><base href="https://evil.test/"><meta http-equiv="refresh" content="0;url=https://evil.test"><meta http-equiv="Refresh" content="0;url=https://evil2.test"><title>x</title></head><body><base href="#x"><meta http-equiv="refresh" content="0"><p>ok</p></body></html>',
+  );
+  assert.ok(!/http-equiv=["']?refresh/i.test(malicious), 'meta refresh retiree');
+  assert.ok(!/<base\b/i.test(malicious), 'balise base retiree');
+  assert.ok(malicious.includes(cspMeta), 'meta CSP conservee');
+  assert.ok(malicious.includes('<title>x</title>'), 'titre conserve');
+  assert.ok(malicious.includes('<p>ok</p>'), 'corps conserve');
+  assert.equal((malicious.match(/Content-Security-Policy/g) || []).length, 1);
+  // Repli sans DOMParser : enveloppe minimale avec la meta, refresh/base retires.
+  const fallbackContext = vm.createContext({
+    document: { createElement: (tag) => makeNode(tag) },
+    TextEncoder: globalThis.TextEncoder,
+    formatSize: () => '',
+    formatDate: () => '',
+    iconFor: () => '📄',
+    isRasterName: () => false,
+    isRasterFile: () => false,
+  });
+  vm.runInContext(
+    `${appSource.slice(start, end)}\nthis.__fallback = { viewerSrcdocWithCsp };`,
+    fallbackContext,
+  );
+  assert.equal(
+    fallbackContext.__fallback.viewerSrcdocWithCsp('<p>fragment</p>'),
+    `<!doctype html><html><head>${cspMeta}</head><body><p>fragment</p></body></html>`,
+    'repli DOMParser absent',
+  );
+  const fallbackMalicious = fallbackContext.__fallback.viewerSrcdocWithCsp(
+    '<base href="https://evil.test/"><meta http-equiv="refresh" content="0;url=https://evil.test"><p>ok</p>',
+  );
+  assert.ok(!/refresh/i.test(fallbackMalicious), 'repli : refresh retiree');
+  assert.ok(!/<base\b/i.test(fallbackMalicious), 'repli : base retiree');
+  assert.ok(fallbackMalicious.includes('<p>ok</p>'));
+
+  // Clic sur un lien (y compris ancre SVG sans href reconnu) : preventDefault.
+  let navPrevented = false;
+  blockViewerFrameNavigation({
+    target: { closest: () => ({ tagName: 'A' }) },
+    preventDefault() {
+      navPrevented = true;
+    },
+  });
+  assert.ok(navPrevented, 'clic sur a sans href intercepte');
+  let navSvgPrevented = false;
+  blockViewerFrameNavigation({
+    target: { closest: () => ({ tagName: 'a', xlinkHref: 'https://evil.test/' }) },
+    preventDefault() {
+      navSvgPrevented = true;
+    },
+  });
+  assert.ok(navSvgPrevented, 'clic sur ancre SVG xlink intercepte');
+  let navAreaPrevented = false;
+  blockViewerFrameNavigation({
+    target: { closest: () => ({ tagName: 'AREA' }) },
+    preventDefault() {
+      navAreaPrevented = true;
+    },
+  });
+  assert.ok(navAreaPrevented, 'clic sur area intercepte');
+  let navPlain = false;
+  blockViewerFrameNavigation({
+    target: { closest: () => null },
+    preventDefault() {
+      navPlain = true;
+    },
+  });
+  assert.equal(navPlain, false, 'clic hors lien non intercepte');
+  let navWalk = false;
+  const svgAnchor = { nodeType: 1, tagName: 'a' };
+  blockViewerFrameNavigation({
+    target: { nodeType: 1, tagName: 'SPAN', parentNode: svgAnchor },
+    preventDefault() {
+      navWalk = true;
+    },
+  });
+  assert.ok(navWalk, 'repli parent walk intercepte une ancre SVG');
+  let navMiddle = false;
+  blockViewerFrameNavigation({
+    type: 'auxclick',
+    target: { closest: () => ({ tagName: 'A' }) },
+    preventDefault() {
+      navMiddle = true;
+    },
+  });
+  assert.ok(navMiddle, 'clic milieu (auxclick) intercepte');
+
+  // Octets UTF-8 reels (pas la longueur UTF-16).
+  assert.equal(viewerTextBytes('é'), 2);
+  assert.equal(viewerTextBytes('abc'), 3);
+  assert.equal(viewerTextBytes(''), 0);
+
+  // Clic gauche simple uniquement.
+  assert.equal(isPlainViewerClick({ button: 0 }), true);
+  assert.equal(isPlainViewerClick({ button: 1 }), false);
+  assert.equal(isPlainViewerClick({ button: 0, ctrlKey: true }), false);
+  assert.equal(isPlainViewerClick({ button: 0, metaKey: true }), false);
+  assert.equal(isPlainViewerClick({ button: 0, shiftKey: true }), false);
+  assert.equal(isPlainViewerClick({ button: 0, altKey: true }), false);
+  assert.equal(isPlainViewerClick(null), false);
+
+  for (const name of ['a.png', 'b.JPG', 'c.jpeg', 'd.WebP', 'e.GIF']) {
+    assert.equal(viewerKind({ name }), 'image', name);
+  }
+  assert.equal(viewerKind({ name: 'f.SVG' }), 'svg');
+  assert.equal(viewerKind({ name: 'g.HTML' }), 'html');
+  assert.equal(viewerKind({ name: 'h.PPTX' }), 'pptx');
+  assert.equal(viewerKind({ name: 'i.txt' }), 'other');
+  assert.equal(viewerKind({ name: 'sans-extension' }), 'other');
+  assert.equal(viewerKind(null), 'other');
+
+  assert.equal(
+    viewerMetaText({ name: 'a.png', size: 2048, modified: '2026-01-01', type: 'image/png' }),
+    '2048 o · date · image/png',
+  );
+  assert.equal(viewerMetaText({ name: 'x.svg', size: 10 }), '10 o · date · image/svg+xml');
+  assert.equal(viewerMetaText(null), '');
+
+  const listEl = makeNode('ul');
+  const opened = [];
+  renderGallery(
+    [
+      { name: 'mon fichier.png', size: 10, modified: '2026-01-01', type: 'image/png' },
+      { name: 'doc.pptx', size: 20, modified: '2026-01-01', type: 'presentation' },
+    ],
+    '/api/me/files',
+    listEl,
+    (index, trigger) => opened.push({ index, trigger }),
+  );
+  assert.equal(listEl.children.length, 2);
+  const card0 = listEl.children[0];
+  const head0 = card0.children[0];
+  const link0 = head0.children[1];
+  assert.equal(link0.className, 'file-name');
+  assert.equal(link0.href, '/api/me/files/mon%20fichier.png');
+  assert.equal(link0.getAttribute('download'), 'mon fichier.png');
+  assert.equal(link0.getAttribute('aria-haspopup'), 'dialog');
+  const previewLink0 = card0.children.find((c) => c.className === 'file-preview-link');
+  assert.ok(previewLink0, 'lien d apercu present');
+  assert.equal(previewLink0.href, '/api/me/files/mon%20fichier.png');
+  assert.equal(previewLink0.getAttribute('download'), 'mon fichier.png');
+  assert.equal(previewLink0.getAttribute('aria-haspopup'), 'dialog');
+  const preview0 = previewLink0.children[0];
+  assert.equal(preview0.className, 'file-preview');
+  assert.ok(preview0, 'apercu image present');
+  assert.equal(preview0.src, '/api/me/files/mon%20fichier.png');
+  const actions0 = card0.children.find((c) => c.className === 'file-actions');
+  assert.ok(actions0, 'actions de carte presentes');
+  const download0 = actions0.children[0];
+  assert.equal(download0.className, 'file-download');
+  assert.ok(download0, 'lien de telechargement direct present');
+  assert.equal(download0.href, '/api/me/files/mon%20fichier.png');
+  assert.equal(download0.getAttribute('download'), 'mon fichier.png');
+  assert.equal(download0.textContent, 'Télécharger');
+  assert.equal(download0.listeners.click, undefined, 'telecharger n ouvre pas la visionneuse');
+
+  const card1 = listEl.children[1];
+  assert.equal(card1.children.find((c) => c.className === 'file-preview-link'), undefined);
+  const actions1 = card1.children.find((c) => c.className === 'file-actions');
+  assert.ok(actions1);
+  const download1 = actions1.children[0];
+  assert.equal(download1.className, 'file-download');
+
+  let prevented = false;
+  link0.listeners.click[0]({
+    button: 0,
+    metaKey: false,
+    ctrlKey: false,
+    shiftKey: false,
+    altKey: false,
+    preventDefault: () => (prevented = true),
+  });
+  assert.ok(prevented, 'clic .file-name neutralise le telechargement');
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].index, 0);
+  assert.equal(opened[0].trigger, link0);
+
+  // L'apercu est un lien .file-preview-link : il passe ce lien focusable, jamais l'img.
+  let previewPrevented = false;
+  previewLink0.listeners.click[0]({
+    button: 0,
+    metaKey: false,
+    ctrlKey: false,
+    shiftKey: false,
+    altKey: false,
+    preventDefault: () => (previewPrevented = true),
+  });
+  assert.ok(previewPrevented);
+  assert.equal(opened.length, 2);
+  assert.equal(opened[1].trigger, previewLink0);
+  assert.notEqual(opened[1].trigger, preview0);
+  assert.equal(opened[1].index, 0);
+  assert.equal(preview0.listeners.click, undefined, 'img sans gestionnaire propre');
+
+  // Clics modifies / non gauche : comportement natif conserve, pas d ouverture.
+  const beforeModifier = opened.length;
+  let modifierPrevented = false;
+  for (const extra of [
+    { button: 1 },
+    { button: 0, metaKey: true },
+    { button: 0, ctrlKey: true },
+    { button: 0, shiftKey: true },
+    { button: 0, altKey: true },
+  ]) {
+    link0.listeners.click[0](
+      Object.assign({}, extra, {
+        preventDefault() {
+          modifierPrevented = true;
+        },
+      }),
+    );
+    previewLink0.listeners.click[0](
+      Object.assign({}, extra, {
+        preventDefault() {
+          modifierPrevented = true;
+        },
+      }),
+    );
+  }
+  assert.equal(opened.length, beforeModifier, 'aucune ouverture sur clic modifie');
+  assert.equal(modifierPrevented, false, 'preventDefault non appele sur clic modifie');
+
+  // Erreur d'apercu de carte : remplacement reel du lien d apercu + 401 -> /login.
+  const previewIndex = card0.children.indexOf(previewLink0);
+  preview0.listeners.error[0]();
+  assert.equal(preview0.hidden, true);
+  const previewError = card0.children[previewIndex];
+  assert.ok(previewError, 'noeud d erreur a la place de l apercu');
+  assert.equal(previewError.className, 'file-preview-error');
+  assert.equal(previewError.parentNode, card0, 'remplacement via replaceChild');
+  assert.equal(previewLink0.parentNode, null, 'lien d apercu retire du parent');
+  assert.equal(card0.children.includes(previewLink0), false);
+  assert.equal(card0.children.includes(preview0), false);
+  assert.equal(previewError.getAttribute('role'), 'alert');
+  assert.equal(previewError.textContent, 'Aperçu indisponible pour ce fichier.');
+  for (let i = 0; i < 8; i += 1) await Promise.resolve();
+  const previewFetch = fetchCalls.find((call) => call.url === '/api/me/files/mon%20fichier.png');
+  assert.ok(previewFetch, 'fetch de verification appele');
+  assert.equal(previewFetch.options.credentials, 'same-origin');
+  assert.equal(windowMock.location.href, '/login', '401 sur apercu de carte -> /login');
+});
+
+test('Galerie 0.14.5 (VM initGallery) : visionneuse (image, svg, html sandbox, pptx, erreurs, clavier, inert)', async () => {
+  const appSource = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'app.js'), 'utf8');
+  const start = appSource.indexOf('function focusableElements(');
+  const end = appSource.indexOf('\n  function initChat(', start);
+  assert.ok(start > 0 && end > start, 'helpers + initGallery extractibles');
+
+  const documentMock = {};
+  function makeNode(tag, id) {
+    const node = {
+      tagName: String(tag || '').toUpperCase(),
+      id: id || '',
+      className: '',
+      textContent: '',
+      children: [],
+      parentNode: null,
+      attributes: {},
+      listeners: {},
+      hidden: false,
+      disabled: false,
+      value: '',
+      href: '',
+      srcdoc: '',
+      alt: '',
+      src: '',
+      focused: false,
+      classList: {
+        values: new Set(),
+        add(name) {
+          this.values.add(name);
+        },
+        remove(name) {
+          this.values.delete(name);
+        },
+        toggle(name, active) {
+          if (active) this.values.add(name);
+          else this.values.delete(name);
+        },
+        contains(name) {
+          return this.values.has(name);
+        },
+      },
+      setAttribute(name, value) {
+        this.attributes[name] = String(value);
+        if (name === 'id') this.id = String(value);
+        if (name === 'class') this.className = String(value);
+      },
+      getAttribute(name) {
+        return Object.prototype.hasOwnProperty.call(this.attributes, name)
+          ? this.attributes[name]
+          : null;
+      },
+      removeAttribute(name) {
+        delete this.attributes[name];
+      },
+      appendChild(child) {
+        if (child.parentNode) {
+          const idx = child.parentNode.children.indexOf(child);
+          if (idx !== -1) child.parentNode.children.splice(idx, 1);
+        }
+        child.parentNode = this;
+        this.children.push(child);
+        return child;
+      },
+      replaceChildren() {
+        this.children.forEach((child) => {
+          child.parentNode = null;
+        });
+        this.children = [];
+        for (let i = 0; i < arguments.length; i += 1) this.appendChild(arguments[i]);
+      },
+      addEventListener(type, fn) {
+        if (!this.listeners[type]) this.listeners[type] = [];
+        this.listeners[type].push(fn);
+      },
+      focus() {
+        if (this.tagName === 'IMG') throw new Error('IMG non focusable');
+        this.focused = true;
+        documentMock.activeElement = this;
+      },
+      contains(other) {
+        if (!other) return false;
+        if (other === this) return true;
+        return this.children.some((child) => child.contains(other));
+      },
+      querySelectorAll(selector) {
+        const selectors = selector.split(',').map((s) => s.trim());
+        const out = [];
+        const matches = (n) =>
+          selectors.some((sel) => {
+            if (sel === 'button:not([disabled])') return n.tagName === 'BUTTON' && n.disabled !== true;
+            if (sel === '[href]') {
+              return Boolean(n.href) || Object.prototype.hasOwnProperty.call(n.attributes, 'href');
+            }
+            if (sel === 'input:not([disabled])') return n.tagName === 'INPUT' && n.disabled !== true;
+            if (sel === 'select:not([disabled])') return n.tagName === 'SELECT' && n.disabled !== true;
+            if (sel === 'textarea:not([disabled])') {
+              return n.tagName === 'TEXTAREA' && n.disabled !== true;
+            }
+            if (sel === '[tabindex]:not([tabindex="-1"])') {
+              return Boolean(n.attributes.tabindex) && n.attributes.tabindex !== '-1';
+            }
+            return false;
+          });
+        const walk = (n) => {
+          n.children.forEach((child) => {
+            if (matches(child)) out.push(child);
+            walk(child);
+          });
+        };
+        walk(this);
+        return out;
+      },
+    };
+    return node;
+  }
+
+  const body = makeNode('body');
+  const bar = makeNode('header');
+  bar.className = 'bar';
+  const main = makeNode('main');
+  const heading = makeNode('h1');
+  const controls = makeNode('div');
+  controls.className = 'gallery-controls';
+  const gallery = makeNode('section', 'gallery');
+  gallery.setAttribute('data-files-url', '/api/me/files');
+  const statusEl = makeNode('p', 'gallery-status');
+  statusEl.textContent = 'Chargement…';
+  const errorEl = makeNode('p', 'gallery-error');
+  const typeEl = makeNode('select', 'gallery-type');
+  typeEl.value = 'all';
+  const sortEl = makeNode('select', 'gallery-sort');
+  sortEl.value = 'recent';
+  const listEl = makeNode('ul', 'gallery-list');
+  gallery.appendChild(statusEl);
+  gallery.appendChild(errorEl);
+  gallery.appendChild(listEl);
+  main.appendChild(heading);
+  main.appendChild(controls);
+  main.appendChild(gallery);
+
+  const dialog = makeNode('div', 'viewer-dialog');
+  dialog.hidden = true;
+  const backdrop = makeNode('div', 'viewer-backdrop');
+  const panel = makeNode('div');
+  panel.className = 'modal-panel viewer-panel';
+  const title = makeNode('h3', 'viewer-title');
+  const closeBtn = makeNode('button', 'viewer-close');
+  const vbody = makeNode('div', 'viewer-body');
+  const meta = makeNode('p', 'viewer-meta');
+  const position = makeNode('p', 'viewer-position');
+  const prev = makeNode('button', 'viewer-prev');
+  const next = makeNode('button', 'viewer-next');
+  const download = makeNode('a', 'viewer-download');
+  download.href = '#';
+  const actions = makeNode('div');
+  actions.className = 'viewer-actions';
+  actions.appendChild(prev);
+  actions.appendChild(next);
+  actions.appendChild(download);
+  panel.appendChild(title);
+  panel.appendChild(closeBtn);
+  panel.appendChild(vbody);
+  panel.appendChild(meta);
+  panel.appendChild(position);
+  panel.appendChild(actions);
+  dialog.appendChild(backdrop);
+  dialog.appendChild(panel);
+  main.appendChild(dialog);
+  body.appendChild(bar);
+  body.appendChild(main);
+
+  const nodes = {
+    gallery,
+    'gallery-list': listEl,
+    'gallery-status': statusEl,
+    'gallery-error': errorEl,
+    'gallery-type': typeEl,
+    'gallery-sort': sortEl,
+    'viewer-dialog': dialog,
+    'viewer-backdrop': backdrop,
+    'viewer-title': title,
+    'viewer-close': closeBtn,
+    'viewer-body': vbody,
+    'viewer-meta': meta,
+    'viewer-position': position,
+    'viewer-prev': prev,
+    'viewer-next': next,
+    'viewer-download': download,
+  };
+  const docListeners = {};
+  documentMock.body = body;
+  documentMock.activeElement = heading;
+  documentMock.getElementById = (id) => nodes[id] || null;
+  documentMock.createElement = (tag) => makeNode(tag);
+  documentMock.addEventListener = (type, fn) => {
+    if (!docListeners[type]) docListeners[type] = [];
+    docListeners[type].push(fn);
+  };
+
+  const files = [
+    { name: 'a.png', size: 100, modified: '2026-05-01T00:00:00.000Z', type: 'image/png' },
+    { name: 'b.html', size: 200, modified: '2026-04-01T00:00:00.000Z', type: 'text/html' },
+    { name: 'c.svg', size: 300, modified: '2026-03-01T00:00:00.000Z', type: 'image/svg+xml' },
+    { name: 'd.pptx', size: 400, modified: '2026-02-01T00:00:00.000Z', type: 'presentation' },
+    { name: 'e.txt', size: 500, modified: '2026-01-01T00:00:00.000Z', type: 'text/plain' },
+    {
+      name: 'big.html',
+      size: 2 * 1024 * 1024,
+      modified: '2025-12-01T00:00:00.000Z',
+      type: 'text/html',
+    },
+  ];
+  const fetchCalls = [];
+  let htmlFetchImpl = null;
+  let svgFetchImpl = null;
+  const defaultSvg = '<svg xmlns="http://www.w3.org/2000/svg"><circle cx="5" cy="5" r="4"/></svg>';
+  const windowMock = { location: { href: '' } };
+  function fetchMock(url, options) {
+    fetchCalls.push({ url, options });
+    if (url === '/api/me/files') {
+      return Promise.resolve({
+        status: 200,
+        ok: true,
+        headers: { get: () => null },
+        json: () => Promise.resolve({ files }),
+      });
+    }
+    if (url === '/api/me/files/c.svg') {
+      if (typeof svgFetchImpl === 'function') return svgFetchImpl(url, options);
+      return Promise.resolve({
+        status: 200,
+        ok: true,
+        headers: { get: () => null },
+        text: () => Promise.resolve(defaultSvg),
+      });
+    }
+    if (typeof htmlFetchImpl === 'function') return htmlFetchImpl(url, options);
+    return Promise.reject(new Error('fetch inattendu: ' + url));
+  }
+
+  const context = vm.createContext({
+    document: documentMock,
+    window: windowMock,
+    fetch: fetchMock,
+    TextEncoder: globalThis.TextEncoder,
+    formatSize: (bytes) => (typeof bytes === 'number' ? bytes + ' o' : ''),
+    formatDate: () => 'date',
+    iconFor: () => '📄',
+    isRasterName: (name) => /\.(png|jpe?g|webp|gif)$/i.test(name),
+    isRasterFile: () => false,
+  });
+  vm.runInContext(
+    `${appSource.slice(start, end)}\nthis.__initGallery = initGallery;`,
+    context,
+  );
+  context.__initGallery();
+
+  const flush = async () => {
+    for (let i = 0; i < 16; i += 1) await Promise.resolve();
+  };
+  await flush();
+
+  assert.equal(listEl.children.length, 6);
+  const cardLink = (index) => listEl.children[index].children[0].children[1];
+  const click = (node, event) => {
+    const fullEvent = Object.assign(
+      {
+        button: 0,
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: false,
+        altKey: false,
+        preventDefault() {},
+      },
+      event || {},
+    );
+    (node.listeners.click || []).forEach((fn) => fn(fullEvent));
+    return fullEvent;
+  };
+  const press = (key, extra = {}) => {
+    const event = {
+      key,
+      shiftKey: Boolean(extra.shiftKey),
+      target: extra.target,
+      defaultPrevented: false,
+      preventDefault() {
+        this.defaultPrevented = true;
+      },
+    };
+    (docListeners.keydown || []).forEach((fn) => fn(event));
+    return event;
+  };
+  assert.equal((docListeners.keydown || []).length, 1, 'ecouteur clavier unique (reutilisable)');
+
+  // Ouverture image depuis .file-name.
+  const linkA = cardLink(0);
+  let prevented = false;
+  click(linkA, {
+    preventDefault() {
+      prevented = true;
+    },
+  });
+  assert.ok(prevented);
+  assert.equal(dialog.hidden, false);
+  assert.equal(title.textContent, 'a.png');
+  assert.equal(title.getAttribute('title'), 'a.png', 'titre complet en attribut title');
+  assert.equal(position.textContent, '1 sur 6');
+  assert.equal(prev.disabled, true);
+  assert.equal(next.disabled, false);
+  assert.equal(download.href, '/api/me/files/a.png');
+  assert.equal(download.getAttribute('download'), 'a.png');
+  assert.match(meta.textContent, /100 o · date · image\/png/);
+  assert.equal(documentMock.activeElement, closeBtn, 'focus initial sur Fermer');
+  assert.ok(body.classList.contains('modal-open'), 'scroll du body verrouille');
+  assert.equal(bar.getAttribute('inert'), '', 'barre inerte');
+  assert.equal(heading.getAttribute('inert'), '');
+  assert.equal(gallery.getAttribute('inert'), '');
+  assert.equal(dialog.getAttribute('inert'), null);
+  const imgA = vbody.children[0];
+  assert.equal(imgA.tagName, 'IMG');
+  assert.equal(imgA.src, '/api/me/files/a.png');
+  assert.equal(imgA.alt, 'a.png');
+  assert.equal(imgA.getAttribute('decoding'), 'async');
+
+  // Bornes : fleche gauche a l'index 0 sans effet.
+  press('ArrowLeft');
+  assert.equal(position.textContent, '1 sur 6');
+  assert.equal(vbody.children[0].src, '/api/me/files/a.png');
+
+  // Erreur d'image : message lisible (jamais d'image cassee muette), Telecharger conserve.
+  htmlFetchImpl = () =>
+    Promise.resolve({ status: 200, ok: true, headers: { get: () => null }, text: () => Promise.resolve('') });
+  imgA.listeners.error[0]();
+  await flush();
+  assert.equal(vbody.children[0].textContent, 'Aperçu indisponible pour ce fichier.');
+  assert.equal(vbody.children[0].getAttribute('role'), 'alert');
+  assert.equal(download.href, '/api/me/files/a.png');
+
+  // Fleche droite -> HTML : chargement, puis iframe bac a sable + srcdoc.
+  let resolveHtml;
+  htmlFetchImpl = (url, options) => {
+    assert.equal(url, '/api/me/files/b.html');
+    assert.equal(options.credentials, 'same-origin');
+    return new Promise((resolve) => {
+      resolveHtml = resolve;
+    });
+  };
+  press('ArrowRight');
+  assert.equal(position.textContent, '2 sur 6');
+  assert.equal(prev.disabled, false);
+  assert.equal(vbody.children[0].textContent, "Chargement de l'aperçu…");
+  resolveHtml({
+    status: 200,
+    ok: true,
+    headers: { get: () => '12' },
+    text: () => Promise.resolve('<h1>Bonjour</h1>'),
+  });
+  await flush();
+  const frame = vbody.children[0];
+  assert.equal(frame.tagName, 'IFRAME');
+  assert.equal(frame.getAttribute('sandbox'), 'allow-same-origin', 'sandbox allow-same-origin seul');
+  assert.ok(!/allow-scripts|allow-forms|allow-popups|allow-modals/.test(frame.getAttribute('sandbox')));
+  assert.equal(frame.getAttribute('referrerpolicy'), 'no-referrer');
+  assert.equal(frame.getAttribute('title'), 'b.html');
+  assert.equal(frame.className, 'viewer-frame');
+  assert.match(
+    frame.srcdoc,
+    /^<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; navigate-to 'none'; base-uri 'none'; form-action 'none'"><\/head><body><h1>Bonjour<\/h1><\/body><\/html>$/,
+    'srcdoc enveloppe avec la meta CSP',
+  );
+  assert.ok(frame.srcdoc.includes("img-src 'self' data:"), 'CSP srcdoc autorise self');
+  assert.ok(frame.srcdoc.includes("navigate-to 'none'"), 'CSP srcdoc interdit la navigation');
+
+  // Relais clavier + interception des clics depuis l'iframe (load + contentDocument).
+  assert.equal((frame.listeners.load || []).length, 1, 'ecouteur load pose sur l iframe');
+  frame.contentDocument = null;
+  frame.listeners.load[0]({});
+  const frameDoc = {
+    listeners: {},
+    captures: {},
+    addEventListener(type, fn, capture) {
+      if (!this.listeners[type]) this.listeners[type] = [];
+      this.listeners[type].push(fn);
+      if (capture) this.captures[type] = true;
+    },
+  };
+  frame.contentDocument = frameDoc;
+  frame.listeners.load[0]({});
+  assert.equal((frameDoc.listeners.keydown || []).length, 1, 'keydown ecoute dans l iframe');
+  assert.equal((frameDoc.listeners.click || []).length, 1, 'click ecoute dans l iframe');
+  assert.equal((frameDoc.listeners.auxclick || []).length, 1, 'auxclick ecoute dans l iframe');
+  assert.equal(frameDoc.captures.click, true, 'click capture dans l iframe');
+  assert.equal(frameDoc.captures.auxclick, true, 'auxclick capture dans l iframe');
+  let frameNavPrevented = false;
+  frameDoc.listeners.click[0]({
+    target: { closest: () => ({ tagName: 'a', xlinkHref: 'https://evil.test/' }) },
+    preventDefault() {
+      frameNavPrevented = true;
+    },
+  });
+  assert.ok(frameNavPrevented, 'clic sur ancre SVG intercepte dans le cadre');
+  let frameNavMiddle = false;
+  frameDoc.listeners.auxclick[0]({
+    type: 'auxclick',
+    target: { closest: () => ({ tagName: 'A' }) },
+    preventDefault() {
+      frameNavMiddle = true;
+    },
+  });
+  assert.ok(frameNavMiddle, 'clic milieu intercepte dans le cadre');
+  let frameNavOther = false;
+  frameDoc.listeners.click[0]({
+    target: { closest: () => null },
+    preventDefault() {
+      frameNavOther = true;
+    },
+  });
+  assert.equal(frameNavOther, false, 'clic hors lien non intercepte');
+
+  // Dans l'iframe, fleches ignorees depuis un champ editable.
+  frameDoc.listeners.keydown[0]({ key: 'ArrowRight', target: { tagName: 'INPUT' }, preventDefault() {} });
+  assert.equal(position.textContent, '2 sur 6', 'fleche droite ignoree dans INPUT');
+  frameDoc.listeners.keydown[0]({ key: 'ArrowLeft', target: { tagName: 'TEXTAREA' }, preventDefault() {} });
+  assert.equal(position.textContent, '2 sur 6', 'fleche gauche ignoree dans TEXTAREA');
+  frameDoc.listeners.keydown[0]({ key: 'ArrowRight', target: { tagName: 'SELECT' }, preventDefault() {} });
+  assert.equal(position.textContent, '2 sur 6', 'fleche droite ignoree dans SELECT');
+  frameDoc.listeners.keydown[0]({ key: 'ArrowRight', target: { isContentEditable: true }, preventDefault() {} });
+  assert.equal(position.textContent, '2 sur 6', 'fleche droite ignoree si contentEditable');
+
+  // Fleche droite depuis l'iframe (cible non editable) -> SVG : chargement puis data URI.
+  let resolveSvg;
+  svgFetchImpl = (url, options) => {
+    assert.equal(url, '/api/me/files/c.svg');
+    assert.equal(options.credentials, 'same-origin');
+    return new Promise((resolve) => {
+      resolveSvg = resolve;
+    });
+  };
+  frameDoc.listeners.keydown[0]({ key: 'ArrowRight', preventDefault() {} });
+  assert.equal(position.textContent, '3 sur 6');
+  assert.equal(vbody.children[0].textContent, "Chargement de l'aperçu…");
+  const svgText = '<svg xmlns="http://www.w3.org/2000/svg"><text>ok</text></svg>';
+  resolveSvg({
+    status: 200,
+    ok: true,
+    headers: { get: () => null },
+    text: () => Promise.resolve(svgText),
+  });
+  await flush();
+  const imgSvg = vbody.children[0];
+  assert.equal(imgSvg.tagName, 'IMG');
+  assert.equal(imgSvg.src, 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgText));
+  assert.equal(imgSvg.alt, 'c.svg');
+  assert.equal(imgSvg.className, 'viewer-image');
+  assert.equal(imgSvg.getAttribute('decoding'), 'async');
+  assert.ok(imgSvg.listeners.error[0], 'onerror conserve sur l image SVG');
+
+  // SVG reponse non ok : message + Telecharger, sans image cassee.
+  svgFetchImpl = () =>
+    Promise.resolve({
+      status: 500,
+      ok: false,
+      headers: { get: () => null },
+      text: () => Promise.resolve(''),
+    });
+  press('ArrowRight');
+  assert.equal(position.textContent, '4 sur 6');
+  press('ArrowLeft');
+  await flush();
+  assert.equal(position.textContent, '3 sur 6');
+  assert.equal(vbody.children[0].textContent, 'Aperçu indisponible pour ce fichier.');
+  assert.equal(vbody.children[0].getAttribute('role'), 'alert');
+  assert.equal(download.getAttribute('download'), 'c.svg');
+
+  // SVG 401 -> redirection /login.
+  svgFetchImpl = () =>
+    Promise.resolve({
+      status: 401,
+      ok: false,
+      headers: { get: () => null },
+      text: () => Promise.resolve(''),
+    });
+  windowMock.location.href = '';
+  press('ArrowRight');
+  press('ArrowLeft');
+  await flush();
+  assert.equal(windowMock.location.href, '/login');
+
+  // SVG > 1 Mio en octets UTF-8 refuse.
+  const bigSvg = 'é'.repeat(600 * 1024);
+  svgFetchImpl = () =>
+    Promise.resolve({
+      status: 200,
+      ok: true,
+      headers: { get: () => null },
+      text: () => Promise.resolve(bigSvg),
+    });
+  press('ArrowRight');
+  press('ArrowLeft');
+  await flush();
+  assert.equal(vbody.children[0].textContent, 'Aperçu indisponible pour ce fichier.');
+
+  // Retour au SVG par defaut pour la suite du scenario.
+  svgFetchImpl = null;
+  windowMock.location.href = '';
+  press('ArrowRight');
+  press('ArrowLeft');
+  await flush();
+  assert.equal(position.textContent, '3 sur 6');
+  assert.equal(vbody.children[0].tagName, 'IMG');
+
+  // Plafond 1 Mio en octets UTF-8 reels : 600 Ki caracteres 'é' = 1,2 Mio
+  // (text.length < 1 Mio, donc seul le comptage d'octets refuse).
+  const multibyte = 'é'.repeat(600 * 1024);
+  assert.ok(multibyte.length < 1024 * 1024);
+  htmlFetchImpl = () =>
+    Promise.resolve({
+      status: 200,
+      ok: true,
+      headers: { get: () => null },
+      text: () => Promise.resolve(multibyte),
+    });
+  press('ArrowLeft');
+  await flush();
+  assert.equal(position.textContent, '2 sur 6');
+  assert.equal(vbody.children[0].textContent, 'Aperçu indisponible pour ce fichier.');
+  press('ArrowRight');
+  await flush();
+  assert.equal(position.textContent, '3 sur 6');
+  assert.equal(vbody.children[0].tagName, 'IMG');
+
+  // PPTX -> panneau d'information.
+  press('ArrowRight');
+  const info = vbody.children[0];
+  assert.equal(info.className, 'viewer-info');
+  const infoTexts = [];
+  const collect = (node) => {
+    if (node.textContent) infoTexts.push(node.textContent);
+    node.children.forEach(collect);
+  };
+  collect(info);
+  assert.ok(infoTexts.includes('d.pptx'));
+  assert.ok(infoTexts.includes('Aperçu intégré indisponible pour ce format.'));
+  assert.equal(download.getAttribute('download'), 'd.pptx');
+
+  // Autre format texte -> aussi panneau d'information.
+  press('ArrowRight');
+  assert.equal(vbody.children[0].className, 'viewer-info');
+  assert.equal(position.textContent, '5 sur 6');
+
+  // Dernier element : next desactive, Bornes, et HTML > 1 Mio refuse sans fetch.
+  const callsBeforeBig = fetchCalls.length;
+  press('ArrowRight');
+  assert.equal(position.textContent, '6 sur 6');
+  assert.equal(next.disabled, true);
+  assert.equal(prev.disabled, false);
+  assert.equal(vbody.children[0].textContent, 'Aperçu indisponible pour ce fichier.');
+  assert.equal(fetchCalls.length, callsBeforeBig, 'plafond 1 Mio verifie avant fetch');
+  press('ArrowRight');
+  assert.equal(position.textContent, '6 sur 6');
+
+  // Reponse HTTP non ok -> message d'erreur.
+  htmlFetchImpl = () =>
+    Promise.resolve({
+      status: 500,
+      ok: false,
+      headers: { get: () => null },
+      text: () => Promise.resolve('x'),
+    });
+  for (let i = 0; i < 4; i += 1) press('ArrowLeft');
+  await flush();
+  assert.equal(position.textContent, '2 sur 6');
+  assert.equal(vbody.children[0].textContent, 'Aperçu indisponible pour ce fichier.');
+
+  // 401 -> redirection /login.
+  press('ArrowLeft');
+  htmlFetchImpl = () =>
+    Promise.resolve({
+      status: 401,
+      ok: false,
+      headers: { get: () => null },
+      text: () => Promise.resolve(''),
+    });
+  press('ArrowRight');
+  await flush();
+  assert.equal(windowMock.location.href, '/login');
+
+  // Reponse perimee ignoree apres fermeture.
+  press('ArrowLeft');
+  let resolveStale;
+  htmlFetchImpl = () =>
+    new Promise((resolve) => {
+      resolveStale = resolve;
+    });
+  press('ArrowRight');
+  const esc = press('Escape');
+  assert.ok(esc.defaultPrevented);
+  assert.equal(dialog.hidden, true);
+  assert.equal(body.classList.contains('modal-open'), false);
+  assert.equal(bar.getAttribute('inert'), null, 'inert retire a la fermeture');
+  assert.equal(heading.getAttribute('inert'), null);
+  assert.equal(gallery.getAttribute('inert'), null);
+  assert.equal(vbody.children.length, 0);
+  assert.equal(linkA.focused, true, 'focus restitue au declencheur');
+  resolveStale({
+    status: 200,
+    ok: true,
+    headers: { get: () => null },
+    text: () => Promise.resolve('<p>vieux</p>'),
+  });
+  await flush();
+  assert.equal(vbody.children.length, 0, 'reponse perimee ignoree');
+
+  // Reouverture via le lien d'apercu .file-preview-link (focusable), jamais l'img.
+  const cardA = listEl.children[0];
+  const previewLink = cardA.children.find((c) => c.className === 'file-preview-link');
+  assert.ok(previewLink, 'lien d apercu present');
+  assert.equal(previewLink.href, '/api/me/files/a.png');
+  assert.equal(previewLink.getAttribute('download'), 'a.png');
+  assert.equal(previewLink.getAttribute('aria-haspopup'), 'dialog');
+  const preview = previewLink.children[0];
+  assert.equal(preview.className, 'file-preview');
+  linkA.focused = false;
+  previewLink.focused = false;
+  preview.focused = false;
+  let ctrlPrevented = false;
+  click(previewLink, {
+    ctrlKey: true,
+    preventDefault() {
+      ctrlPrevented = true;
+    },
+  });
+  assert.equal(dialog.hidden, true, 'Ctrl+clic sur l apercu n ouvre pas la modale');
+  assert.equal(ctrlPrevented, false);
+  click(previewLink, { preventDefault() {} });
+  assert.equal(dialog.hidden, false);
+  assert.equal(position.textContent, '1 sur 6');
+  click(backdrop, {});
+  assert.equal(dialog.hidden, true);
+  assert.equal(previewLink.focused, true, 'focus restitue au lien d apercu declencheur');
+  assert.equal(linkA.focused, false, 'autre lien non focalise');
+  assert.equal(preview.focused, false, 'img jamais declencheur focusable');
+
+  // Telechargement direct de la carte : aucun ecouteur d'ouverture.
+  const actionsA = cardA.children.find((c) => c.className === 'file-actions');
+  assert.ok(actionsA);
+  const cardDownload = actionsA.children[0];
+  assert.equal(cardDownload.className, 'file-download');
+  assert.equal(cardDownload.getAttribute('download'), 'a.png');
+  assert.equal(cardDownload.listeners.click, undefined);
+
+  // Reutilisation : reouverture, piege de focus Tab, boutons Precedent/Suivant, Echap.
+  click(linkA, { preventDefault() {} });
+  assert.equal(dialog.hidden, false);
+  documentMock.activeElement = download;
+  const tabEvent = press('Tab');
+  assert.ok(tabEvent.defaultPrevented, 'Tab piege dans la modale');
+  assert.equal(documentMock.activeElement, closeBtn, 'Tab depuis le dernier ramene au premier');
+  const shiftTab = press('Tab', { shiftKey: true });
+  assert.ok(shiftTab.defaultPrevented);
+  assert.equal(documentMock.activeElement, download, 'Shift+Tab depuis le premier va au dernier');
+
+  htmlFetchImpl = () => new Promise(() => {});
+  click(next, {});
+  assert.equal(position.textContent, '2 sur 6');
+  click(prev, {});
+  assert.equal(position.textContent, '1 sur 6');
+  press('Escape');
+  assert.equal(dialog.hidden, true);
+  click(closeBtn, {});
+  assert.equal(dialog.hidden, true, 'bouton Fermer ferme (deja ferme)');
+
+  // Erreur d'image avec statut 401 -> redirection /login, message conserve.
+  click(linkA, { preventDefault() {} });
+  const imgEnd = vbody.children[0];
+  assert.equal(imgEnd.tagName, 'IMG');
+  windowMock.location.href = '';
+  htmlFetchImpl = () =>
+    Promise.resolve({
+      status: 401,
+      ok: false,
+      headers: { get: () => null },
+      text: () => Promise.resolve(''),
+    });
+  imgEnd.listeners.error[0]();
+  await flush();
+  assert.equal(windowMock.location.href, '/login');
+  assert.equal(vbody.children[0].textContent, 'Aperçu indisponible pour ce fichier.');
+
+  // Escape reste actif meme depuis un champ editable.
+  press('Escape', { target: { tagName: 'INPUT' } });
+  assert.equal(dialog.hidden, true, 'Escape ferme meme depuis INPUT');
+
+  // Fermeture par le bouton #viewer-close.
+  click(linkA, { preventDefault() {} });
+  click(closeBtn, {});
+  assert.equal(dialog.hidden, true);
 });

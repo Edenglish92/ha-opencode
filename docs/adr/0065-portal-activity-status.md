@@ -9,8 +9,8 @@
 
 While an OpenCode turn runs, `/app` only showed the static status
 « L'agent travaille encore… » and the generic typing line
-« L'atelier travaille… » (`opencode_vscode/family-portal/app.js:1375-1382`,
-`opencode_vscode/family-portal.mjs:1122,1137`). OpenCode 2.6.4 exposes the
+« L'atelier travaille… » (`opencode_vscode/family-portal/app.js:1940-1947`,
+`opencode_vscode/family-portal.mjs:1123,1138`). OpenCode 2.6.4 exposes the
 current assistant message and its parts through
 `GET /api/session/<id>/message?order=desc&limit=3`
 (`{data:[...]}` or `{messages:[...]}`): a part `{type:"tool", name, state}`
@@ -32,33 +32,33 @@ so it must stay bounded, cached and deduplicated.
 
 ### Pure extraction and mapping
 
-`deriveActivityFromMessages` (`opencode_vscode/family-portal.mjs:790-839`) is
+`deriveActivityFromMessages` (`opencode_vscode/family-portal.mjs:791-840`) is
 a pure, exported extractor over the newest messages (first 5 entries, newest
 first). It accepts `{data}`, `{messages}` and a bare array
-(`:791-797`), reads the role/type from `message.role ?? message.type ??
-message.info?.role` (`:804`), accepts `content` or `parts` (`:809-814`), stops
-on `{type:"idle"}` (`:803`), and returns `null` if a `user` message appears
-before any assistant message (`:805-807`). It picks the first assistant
+(`:792-798`), reads the role/type from `message.role ?? message.type ??
+message.info?.role` (`:805`), accepts `content` or `parts` (`:810-815`), stops
+on `{type:"idle"}` (`:804`), and returns `null` if a `user` message appears
+before any assistant message (`:806-808`). It picks the first assistant
 message with parts; the last `tool` part whose `state.status` is `streaming`,
-`running` or `pending` is the active action (`:819-831`); otherwise the last
+`running` or `pending` is the active action (`:820-832`); otherwise the last
 `reasoning` part yields « Analyse et rédaction… » and the last `text` part
-« Rédaction de la réponse… » (`:832-837`).
+« Rédaction de la réponse… » (`:833-838`).
 
-`activityForToolPart` (`:747-788`) maps the active tool without ever
+`activityForToolPart` (`:748-789`) maps the active tool without ever
 returning the raw command, path or content:
 
 - `shell` with `/etc/atelier-create.sh` reads the last preceding
   `edit`/`write` part whose `path`/`filePath` ends with
-  `.atelier-request.json` (`findPreviousRequestInput`, `:733-745`) and
+  `.atelier-request.json` (`findPreviousRequestInput`, `:734-746`) and
   extracts JSON from `newString`/`content`: `pptx` → « Création de la
   présentation », `chart` → « Création du graphique », `image` → « Création
   de l'image », `html` → « Création de la page HTML », `preview` →
-  « Génération de l'aperçu » (`CREATE_ACTIVITY_LABELS`, `:706-712`,
-  `createActivityFromRequest`, `:714-721`); unknown or unparseable requests
+  « Génération de l'aperçu » (`CREATE_ACTIVITY_LABELS`, `:707-713`,
+  `createActivityFromRequest`, `:715-722`); unknown or unparseable requests
   fall back to « Création du document… ».
 - `shell` with `/etc/atelier-web.sh` reads `.atelier-web-request.json`:
   `search` → « Recherche sur le web », `fetch` → « Lecture d'une page web »,
-  otherwise « Recherche sur le web… » (`webActivityFromRequest`, `:723-731`).
+  otherwise « Recherche sur le web… » (`webActivityFromRequest`, `:724-732`).
 - An unexpected `shell` command or an empty streaming input yields
   « Préparation de l'action… ».
 - `read` with a basename starting `upload-` → « Lecture d'une pièce jointe… »,
@@ -66,57 +66,58 @@ returning the raw command, path or content:
   « Préparation de la création… » / « Préparation de la recherche… » (or the
   parsed type label), otherwise « Écriture d'un fichier… »; `glob` →
   « Recherche dans les fichiers… »; any other tool → « Traitement en cours… »
-  (`:763-787`).
+  (`:764-788`).
 
 Optional details (request `title`, web `query`) pass through
-`cleanActivityDetail` (`:643-652`): control/bidi characters removed,
+`cleanActivityDetail` (`:644-653`): control/bidi characters removed,
 whitespace collapsed and the detail truncated to 60 characters with `…`
 (`ACTIVITY_DETAIL_MAX_CHARS`, `:43`). Labels are fixed strings; no raw
 command, path or message content is returned. `threadStatePayload` and
 `handleMeState` only expose `activity` while the thread is `busy` **and**
-`state.promptAccepted === true` (`opencode_vscode/family-portal.mjs:4079-4086`,
-`:4274-4280`).
+`state.promptAccepted === true` (`opencode_vscode/family-portal.mjs:4099-4106`,
+`:4294-4300`).
 
 ### Server read, cache and prompt-acceptance flag
 
 - **Prompt acceptance**: each thread state carries `promptAccepted: false`
-  (`:2843-2854`), reset by `resetThreadRuntimeState` (`:2829-2838`).
-  `startPromptInThread` sets it false at the start of a turn (`:3502,3512`),
+  (`:2863-2874`), reset by `resetThreadRuntimeState` (`:2849-2858`).
+  `startPromptInThread` records the previous value at `:3522` then sets it
+  false at the start of a turn (`:3532`),
   `runPromptTask` sets it true only after `submitPromptToOpencode` returned
-  (`:3405-3407`) and clears it in `finally` (`:3480-3482`); a local failure
-  restores the previous value (`:3538`). A failed or pending `POST /prompt`
+  (`:3425-3427`) and clears it in `finally` (`:3500-3502`); a local failure
+  restores the previous value (`:3558`). A failed or pending `POST /prompt`
   therefore shows `activity: null`, never the previous assistant's status
-  (`:4061-4086`, `:4271-4296`).
-- **Endpoint read**: `fetchThreadActivity` (`:2983-3023`) performs one
+  (`:4081-4106`, `:4291-4316`).
+- **Endpoint read**: `fetchThreadActivity` (`:3003-3043`) performs one
   `GET /api/session/<id>/message?order=desc&limit=3` read and runs it through
   `deriveActivityFromMessages`. The timeout is the validated
-  `activityTimeoutMs` option (default 2000 ms, `:1775-1778`) capped by the
-  OpenCode request timeout (`:2996`); errors return `null`. A per-session
+  `activityTimeoutMs` option (default 2000 ms, `:1795-1798`) capped by the
+  OpenCode request timeout (`:3016`); errors return `null`. A per-session
   cache uses the validated `activityCacheMs` option (default 2000 ms,
-  `:1779-1782`, maps at `:1836-1837`); an in-flight promise is shared per
-  session (`:2987-2988,3017-3022`), and a late response only writes the cache
-  if its promise is still the registered one (`:3005-3014`), so a purged or
+  `:1799-1802`, maps at `:1856-1857`); an in-flight promise is shared per
+  session (`:3007-3008,3037-3042`), and a late response only writes the cache
+  if its promise is still the registered one (`:3025-3034`), so a purged or
   replaced session is not repopulated. The cache/in-flight entry is deleted
   when the session mapping is cleared or deleted
-  (`clearThreadSessionMapping`, `:2904-2915`; `deleteOpencodeSessionBestEffort`,
-  `:2936-2946`).
-- **Responses**: `GET /api/me/state` (`handleMeState`, `:4061-4099`),
-  `GET /api/me/threads/<id>/state` (`handleMeThreadState`, `:4298-4310`) and
+  (`clearThreadSessionMapping`, `:2924-2935`; `deleteOpencodeSessionBestEffort`,
+  `:2956-2966`).
+- **Responses**: `GET /api/me/state` (`handleMeState`, `:4081-4122`),
+  `GET /api/me/threads/<id>/state` (`handleMeThreadState`, `:4318-4330`) and
   `POST /api/me/threads/<id>/refresh` (`handleMeThreadRefresh`,
-  `:4312-4330`) all return the same payload, including `activity` (string or
+  `:4332-4350`) all return the same payload, including `activity` (string or
   `null`); refresh keeps the real activity when the thread is busy instead
   of regressing the label to `null`.
 - **UI**: `#typing` is `aria-hidden="true"` and contains
-  `<span id="typing-label">` (`opencode_vscode/family-portal.mjs:1137`), so
-  `#status` (`role="status"`, `:1122`) is the single live announcement.
-  `app.js` keeps `lastActivity` (`opencode_vscode/family-portal/app.js:437`),
-  updates it from `data.activity` in `renderState` (`:1375-1382`),
-  sets `#typing-label` with `setText` (`updateTyping`, `:1061-1065`) and uses
+  `<span id="typing-label">` (`opencode_vscode/family-portal.mjs:1138`), so
+  `#status` (`role="status"`, `:1123`) is the single live announcement.
+  `app.js` keeps `lastActivity` (`opencode_vscode/family-portal/app.js:1002`),
+  updates it from `data.activity` in `renderState` (`:1940-1947`),
+  sets `#typing-label` with `setText` (`updateTyping`, `:1626-1630`) and uses
   `activity || "L'agent travaille encore…"` for `#status` while busy; reset
-  and no-thread views clear it (`:1149,1334`). Tests cover the mapping,
+  and no-thread views clear it (`:1714,1899`). Tests cover the mapping,
   `parts`/`info.role`, `{messages}`, user-first rejection, cache expiry,
   in-flight deduplication, real bounded timeouts on both state endpoints,
-  `promptAccepted` and the UI labels (`scripts/test-family-portal.mjs:6973-7836`).
+  `promptAccepted` and the UI labels (`scripts/test-family-portal.mjs:6974-7837`).
 
 ## Consequences
 

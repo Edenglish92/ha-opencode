@@ -26,29 +26,29 @@ Three usability defects remained in the family portal after 0.14.3:
 
 ### Clarified navigation and current page
 
-`layout()` (`opencode_vscode/family-portal.mjs:894-948`) now builds the
-signed-in nav from explicit items (`:898-911`):
+`layout()` (`opencode_vscode/family-portal.mjs:895-949`) now builds the
+signed-in nav from explicit items (`:899-912`):
 
 - admin accounts: `Administration` → `/admin`, `Fichiers des comptes` →
   `/admin/files`, `Discussion` → `/app`, `Ma galerie` → `/app/files`;
 - members: `Discussion` and `Ma galerie` only.
 
-A `current` parameter (`family-portal.mjs:894`) is passed only by the exact
-pages: `/app` (`:1099`), `/app/files` (`:1173`), `/admin/files` (`:1306`) and
-`/admin` (`:1360`). When an item's `href` equals `current`, the nav renders
+A `current` parameter (`family-portal.mjs:895`) is passed only by the exact
+pages: `/app` (`:1100`), `/app/files` (`:1174`), `/admin/files` (`:1326`) and
+`/admin` (`:1380`). When an item's `href` equals `current`, the nav renders
 a non-clickable `<span class="nav-current" aria-current="page">` instead of
-an `<a>` (`family-portal.mjs:905-911`), styled with the same inline-flex,
+an `<a>` (`family-portal.mjs:906-912`), styled with the same inline-flex,
 40 px min-height, padding and 8 px radius as the links, a `--accent-soft`
 background, `--fg` text and `cursor: default`
 (`opencode_vscode/family-portal/app.css:303-314`); mobile keeps 44 px targets
-including `.bar nav .nav-current` (`app.css:2097-2125`, `.bar nav .nav-current`
-at `:2099`).
+including `.bar nav .nav-current` (`app.css:2288-2319`, `.bar nav .nav-current`
+at `:2290`).
 
-Admin subpages `/admin/sessions*` (`family-portal.mjs:1414,1443,1467`) and
-the status page (`renderStatusPage`, `:1487-1495`) pass `current: ''`: they
+Admin subpages `/admin/sessions*` (`family-portal.mjs:1434,1463,1487`) and
+the status page (`renderStatusPage`, `:1507-1515`) pass `current: ''`: they
 never emit a false `aria-current="page"` and `Administration` stays a link
 back to `/admin`. On `/admin`, the redundant « Voir les fichiers des comptes »
-link is removed (`family-portal.mjs:1364`); the nav carries
+link is removed (`family-portal.mjs:1384`); the nav carries
 `Fichiers des comptes` and « Voir les sessions OpenCode » remains.
 
 ### Conversation actions stretched to the block height
@@ -60,71 +60,71 @@ link is removed (`family-portal.mjs:1364`); the nav carries
 (`opencode_vscode/family-portal/app.css:734-756`). The former
 `@media (min-width: 860px)` rule reducing `.thread-action` to 36 px is
 removed, so the desktop target stays 40 px; under 860 px `.thread-action`
-keeps `min-height`/`min-width: 44px` (`app.css:2097-2125`, entries at
-`:2103-2104`, values at `:2123-2124`). No `flat`, `3d`, `glass` or `paper`
+keeps `min-height`/`min-width: 44px` (`app.css:2288-2319`, entries at
+`:2294-2295`, values at `:2317-2318`). No `flat`, `3d`, `glass` or `paper`
 block reimposes height, max/min size, alignment or flex on `.thread-action`,
-`.thread-actions` or `.thread-open` (`app.css:1689-2030`), so both one-line
+`.thread-actions` or `.thread-open` (`app.css:1859-2206`), so both one-line
 and two-line titles give the same height to the open block and its two
 action buttons.
 
 ### Gallery: type filter and sorting
 
-`renderFilesPage` (`opencode_vscode/family-portal.mjs:1168-1205`) adds a
+`renderFilesPage` (`opencode_vscode/family-portal.mjs:1169-1225`) adds a
 server-rendered `.gallery-controls` block above `#gallery`
-(`:1176-1197`) with `<label for="gallery-type">Type</label>` and
+(`:1177-1198`) with `<label for="gallery-type">Type</label>` and
 `<select id="gallery-type">` (`all` Tous, `image` Images, `presentation`
 Présentations, `web` Pages web), and `<label for="gallery-sort">Trier</label>`
 with `<select id="gallery-sort">` (`recent` Plus récents d'abord, default;
 `oldest` Plus anciens d'abord; `name-asc` Nom (A→Z); `name-desc` Nom (Z→A);
 `size-desc` Taille (gros → petits); `size-asc` Taille (petits → gros)).
 `#gallery`, `#gallery-status`, `#gallery-error` and `#gallery-list` are
-unchanged (`:1198-1202`); there is no inline script and no `innerHTML`.
+unchanged (`:1199-1203`); there is no inline script and no `innerHTML`.
 
 The client keeps the complete `allFiles` list
-(`opencode_vscode/family-portal/app.js:345`, filled at `:376`) and applies
+(`opencode_vscode/family-portal/app.js:602`, filled at `:941`) and applies
 the pure helpers before `renderGallery` inside `initGallery`
-(`app.js:335-386`; `sortGalleryFiles(filterGalleryFiles(allFiles, type),
-sort)` at `:352`):
+(`app.js:582-951`; `sortGalleryFiles(filterGalleryFiles(allFiles, type),
+sort)` at `:899`):
 
-- `galleryCategory` (`app.js:158-178`): case-insensitive extension mapping
+- `galleryCategory` (`app.js:368-388`): case-insensitive extension mapping
   `png/jpg/jpeg/webp/gif/svg` → `image`, `pptx` → `presentation`,
   `html` → `web`; any other extension (or none) → `other`, never listed by a
   filter;
-- `filterGalleryFiles` (`app.js:193-199`): `all` returns everything, a
+- `filterGalleryFiles` (`app.js:403-409`): `all` returns everything, a
   category returns matching files only;
-- `sortGalleryFiles` (`app.js:201-241`): `recent`/`oldest` compare the
+- `sortGalleryFiles` (`app.js:411-451`): `recent`/`oldest` compare the
   parsable `modified` date returned by `listAccountFiles` (ISO string),
   placing invalid dates last and breaking ties by name; `name-asc`/`name-desc`
   use `localeCompare('fr', { numeric: true, sensitivity: 'base' })`;
   `size-desc`/`size-asc` compare numeric `size`; every tie falls back to a
   deterministic name order;
-- `galleryStatusText` (`app.js:243-255`): `N fichier(s).` when everything is
+- `galleryStatusText` (`app.js:453-465`): `N fichier(s).` when everything is
   shown (a sort-only change included), `n fichier(s) affiché(s) sur N.` only
   while the Type filter is active (`type !== 'all'`), `Aucun fichier.` for an
   empty complete list and `Aucun fichier pour ce filtre.` when the filter
   leaves nothing (empty list, visible message).
 
-`initGallery` (`app.js:335-386`) binds `change` on both selects to the same
-render function (`:360-361`) and tracks a `loaded` flag (`:346`): before the
-initial fetch resolves, `renderCurrent` returns immediately (`:349`), leaving
-« Chargement… » and no misleading empty state; once loaded (`:377`) the
+`initGallery` (`app.js:582-951`) binds `change` on both selects to the same
+render function (`:908-909`) and tracks a `loaded` flag (`:604`): before the
+initial fetch resolves, `renderCurrent` returns immediately (`:896`), leaving
+« Chargement… » and no misleading empty state; once loaded (`:942`) the
 current select values are applied. Existing `#gallery-error` handling and the
-`401` redirect to `/login` are unchanged (`:367-385`). Everything is built
+`401` redirect to `/login` are unchanged (`:932-950`). Everything is built
 with `createElement`/`textContent`.
 
 The controls use a wrapping flex row with `gap: 0.75rem` and flexible
 `.gallery-field` columns (`opencode_vscode/family-portal/app.css:1578-1596`),
 no text colour override, and the existing mobile rule keeps `select` at
-`min-height: 44px` (`app.css:2127-2131`). The admin view `/admin/files`
-(`opencode_vscode/family-portal.mjs:1275-1312`) is deliberately unchanged:
+`min-height: 44px` (`app.css:2321-2325`). The admin view `/admin/files`
+(`opencode_vscode/family-portal.mjs:1295-1332`) is deliberately unchanged:
 files grouped by account, with no filter or sort.
 
-Tests in `scripts/test-family-portal.mjs:8763-9349` cover the nav labels,
-current-page span, cross-links and `/admin` link removal (`:8763-8870`), the
-stretched actions, style/mobile overrides and 44 px targets (`:8872-8990`),
-the server controls and JS wiring (`:8995-9057`), the VM helper tests
-(`:9059-9190`), `initGallery` before-load and sort-vs-filter behaviour
-(`:9192-9319`) and the gallery CSS (`:9321-9349`); the suite has 97 tests,
+Tests in `scripts/test-family-portal.mjs:8764-9350` cover the nav labels,
+current-page span, cross-links and `/admin` link removal (`:8764-8871`), the
+stretched actions, style/mobile overrides and 44 px targets (`:8873-8991`),
+the server controls and JS wiring (`:8996-9058`), the VM helper tests
+(`:9060-9191`), `initGallery` before-load and sort-vs-filter behaviour
+(`:9193-9320`) and the gallery CSS (`:9322-9350`); the suite has 97 tests,
 all green.
 
 ## Consequences
