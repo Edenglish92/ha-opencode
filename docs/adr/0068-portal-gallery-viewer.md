@@ -15,14 +15,16 @@ agent (rich HTML pages, images, PPTX decks), so a preview must stay local,
 respect the existing CSP (`script-src 'self'`, no external resource) and never
 inject untrusted HTML into the portal DOM.
 
-The admin view `/admin/files` groups every account's files and is out of scope.
+The admin view `/admin/files` groups every account's files and is out of scope
+for this viewer (0.14.6 later adds filters, sorting and deletion there,
+ADR-0069).
 
 ## Decision
 
 ### Modal viewer and download entry points
 
-`renderFilesPage` (`opencode_vscode/family-portal.mjs:1169-1225`) embeds a
-hidden `#viewer-dialog` (`:1204-1222`): `class="modal viewer"`,
+`renderFilesPage` (`opencode_vscode/family-portal.mjs:1169-1242`) embeds a
+hidden `#viewer-dialog` (`:1221-1239`): `class="modal viewer"`,
 `role="dialog"`, `aria-modal="true"`, `aria-labelledby="viewer-title"`, a
 `#viewer-backdrop` (`data-viewer-close`), a `.modal-panel.viewer-panel`
 (`role="document"`), the `#viewer-title` heading and `#viewer-close`, the
@@ -30,17 +32,17 @@ hidden `#viewer-dialog` (`:1204-1222`): `class="modal viewer"`,
 `#viewer-prev`/`#viewer-next`/`#viewer-download` (`download`). The modal is
 rendered outside `.bar` and contains no inline script.
 
-`renderGallery` (`opencode_vscode/family-portal/app.js:467-544`) keeps the
+`renderGallery` (`opencode_vscode/family-portal/app.js:532-650`) keeps the
 native `<a class="file-name" download aria-haspopup="dialog">` fallback
-(`:490-498`) and wraps `<img class="file-preview">` (`:515-524`) in a focusable
+(`:557-565`) and wraps `<img class="file-preview">` (`:603-612`) in a focusable
 `<a class="file-preview-link" href download aria-haspopup="dialog">`
-(`:510-528`). A plain left click only (`isPlainViewerClick`,
+(`:598-616`). A plain left click only (`isPlainViewerClick`,
 `app.js:275-284`: `button === 0`, no Meta/Ctrl/Shift/Alt) calls
 `preventDefault()` and opens the viewer with the clicked link as trigger;
 modifier or middle clicks keep the browser's native link behaviour (new tab,
 download). Each card also carries a direct `<a class="file-download" download>`
-link (`app.js:533-539`) that never opens the viewer, and the viewer repeats the
-download as `#viewer-download` (`app.js:798-801`).
+link (`app.js:621-627`) that never opens the viewer, and the viewer repeats the
+download as `#viewer-download` (`app.js:1043-1046`).
 
 ### Per-type preview
 
@@ -51,32 +53,32 @@ and MIME/type shown as `textContent` in `#viewer-meta`.
 
 - **Raster images** render as `<img class="viewer-image" decoding="async">`
   with the encoded `/api/me/files/<name>` URL and the file name as `alt`
-  (`showViewerAt`, `app.js:785-830`, `:807-818`). An `error` listener calls
-  `handleViewerImageError` (`app.js:668-682`): it replaces the body with
+  (`showViewerAt`, `app.js:1029-1075`, `:1052-1063`). An `error` listener calls
+  `handleViewerImageError` (`app.js:912-926`): it replaces the body with
   `Aperçu indisponible pour ce fichier.` (`role="alert"`, constant at
   `app.js:191`) and performs a same-origin `fetch` to redirect to `/login` on
   `401`; the download button stays available.
 - **SVG** is fetched same-origin with `fetch(url, { credentials: 'same-origin' })`
-  by `loadSvgPreview` (`app.js:739-783`), because `downloadFileSpec` serves
+  by `loadSvgPreview` (`app.js:983-1027`), because `downloadFileSpec` serves
   `.svg` as an `application/octet-stream` attachment with `nosniff`. It shows
   `Chargement de l'aperçu…` while waiting, redirects to `/login` on `401`,
   refuses a non-OK response or more than 1 MiB (`file.size`, `content-length`,
   UTF-8 byte count via `viewerTextBytes`, `app.js:256-273`), and otherwise
   renders `<img class="viewer-image" decoding="async">` with
   `src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(text)`
-  (`app.js:767-776`) and an `error` listener (`handleViewerImageError`), with
+  (`app.js:1011-1020`) and an `error` listener (`handleViewerImageError`), with
   the download button kept available. The card preview has the same error
   behaviour in miniature through `showCardPreviewError` (`app.js:313-338`,
-  wired at `app.js:521-523`), replacing the broken preview `<img>` (or its
+  wired at `app.js:609-611`), replacing the broken preview `<img>` (or its
   `.file-preview-link` wrapper) with a `role="alert"` message.
 - **HTML** is fetched with `fetch(url, { credentials: 'same-origin' })` by
-  `loadHtmlPreview` (`app.js:684-737`). A `401` redirects to `/login`; a non-OK
+  `loadHtmlPreview` (`app.js:928-981`). A `401` redirects to `/login`; a non-OK
   response, a `content-length`, `file.size` or UTF-8 body over 1 MiB
   (`VIEWER_HTML_MAX_BYTES`, `app.js:190`; byte count via `TextEncoder`/`Blob`
   in `viewerTextBytes`, `app.js:256-273`) or a failed fetch shows
   `Aperçu indisponible pour ce fichier.` (`role="alert"`); while loading it
   shows `Chargement de l'aperçu…` (`role="status"`, `app.js:192`). On success
-  it creates `<iframe class="viewer-frame">` (`app.js:713-730`) with
+  it creates `<iframe class="viewer-frame">` (`app.js:957-974`) with
   `sandbox="allow-same-origin"` (**without** `allow-scripts`, `allow-forms` or
   `allow-popups`), `referrerpolicy="no-referrer"`, `title` = file name, and its
   content set through the `srcdoc` property, never `innerHTML`. The portal CSP
@@ -93,7 +95,7 @@ and MIME/type shown as `textContent` in `#viewer-meta`.
   tags by regex (`stripViewerHtmlNavigationFallback`, `app.js:218-222`;
   constants at `app.js:194-198`). The sandboxed frame is same-origin so the
   parent attaches, on load, a `keydown` listener on `iframe.contentDocument`
-  (`app.js:719-729`, silent fallback if the document is inaccessible) relaying
+  (`app.js:963-973`, silent fallback if the document is inaccessible) relaying
   `Escape`, `ArrowLeft` and `ArrowRight` to `onViewerKeydown`, and capture
   `click`/`auxclick` listeners (`blockViewerFrameNavigation`,
   `app.js:293-311`) that `preventDefault()` any click whose target has an
@@ -101,9 +103,9 @@ and MIME/type shown as `textContent` in `#viewer-meta`.
   a `parentNode` fallback) to keep the frame from navigating away; arrows are
   ignored when `event.target` is an `INPUT`, `TEXTAREA`, `SELECT` or
   `contentEditable` (`isEditableViewerTarget`, `app.js:286-291`; guard at
-  `app.js:875-888`).
+  `app.js:1125-1138`).
 - **PPTX and any other format** render `.viewer-info`
-  (`renderViewerInfo`, `app.js:648-666`): file glyph, file name and
+  (`renderViewerInfo`, `app.js:892-910`): file glyph, file name and
   `Aperçu intégré indisponible pour ce format.` (constant at `app.js:193`),
   with the download button still available.
 
@@ -111,66 +113,69 @@ and MIME/type shown as `textContent` in `#viewer-meta`.
 
 The navigation list is the currently displayed gallery list (filtered by type
 and sorted); `initGallery` stores it as `visibleFiles` before rendering
-(`renderCurrent`, `app.js:895-906`) and passes `openViewerAt`.
-`openViewerAt` (`app.js:850-865`) un-hides `#viewer-dialog`, marks the outside
-background `inert` (`setViewerBackgroundInert`, `app.js:611-637`, walking up
+(`renderCurrent`, `app.js:1232-1245`) and passes `openViewerAt`.
+`openViewerAt` (`app.js:1096-1111`) un-hides `#viewer-dialog`, marks the outside
+background `inert` (`setViewerBackgroundInert`, `app.js:855-881`, walking up
 the ancestor chain and adding `body.modal-open`) and places initial focus on
 `#viewer-close`. `showViewerAt` updates the title text and its full-name
-`title` attribute (`app.js:793-796`), meta, download link, position
-`i sur N` (`app.js:804-806`) and disables `#viewer-prev`/`#viewer-next` at the
-bounds (`app.js:802-803`). A monotonically increasing `viewerSeq` token
+`title` attribute (`app.js:1038-1041`), meta, download link, position
+`i sur N` (`app.js:1049-1051`) and disables `#viewer-prev`/`#viewer-next` at the
+bounds (`app.js:1047-1048`). A monotonically increasing `viewerSeq` token
 invalidates stale asynchronous responses after navigation or closing
-(`app.js:792`, `:669-783`, `:835`).
+(`app.js:1037`, `:913-1027`, `:1081`).
 
-`onViewerKeydown` (`app.js:867-893`) closes on `Escape`, navigates with
+`onViewerKeydown` (`app.js:1113-1143`) closes on `Escape`, navigates with
 `ArrowLeft`/`ArrowRight` and traps `Tab`/`Shift+Tab` inside the modal with the
 shared `trapFocus` helper (`app.js:165-188`; `focusableElements` at
 `app.js:158-163`). The backdrop closes the viewer
-(`app.js:911`), and `closeViewer` (`app.js:832-848`) clears the body, removes
+(`app.js:1402`), and `closeViewer` (`app.js:1077-1094`) clears the body, removes
 the inert markers and `modal-open`, and restores focus to the triggering link
 (`.file-name` or `.file-preview-link`). Button and link handlers are attached
-once (`app.js:910-925`).
+once (`app.js:1401-1416`).
 
 ### Styling and accessibility
 
 `opencode_vscode/family-portal/app.css` adds the card download action
 (`.file-actions` `:1655-1660`, `.file-download` `:1662-1673`), the preview link
 (`.gallery .file-preview-link` `:1688-1691`) and error note
-(`.file-preview-error` `:1678-1686`), and the viewer block (`:1693-1823`):
-`.modal.viewer` (`:1695-1698`), dimmed `.viewer .modal-backdrop`
-(`:1700-1702`), `.modal-panel.viewer-panel` (`:1704-1713`), header and title
-(`:1715-1731`, wrapping allowed with `white-space: normal` and
-`overflow-wrap: anywhere`, no ellipsis), body (`:1733-1742`), contained image
-(`.viewer-image` `:1744-1751`), full-frame iframe (`.viewer-frame`
-`:1753-1762`), centered info panel (`:1764-1792`), footer/meta with
-`overflow-wrap: anywhere` (`:1791-1806`) and actions (`:1808-1823`). The
-panel is styled in all five design styles (`flat` `:1875`/`:1907`, `3d`
-`:1950`, `glass` `:2060`/`:2111` with the opaque fallback, `paper` `:2179`),
+(`.file-preview-error` `:1678-1686`), and the viewer block (`:1778-1908`):
+`.modal.viewer` (`:1780-1783`), dimmed `.viewer .modal-backdrop`
+(`:1785-1787`), `.modal-panel.viewer-panel` (`:1789-1798`), header and title
+(`:1800-1816`, wrapping allowed with `white-space: normal` and
+`overflow-wrap: anywhere`, no ellipsis), body (`:1818-1827`), contained image
+(`.viewer-image` `:1829-1836`), full-frame iframe (`.viewer-frame`
+`:1838-1847`), centered info panel (`:1849-1877`), footer/meta with
+`overflow-wrap: anywhere` (`:1876-1891`) and actions (`:1893-1908`). The
+panel is styled in all five design styles (`flat` `:1960`/`:1992`, `3d`
+`:2035`, `glass` `:2145`/`:2196` with the opaque fallback, `paper` `:2264`),
 uses existing colour variables without redefining base text colours, and has
 no `backdrop-filter` on the fixed `.modal.viewer` or `.viewer` element
 (backdrop-filter stays on `.viewer-panel` under the glass style). Mobile keeps
 44 px targets for `.file-download`, `.viewer-download` and
-`.viewer-actions button` (`app.css:2310-2312`, values at `:2317-2318`), the
-viewer panel fits a 600 px viewport (`:2222-2235`) and
+`.viewer-actions button` (`app.css:2395-2400`, values at `:2405-2406`), the
+viewer panel fits a 600 px viewport (`:2307-2320`) and
 `prefers-reduced-motion` neutralises animations including `.viewer-panel`
-(`:2348-2363`). `body.modal-open` locks page scrolling (`:204-206`). No
+(`:2438-2453`). `body.modal-open` locks page scrolling (`:204-206`). No
 external font, image, script or stylesheet is referenced.
 
 ### Tests and documentation
 
-`scripts/test-family-portal.mjs:9356-10752` adds four tests: server markup of
-`/app/files` and unchanged `/admin/files` (`:9356-9404`), static JS/CSS checks
+`scripts/test-family-portal.mjs:9692-11088` adds four tests (101 → 108, 7 new
+in 0.14.6 (ADR-0069): 2 route tests at `:2108-2277` and `:2283-2438`, 5 UI tests
+at `:11409-12399`): server markup of
+`/app/files` and unchanged `/admin/files` (`:9692-9740`), static JS/CSS checks
 (sandbox without dangerous tokens, `srcdoc` with `navigate-to 'none'`,
 `referrerpolicy`, CSP meta, SVG data URI and 1 MiB ceiling,
-keyboard/focus/inert, 44 px, styles) (`:9405-9583`), VM helper tests (real
+keyboard/focus/inert, 44 px, styles) (`:9741-9919`), VM helper tests (real
 `DOMParser` path with comment trap, malicious meta refresh/base removal,
 fallback, link-click interception including SVG anchors and `auxclick`, card
-replacement and 401, trigger focus) (`:9584-10054`) and VM `initGallery` tests
+replacement and 401, trigger focus) (`:9920-10390`) and VM `initGallery` tests
 (image/SVG/HTML/PPTX/text, SVG same-origin fetch with loading/401/non-OK/size
 limits and data URI, HTML loading/error/401, UTF-8 1 MiB ceiling, stale
 response discard, iframe keyboard relay, editable targets, click and auxclick
-interception, focus trap, backdrop, Escape, reuse) (`:10055-10752`). The suite
-now has 101 tests, all green.
+interception, focus trap, backdrop, Escape, reuse) (`:10391-11088`). The suite
+had 101 tests at this release (101 → 108, 7 new in 0.14.6 (ADR-0069)), all
+green.
 
 ## Consequences
 
@@ -199,8 +204,8 @@ now has 101 tests, all green.
   `content-length` and UTF-8 byte count); larger files show the error message
   and remain available for download.
 - `.pptx` files have no rendered preview (only the information panel and
-  download); `/admin/files` keeps its grouped layout without player, filter or
-  sort.
+  download); `/admin/files` has no player (0.14.6 adds filter, sort and
+  deletion there, ADR-0069).
 - External resources inside a previewed HTML page are blocked by the injected
   CSP: images are limited to `'self'` and `data:`, styles to `'self'` and
   `'unsafe-inline'` (no `data:`), fonts to `'self'` and `data:`; scripts, forms,

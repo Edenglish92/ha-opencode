@@ -9,7 +9,7 @@
 
 While an OpenCode turn runs, `/app` only showed the static status
 « L'agent travaille encore… » and the generic typing line
-« L'atelier travaille… » (`opencode_vscode/family-portal/app.js:1940-1947`,
+« L'atelier travaille… » (`opencode_vscode/family-portal/app.js:2796-2803`,
 `opencode_vscode/family-portal.mjs:1123,1138`). OpenCode 2.6.4 exposes the
 current assistant message and its parts through
 `GET /api/session/<id>/message?order=desc&limit=3`
@@ -74,50 +74,50 @@ whitespace collapsed and the detail truncated to 60 characters with `…`
 (`ACTIVITY_DETAIL_MAX_CHARS`, `:43`). Labels are fixed strings; no raw
 command, path or message content is returned. `threadStatePayload` and
 `handleMeState` only expose `activity` while the thread is `busy` **and**
-`state.promptAccepted === true` (`opencode_vscode/family-portal.mjs:4099-4106`,
-`:4294-4300`).
+`state.promptAccepted === true` (`opencode_vscode/family-portal.mjs:4340-4347`,
+`:4535-4541`).
 
 ### Server read, cache and prompt-acceptance flag
 
 - **Prompt acceptance**: each thread state carries `promptAccepted: false`
-  (`:2863-2874`), reset by `resetThreadRuntimeState` (`:2849-2858`).
-  `startPromptInThread` records the previous value at `:3522` then sets it
-  false at the start of a turn (`:3532`),
+  (`:3104-3115`), reset by `resetThreadRuntimeState` (`:3090-3099`).
+  `startPromptInThread` records the previous value at `:3763` then sets it
+  false at the start of a turn (`:3773`),
   `runPromptTask` sets it true only after `submitPromptToOpencode` returned
-  (`:3425-3427`) and clears it in `finally` (`:3500-3502`); a local failure
-  restores the previous value (`:3558`). A failed or pending `POST /prompt`
+  (`:3666-3668`) and clears it in `finally` (`:3741-3743`); a local failure
+  restores the previous value (`:3799`). A failed or pending `POST /prompt`
   therefore shows `activity: null`, never the previous assistant's status
-  (`:4081-4106`, `:4291-4316`).
-- **Endpoint read**: `fetchThreadActivity` (`:3003-3043`) performs one
+  (`:4322-4347`, `:4532-4557`).
+- **Endpoint read**: `fetchThreadActivity` (`:3244-3284`) performs one
   `GET /api/session/<id>/message?order=desc&limit=3` read and runs it through
   `deriveActivityFromMessages`. The timeout is the validated
-  `activityTimeoutMs` option (default 2000 ms, `:1795-1798`) capped by the
-  OpenCode request timeout (`:3016`); errors return `null`. A per-session
+  `activityTimeoutMs` option (default 2000 ms, `:1864-1867`) capped by the
+  OpenCode request timeout (`:3257`); errors return `null`. A per-session
   cache uses the validated `activityCacheMs` option (default 2000 ms,
-  `:1799-1802`, maps at `:1856-1857`); an in-flight promise is shared per
-  session (`:3007-3008,3037-3042`), and a late response only writes the cache
-  if its promise is still the registered one (`:3025-3034`), so a purged or
+  `:1868-1871`, maps at `:1925-1926`); an in-flight promise is shared per
+  session (`:3248-3249,3278-3283`), and a late response only writes the cache
+  if its promise is still the registered one (`:3266-3275`), so a purged or
   replaced session is not repopulated. The cache/in-flight entry is deleted
   when the session mapping is cleared or deleted
-  (`clearThreadSessionMapping`, `:2924-2935`; `deleteOpencodeSessionBestEffort`,
-  `:2956-2966`).
-- **Responses**: `GET /api/me/state` (`handleMeState`, `:4081-4122`),
-  `GET /api/me/threads/<id>/state` (`handleMeThreadState`, `:4318-4330`) and
+  (`clearThreadSessionMapping`, `:3165-3176`; `deleteOpencodeSessionBestEffort`,
+  `:3197-3207`).
+- **Responses**: `GET /api/me/state` (`handleMeState`, `:4322-4363`),
+  `GET /api/me/threads/<id>/state` (`handleMeThreadState`, `:4559-4571`) and
   `POST /api/me/threads/<id>/refresh` (`handleMeThreadRefresh`,
-  `:4332-4350`) all return the same payload, including `activity` (string or
+  `:4573-4591`) all return the same payload, including `activity` (string or
   `null`); refresh keeps the real activity when the thread is busy instead
   of regressing the label to `null`.
 - **UI**: `#typing` is `aria-hidden="true"` and contains
   `<span id="typing-label">` (`opencode_vscode/family-portal.mjs:1138`), so
   `#status` (`role="status"`, `:1123`) is the single live announcement.
-  `app.js` keeps `lastActivity` (`opencode_vscode/family-portal/app.js:1002`),
-  updates it from `data.activity` in `renderState` (`:1940-1947`),
-  sets `#typing-label` with `setText` (`updateTyping`, `:1626-1630`) and uses
+  `app.js` keeps `lastActivity` (`opencode_vscode/family-portal/app.js:1858`),
+  updates it from `data.activity` in `renderState` (`:2796-2803`),
+  sets `#typing-label` with `setText` (`updateTyping`, `:2482-2486`) and uses
   `activity || "L'agent travaille encore…"` for `#status` while busy; reset
-  and no-thread views clear it (`:1714,1899`). Tests cover the mapping,
+  and no-thread views clear it (`:2570,2755`). Tests cover the mapping,
   `parts`/`info.role`, `{messages}`, user-first rejection, cache expiry,
   in-flight deduplication, real bounded timeouts on both state endpoints,
-  `promptAccepted` and the UI labels (`scripts/test-family-portal.mjs:6974-7837`).
+  `promptAccepted` and the UI labels (`scripts/test-family-portal.mjs:7310-8173`).
 
 ## Consequences
 

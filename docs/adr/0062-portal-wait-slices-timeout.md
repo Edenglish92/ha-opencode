@@ -9,17 +9,17 @@
 
 Since ADR-0057 a turn is bounded by `taskTimeoutMs`, default
 `DEFAULT_TASK_TIMEOUT_MS = 600000` ms (`opencode_vscode/family-portal.mjs:35`,
-option at `family-portal.mjs:1794`), and the portal waits for OpenCode with a single
+option at `family-portal.mjs:1863`), and the portal waits for OpenCode with a single
 `POST /api/experimental/session/<id>/wait` call. The turn budget is 600 s, but
 Node's global `fetch` (undici) rejects a request whose response headers do not
 arrive within its default `headersTimeout` of 300 s. A long turn therefore
 failed in `opencodeRequest` before its 600 s budget was spent: the bare
 `catch` around `fetch` treated every rejection that was not the portal's own
 `AbortController` timeout as `unavailable` (now classified at
-`opencode_vscode/family-portal.mjs:2269-2281`), so a working turn was reported
+`opencode_vscode/family-portal.mjs:2338-2350`), so a working turn was reported
 as « Le service OpenCode est injoignable » (`unavailable`) instead of waiting
 until the real turn deadline; `unavailable` did not set `recovering: true`
-(only `timeout` does, `opencode_vscode/family-portal.mjs:3490-3495`), leaving
+(only `timeout` does, `opencode_vscode/family-portal.mjs:3731-3736`), leaving
 the thread without an answer and without automatic recovery.
 
 `headersTimeout` is not exposed by Node's global `fetch` without building a
@@ -28,7 +28,7 @@ custom undici dispatcher, and the portal deliberately has no npm dependency
 the session: calling `POST /wait` again only observes the same running turn,
 while the slice loop must not re-post `POST /prompt`; `submitPromptToOpencode`
 keeps its own existing retries (`gone`: session recreated once and `continue`;
-`busy`: bounded `busyRetries`, `3380-3411`).
+`busy`: bounded `busyRetries`, `3621-3652`).
 
 ## Decision
 
@@ -38,27 +38,27 @@ The wait is split into slices shorter than undici's 300 s `headersTimeout`:
   `MAX_WAIT_SLICE_MS = 240000` ms
   (`opencode_vscode/family-portal.mjs:44-48`); the `waitSliceMs` option is
   accepted when finite and positive and clamped to that cap
-  (`1807-1813`).
+  (`1876-1882`).
 - `runPromptTask` sends `POST /prompt` through `submitPromptToOpencode`
-  (`3380-3411`, called at `3426`), whose existing `gone`/`busy` retries are
+  (`3621-3652`, called at `3667`), whose existing `gone`/`busy` retries are
   unchanged, then loops on `POST /api/experimental/session/<id>/wait` with
   `timeoutMs: Math.min(remaining, waitSliceMs)` until the `deadline`
-  (`3428-3454`). A slice that ends in a timeout before the deadline continues
-  the loop (`3444-3452`); the loop throws `timeout` once the budget is spent
-  (`3433-3436`), and any other error propagates unchanged.
+  (`3669-3695`). A slice that ends in a timeout before the deadline continues
+  the loop (`3685-3693`); the loop throws `timeout` once the budget is spent
+  (`3674-3677`), and any other error propagates unchanged.
 - `opencodeRequest` classifies a `fetch` rejection as `timeout` when the
   portal's own timer fired or when the error name, or its `err.cause` name, is
   `TimeoutError`, `HeadersTimeoutError` or `BodyTimeoutError`
-  (`isTimeoutErrorName`, `5483-5492`; classification `2269-2281`); a
+  (`isTimeoutErrorName`, `5741-5750`; classification `2338-2350`); a
   `response.text()` read failure with the same names is also a `timeout`
-  (`2295-2301`). Only other rejections become `unavailable`.
+  (`2364-2370`). Only other rejections become `unavailable`.
 
-Tests in `scripts/test-family-portal.mjs:5821-5864` check the 120 s default,
+Tests in `scripts/test-family-portal.mjs:6157-6200` check the 120 s default,
 at least two `/wait` calls for a long turn and one `POST /prompt` in that
 scenario (no `gone`/`busy` retry);
-`5866-5895` check that a `TypeError` wrapping a `HeadersTimeoutError` in
+`6202-6231` check that a `TypeError` wrapping a `HeadersTimeoutError` in
 `err.cause` is reported as a timeout (`plus de temps`), not as « injoignable »,
-and marks the thread `recovering`; `6142-6178` check a `BodyTimeoutError`
+and marks the thread `recovering`; `6478-6514` check a `BodyTimeoutError`
 raised while reading `response.text()`.
 
 ## Consequences
@@ -69,7 +69,7 @@ raised while reading `response.text()`.
 - The `/wait` slice loop never re-posts `POST /prompt`; it only re-issues
   `/wait`. `submitPromptToOpencode` keeps its existing retries unchanged
   (`gone`: session recreated once and `continue`; `busy`: bounded
-  `busyRetries`, `3380-3411`).
+  `busyRetries`, `3621-3652`).
 - A timeout rejection from undici (or Node's `TimeoutError`) is now a
   `timeout`: it keeps the session mapping and arms recovery (ADR-0057) instead
   of being treated as a transport failure.
@@ -89,7 +89,7 @@ raised while reading `response.text()`.
 - **Retry the `POST /prompt` after a timeout** — would start a second turn
   and duplicate work; the slice loop only repeats `/wait`, and
   `submitPromptToOpencode` keeps its existing `gone`/`busy` retries
-  (`3380-3411`).
+  (`3621-3652`).
 - **Treat `HeadersTimeoutError` as `unavailable`** — misclassifies a slow but
   working turn as an unreachable service and loses the recovery path.
 

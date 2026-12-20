@@ -1690,6 +1690,91 @@ td {
   cursor: zoom-in;
 }
 
+/* --- Selection et suppression de fichiers (0.14.6) ----------------------- */
+
+.gallery-selection {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  margin-top: 0.75rem;
+}
+
+.gallery-selection label {
+  flex-direction: row;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 40px;
+  font-weight: 500;
+}
+
+.gallery-selection input[type="checkbox"] {
+  width: 1.15rem;
+  height: 1.15rem;
+  margin: 0;
+}
+
+.selection-count {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.file-select-label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: flex-start;
+  min-width: 40px;
+  min-height: 40px;
+  cursor: pointer;
+}
+
+.file-select {
+  width: 1.15rem;
+  height: 1.15rem;
+  margin: 0;
+}
+
+.file-delete {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0.3rem 0.5rem;
+  background: transparent;
+  color: var(--error);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+}
+
+.file-delete:hover:not(:disabled) {
+  background: var(--error-soft);
+  color: var(--error);
+}
+
+.file.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.modal-text {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.admin-files-account {
+  margin-top: 0.75rem;
+}
+
+.admin-files-controls {
+  margin-top: 0.75rem;
+}
+
+.admin-files-empty {
+  margin: 0.25rem 0;
+}
+
 /* --- Visionneuse de galerie (0.14.5) ------------------------------------- */
 
 .modal.viewer {
@@ -2308,6 +2393,9 @@ td {
   .action button,
   .file-name,
   .file-download,
+  .file-delete,
+  .file-select-label,
+  .gallery-selection label,
   .viewer-download,
   .viewer-actions button,
   .thread-admin-item a,
@@ -2330,6 +2418,8 @@ td {
   .toast-close,
   .action button,
   .file-download,
+  .file-delete,
+  .file-select-label,
   .viewer-download {
     display: inline-flex;
     align-items: center;

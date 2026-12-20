@@ -11,10 +11,10 @@ The portal reloads a thread's history from OpenCode on
 `GET /api/me/threads/<id>/state` / `GET /api/me/state` when the thread is idle
 with a session and either has no messages, is `recovering`, or carries the
 `NO_REPLY_WARNING` with `messagesAwaitAssistantReply` and `warningSettled` not
-true (the "waiting warning" path, `opencode_vscode/family-portal.mjs:3063-3073`);
-reads are throttled by `historyRefreshMs` (`3085-3088`), deduplicated in
-flight (`3075-3084`), and recovery/warning probes are bounded by
-`recoveryMaxProbes` (`3095-3118`) (ADR-0057, ADR-0058). Three situations left
+true (the "waiting warning" path, `opencode_vscode/family-portal.mjs:3304-3314`);
+reads are throttled by `historyRefreshMs` (`3326-3329`), deduplicated in
+flight (`3316-3325`), and recovery/warning probes are bounded by
+`recoveryMaxProbes` (`3336-3359`) (ADR-0057, ADR-0058). Three situations left
 the displayed thread stale until a reload or a new message:
 
 - a reply was produced by OpenCode during a network outage that made the
@@ -35,54 +35,54 @@ directly (`opencode_vscode/family-portal.mjs:10-12`).
 ### Server route
 
 `POST /api/me/threads/<id>/refresh` (`handleMeThreadRefresh`,
-`opencode_vscode/family-portal.mjs:4332-4350`, routed at `5200-5212`) requires
-an authenticated member session (`requireAuthApi`, `3625-3631`), a valid
-`Origin` and CSRF token (`guardOriginAndCsrfJson`, `3667-3681`), and a thread
-belonging to the authenticated account (`findThreadById`, `2753-2757`; `404`
+`opencode_vscode/family-portal.mjs:4573-4591`, routed at `5458-5470`) requires
+an authenticated member session (`requireAuthApi`, `3866-3872`), a valid
+`Origin` and CSRF token (`guardOriginAndCsrfJson`, `3908-3922`), and a thread
+belonging to the authenticated account (`findThreadById`, `2994-2998`; `404`
 otherwise). It calls `hydrateThreadHistory(..., { force: true })`
-(`3050-3258`) and returns the same state payload as the state route
-(`threadStatePayload`, `4291-4316`), with no `POST /prompt`.
+(`3291-3499`) and returns the same state payload as the state route
+(`threadStatePayload`, `4532-4557`), with no `POST /prompt`.
 
 `force` bypasses those guards — the early return for a non-empty
 non-recovering thread, the `historyRefreshMs` TTL and `warningSettled`
-(`3067-3088`) — except the local busy guard (`3057`), and otherwise always
-probes the OpenCode session (`3095-3117`; still bounded by
+(`3308-3329`) — except the local busy guard (`3298`), and otherwise always
+probes the OpenCode session (`3336-3358`; still bounded by
 `recoveryMaxProbes`). The existing race/busy/session guard still applies. A
 thread already busy locally skips hydration and the session probe and returns
-its state through `threadStatePayload` (`4291-4316`): when `promptAccepted` is
+its state through `threadStatePayload` (`4532-4557`): when `promptAccepted` is
 true it still performs only the bounded activity read (`fetchThreadActivity`,
-`3003-3043`, cached per session), otherwise `activity` is `null`; no history
+`3244-3284`, cached per session), otherwise `activity` is `null`; no history
 `GET /message?limit=50` or session probe is made.
 
 - an assistant reply after the last user message replaces the messages and
-  clears `lastError` and `recovering` (`3160-3168`);
+  clears `lastError` and `recovering` (`3401-3409`);
 - no assistant reply while the session is busy sets `recovering: true` and
-  `lastError: null` (`3178-3184`);
+  `lastError: null` (`3419-3425`);
 - no assistant reply on an idle session (or exhausted probe bound) sets
-  `NO_REPLY_WARNING` with `warningSettled: true` (`3185-3191`);
+  `NO_REPLY_WARNING` with `warningSettled: true` (`3426-3432`);
 - an indeterminate session state keeps a bounded `recovering: true`
-  (`3192-3198`).
+  (`3433-3439`).
 
 ### Client button
 
 The `/app` header gains `#refresh-btn` with an inline SVG icon
 (`opencode_vscode/family-portal.mjs:1121`, icon `855-856`), disabled while no
 thread is selected or a refresh is in flight
-(`opencode_vscode/family-portal/app.js:1730,1740`). `refreshThread`
-(`app.js:2263-2306`, listener `2308-2310`) sends the POST with the CSRF token
+(`opencode_vscode/family-portal/app.js:2586,2596`). `refreshThread`
+(`app.js:3119-3162`, listener `3164-3166`) sends the POST with the CSRF token
 and an empty JSON body, spins the icon through `is-refreshing`
 (`opencode_vscode/family-portal/app.css:545-547`), re-renders the returned
 state when the same thread is still selected, and shows a toast:
 « Discussion actualisée. » on success, a `historyUnavailable` message, or the
 network error; `lastError` is already in `#error` (`role="alert"`) and is not
-duplicated as a toast (`app.js:2284-2288`). It never posts a message.
+duplicated as a toast (`app.js:3140-3144`). It never posts a message.
 
-Tests in `scripts/test-family-portal.mjs:5897-5934` cover `401`, `403`
-(CSRF/Origin) and `404` for another account; `5936-5987` cover recovery of a
-reply after an unreachable `wait` without a new prompt; `5989-6042` cover a
-busy session then an idle session without a reply; `6044-6107` cover a locally
+Tests in `scripts/test-family-portal.mjs:6233-6270` cover `401`, `403`
+(CSRF/Origin) and `404` for another account; `6272-6323` cover recovery of a
+reply after an unreachable `wait` without a new prompt; `6325-6378` cover a
+busy session then an idle session without a reply; `6380-6443` cover a locally
 busy thread (no hydration/session probe, only the bounded activity read when
-the prompt is accepted); `6109-6140` cover the button, its SVG icon and the
+the prompt is accepted); `6445-6476` cover the button, its SVG icon and the
 `/refresh` call without `innerHTML`.
 
 ## Consequences

@@ -33,10 +33,12 @@ is a string (`family-portal.mjs:558`). The result is trimmed and empty messages 
 Because `messagesAwaitAssistantReply` (`587-591`) and
 `messagesHaveAssistantReply` (`564-579`) work on that normalised list, a
 hydrated thread whose only fetched message is a flat-text `user` message now
-sets `NO_REPLY_WARNING` (`hydrateThreadHistory`, `3229-3238`), and a thread with
-an assistant reply after the user message sets no warning (`3160-3168`).
+sets `NO_REPLY_WARNING` (`hydrateThreadHistory`, `3470-3479`; the other
+branches are at `3429`, `3448` and `3464`), and a thread with an assistant
+reply after the user message replaces the messages and clears
+`lastError`/`recovering` (`3401-3409`).
 
-Three tests in `scripts/test-family-portal.mjs:4822-4893` use the real 2.6.4
+Three tests in `scripts/test-family-portal.mjs:5158-5229` use the real 2.6.4
 shapes: flat-text `user` plus `content` `assistant` hydrates to
 `[user, assistant]`; flat-text `user` alone hydrates to `[user]` with the
 no-reply warning; a flat-text `user` followed by an assistant reply carries no
@@ -48,7 +50,7 @@ warning.
   keep working with the existing `content`/`parts` assistant shape.
 - The no-reply warning and recovery paths (ADR-0058) now detect a thread ending
   on an unanswered flat-text `user` message.
-- Admin thread views reading through `fetchOpencodeMessages` (`4895-4899`)
+- Admin thread views reading through `fetchOpencodeMessages` (`5136-5140`)
   benefit from the same extraction.
 - No API, schema or persisted-state change: the extraction remains server-side.
 
