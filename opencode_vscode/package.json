@@ -3,7 +3,7 @@
   "private": true,
   "description": "npm dependencies installed in the opencode_vscode image (playwright, pptxgenjs), pinned by package.json and package-lock.json.",
   "dependencies": {
-    "playwright": "1.66.0",
+    "playwright": "1.66.1",
     "pptxgenjs": "4.0.1"
   },
   "overrides": {
