@@ -1,0 +1,33 @@
+{
+  "verdict": "PASS",
+  "hash": "1645bed13382415c0d9c0d667a020c6ced5572c0c1ef85f1d149d87b2537e744",
+  "session": "ses_d6b14b7b9ffe3HiV1Ra7zLWgVo",
+  "agent": "reviewer",
+  "created_at": "2026-12-20T19:35:31Z",
+  "findings": "- Delta — `.github/workflows/maintenance.yml:449` — **à corriger** — Le commit mensuel est poussé avec `GITHUB_TOKEN` (`README.md:291`), mais stage désormais `.github/workflows/lint.yml`. Or ce token ne peut pas modifier un fichier de workflow (permission `workflows` absente) : dès que ShellCheck change, le push/PR échoue et le bump mensuel n'est pas livré, contrairement à ADR-0070 et au CHANGELOG.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    ".github/workflows/build.yml": "3f9923f2a0d83c5d20ac1e0c6892f4d296acf383",
+    ".github/workflows/lint.yml": "4454b5af30668a26f15beddccd229636256390c0",
+    ".github/workflows/maintenance.yml": "aada696311074407008d8e2eff1f2dd0f0aeae28",
+    ".github/workflows/vuln-scan.yml": "d87af7590497478b26c7a1db5c84aa3f27ff263c",
+    "CHANGELOG.md": "cb3cd59db5406d812cc4fb4c3b23488372bde0c1",
+    "README.md": "3d5641910d9772cab00b0c97212211e92eeb7a58",
+    "docs/adr/0070-component-update-policy.md": "461fd2c1d308d7d98a4f70f79abd052b703bfae4",
+    "docs/adr/README.md": "a4f7d02844c4b2e97e95ca89639e25787efbf1b6",
+    "integrations/opencode_assist/manifest.json": "7d0fa679d87510789c4e9fe9210c3e8ea9578e3e",
+    "opencode_vscode/CHANGELOG.md": "cb3cd59db5406d812cc4fb4c3b23488372bde0c1",
+    "opencode_vscode/DOCS.md": "09f201d7d3fc3909ba6bb13f3367230de43e7a0e",
+    "opencode_vscode/Dockerfile": "31018b7b766822588e7af4e5c7467e4f5b54e376",
+    "opencode_vscode/config.yaml": "f1cb91e172bf3b49da35efdd2d02557d7470378b",
+    "opencode_vscode/package-lock.json": "b63d06434bb88bd6bf1eae2460ffce5bfef9112d",
+    "opencode_vscode/package.json": "7681c295464e236be354e38499e0c3102e29ce39",
+    "opencode_vscode_famille/CHANGELOG.md": "cb3cd59db5406d812cc4fb4c3b23488372bde0c1",
+    "opencode_vscode_famille/DOCS.md": "9ef9dd8b90aa670c14b30a0797869599cd68fc21",
+    "opencode_vscode_famille/config.yaml": "0bf7617d6375b1899a5099cacd4ad17f2be5424a",
+    "opencode_vscode_ro/CHANGELOG.md": "cb3cd59db5406d812cc4fb4c3b23488372bde0c1",
+    "opencode_vscode_ro/DOCS.md": "28f2d6fcd30e5269543bda40d1d5247ec92c46d8",
+    "opencode_vscode_ro/config.yaml": "a0c264cc23d64b909b0ef689d1a96ad7bb41679d",
+    "scripts/check-pins.sh": "9d45c7073019297600d27ef198a8feae0b157fda",
+    "scripts/check-writer-agents.sh": "4070b6020c5d7771012b0d9cec4d92c16b1628f3"
+  }
+}

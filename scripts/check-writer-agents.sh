@@ -704,10 +704,17 @@ if [ "$fail" -eq 0 ]; then
   grep -Fq '[0047](0047-playwright-broader-scope.md)' docs/adr/README.md \
     || err "docs/adr/README.md: ligne 0047 absente"
   [ -f scripts/test-playwright-capture.sh ] || err "scripts/test-playwright-capture.sh absent"
-  grep -Fq 'ARG NODE_VERSION=22.24.0' opencode_vscode/Dockerfile \
-    || err "Dockerfile: NODE_VERSION 22.24.0 absent"
-  grep -Fq 'ARG PLAYWRIGHT_VERSION=1.66.0' opencode_vscode/Dockerfile \
-    || err "Dockerfile: PLAYWRIGHT_VERSION 1.66.0 absent"
+  grep -Eq '^ARG NODE_VERSION=[0-9]+\.[0-9]+\.[0-9]+$' opencode_vscode/Dockerfile \
+    || err "Dockerfile: NODE_VERSION epingle x.y.z absent"
+  grep -Fq 'COPY package.json package-lock.json /opt/playwright/' opencode_vscode/Dockerfile \
+    || err "Dockerfile: COPY package.json/package-lock.json absent"
+  grep -Fq 'npm ci --prefix /opt/playwright' opencode_vscode/Dockerfile \
+    || err "Dockerfile: npm ci absent"
+  [ -f opencode_vscode/package-lock.json ] || err "opencode_vscode/package-lock.json absent"
+  jq -e '.dependencies.playwright | test("^[0-9]+\\.[0-9]+\\.[0-9]+$")' opencode_vscode/package.json >/dev/null \
+    || err "package.json: playwright epingle x.y.z absent"
+  jq -e '.dependencies.pptxgenjs | test("^[0-9]+\\.[0-9]+\\.[0-9]+$")' opencode_vscode/package.json >/dev/null \
+    || err "package.json: pptxgenjs epingle x.y.z absent"
   grep -Fq 'ln -s /opt/playwright/node_modules /node_modules' opencode_vscode/Dockerfile \
     || err "Dockerfile: lien /node_modules absent"
   grep -Fq 'PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright' opencode_vscode/Dockerfile \

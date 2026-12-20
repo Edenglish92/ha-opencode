@@ -29,9 +29,325 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Refresh library pins
+        id: pins
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          dockerfile="opencode_vscode/Dockerfile"
+          lint=".github/workflows/lint.yml"
+          pkg="opencode_vscode/package.json"
+          lock="opencode_vscode/package-lock.json"
+          moved=""
+
+          warn() { echo "::warning::$*"; }
+          add_move() { moved="${moved:+${moved}; }$1 $2 -> $3"; }
+          sha256_ok() { [[ "${1:-}" =~ ^[0-9a-f]{64}$ ]]; }
+          semver_ok() { [[ "${1:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; }
+          semver_newer() { # $1 strictly greater than $2 (semver)
+            [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | tail -n1)" = "$1" ]
+          }
+
+          refresh_node() {
+            local current major list target shasums amd64 arm64 tmp
+            current="$(sed -n 's/^ARG NODE_VERSION=\([0-9][0-9.]*\)$/\1/p' "$dockerfile" | head -n1)"
+            if ! semver_ok "$current"; then
+              warn "Node: NODE_VERSION illisible dans $dockerfile; epingle inchangee."
+              return 0
+            fi
+            major="${current%%.*}"
+            if ! list="$(curl -fsSL --max-time 30 https://nodejs.org/dist/index.json)"; then
+              warn "Node: liste des versions inaccessible; epingle laissee a ${current}."
+              return 0
+            fi
+            # Same major only: a Node major jump stays a human decision (ADR-0070).
+            target="$(printf '%s' "$list" | jq -r --arg prefix "v${major}." '
+              [ .[].version | select(startswith($prefix)) ]
+              | map(ltrimstr("v"))
+              | map(select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$")))
+              | sort_by(split(".") | map(tonumber))
+              | last // empty' 2>/dev/null || true)"
+            if ! semver_ok "$target" || [ "${target%%.*}" != "$major" ]; then
+              warn "Node: aucune version stable v${major}.* valide; epingle laissee a ${current}."
+              return 0
+            fi
+            if [ "$target" = "$current" ]; then
+              return 0
+            fi
+            if ! semver_newer "$target" "$current"; then
+              warn "Node: version resolue v${target} non superieure a ${current}; epingle laissee."
+              return 0
+            fi
+            if ! shasums="$(curl -fsSL --max-time 30 "https://nodejs.org/dist/v${target}/SHASUMS256.txt")"; then
+              warn "Node: SHASUMS256.txt de v${target} inaccessible; epingle laissee a ${current}."
+              return 0
+            fi
+            amd64="$(printf '%s\n' "$shasums" | awk -v f="node-v${target}-linux-x64.tar.xz" '$2 == f { print $1 }' | head -n1)"
+            arm64="$(printf '%s\n' "$shasums" | awk -v f="node-v${target}-linux-arm64.tar.xz" '$2 == f { print $1 }' | head -n1)"
+            if ! sha256_ok "$amd64" || ! sha256_ok "$arm64"; then
+              warn "Node: sommes introuvables ou invalides pour v${target}; epingle laissee a ${current}."
+              return 0
+            fi
+            if ! tmp="$(mktemp "${dockerfile}.refresh.XXXXXX")" || ! cp "$dockerfile" "$tmp"; then
+              warn "Node: fichier temporaire impossible; epingle laissee a ${current}."
+              rm -f "${tmp:-}"
+              return 0
+            fi
+            if ! sed -i \
+                -e "s/^ARG NODE_VERSION=.*/ARG NODE_VERSION=${target}/" \
+                -e "s/^ARG NODE_SHA256_AMD64=.*/ARG NODE_SHA256_AMD64=${amd64}/" \
+                -e "s/^ARG NODE_SHA256_AARCH64=.*/ARG NODE_SHA256_AARCH64=${arm64}/" \
+                "$tmp"; then
+              warn "Node: mise a jour de $dockerfile impossible; epingle laissee a ${current}."
+              rm -f "$tmp"
+              return 0
+            fi
+            if ! grep -Fqx "ARG NODE_VERSION=${target}" "$tmp" \
+                || ! grep -Fqx "ARG NODE_SHA256_AMD64=${amd64}" "$tmp" \
+                || ! grep -Fqx "ARG NODE_SHA256_AARCH64=${arm64}" "$tmp"; then
+              warn "Node: $dockerfile ne porte pas la cible attendue; epingle laissee a ${current}."
+              rm -f "$tmp"
+              return 0
+            fi
+            if ! mv "$tmp" "$dockerfile"; then
+              warn "Node: ecriture de $dockerfile impossible; epingle laissee a ${current}."
+              rm -f "$tmp"
+              return 0
+            fi
+            add_move "Node" "$current" "$target"
+          }
+
+          refresh_shellcheck() {
+            local current release_json target version x86 arm64 tmp_docker tmp_lint backup
+            local -a versions
+            current="$(sed -n 's/^ARG SHELLCHECK_VERSION=\(v[0-9][0-9.]*\)$/\1/p' "$dockerfile" | head -n1)"
+            if ! [[ "${current:-}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              warn "ShellCheck: SHELLCHECK_VERSION illisible dans $dockerfile; epingle inchangee."
+              return 0
+            fi
+            if ! release_json="$(curl -fsSL --max-time 30 \
+                -H "Authorization: Bearer ${GH_TOKEN}" \
+                -H "Accept: application/vnd.github+json" \
+                https://api.github.com/repos/koalaman/shellcheck/releases/latest)"; then
+              warn "ShellCheck: API GitHub inaccessible; epingle laissee a ${current}."
+              return 0
+            fi
+            target="$(printf '%s' "$release_json" | jq -r '.tag_name // empty' 2>/dev/null || true)"
+            if ! [[ "${target:-}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              warn "ShellCheck: tag latest illisible; epingle laissee a ${current}."
+              return 0
+            fi
+            if [ "$target" = "$current" ]; then
+              return 0
+            fi
+            if ! semver_newer "${target#v}" "${current#v}"; then
+              warn "ShellCheck: version publiee ${target} non superieure a ${current}; epingle laissee."
+              return 0
+            fi
+            version="${target#v}"
+            x86="$(printf '%s' "$release_json" | jq -r --arg n "shellcheck-v${version}.linux.x86_64.tar.xz" \
+              '[.assets[]? | select(.name == $n) | .digest // empty][0] // empty' 2>/dev/null || true)"
+            arm64="$(printf '%s' "$release_json" | jq -r --arg n "shellcheck-v${version}.linux.aarch64.tar.xz" \
+              '[.assets[]? | select(.name == $n) | .digest // empty][0] // empty' 2>/dev/null || true)"
+            x86="${x86#sha256:}"
+            arm64="${arm64#sha256:}"
+            if ! sha256_ok "$x86" || ! sha256_ok "$arm64"; then
+              warn "ShellCheck: sommes absentes ou invalides pour ${target}; epingle laissee a ${current}."
+              return 0
+            fi
+            mapfile -t versions < <(sed -n 's/^[[:space:]]*version:[[:space:]]*"\(.*\)"$/\1/p' "$lint")
+            if [ "${#versions[@]}" -ne 3 ]; then
+              warn "ShellCheck: $lint ne porte pas trois lignes version: (${#versions[@]}); epingle laissee a ${current}."
+              return 0
+            fi
+            for version in "${versions[@]}"; do
+              if ! [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+                warn "ShellCheck: $lint porte une version inattendue (${version}); epingle laissee a ${current}."
+                return 0
+              fi
+            done
+            if ! tmp_docker="$(mktemp "${dockerfile}.refresh.XXXXXX")" \
+                || ! tmp_lint="$(mktemp "${lint}.refresh.XXXXXX")"; then
+              warn "ShellCheck: fichiers temporaires impossibles; epingles inchangees."
+              rm -f "${tmp_docker:-}" "${tmp_lint:-}"
+              return 0
+            fi
+            if ! cp "$dockerfile" "$tmp_docker" || ! cp "$lint" "$tmp_lint"; then
+              warn "ShellCheck: copie temporaire impossible; epingles inchangees."
+              rm -f "$tmp_docker" "$tmp_lint"
+              return 0
+            fi
+            if ! sed -i \
+                -e "s/^ARG SHELLCHECK_VERSION=.*/ARG SHELLCHECK_VERSION=${target}/" \
+                -e "s/^ARG SHELLCHECK_SHA256_AMD64=.*/ARG SHELLCHECK_SHA256_AMD64=${x86}/" \
+                -e "s/^ARG SHELLCHECK_SHA256_AARCH64=.*/ARG SHELLCHECK_SHA256_AARCH64=${arm64}/" \
+                "$tmp_docker"; then
+              warn "ShellCheck: mise a jour de $dockerfile impossible; epingles inchangees."
+              rm -f "$tmp_docker" "$tmp_lint"
+              return 0
+            fi
+            if ! sed -i -E "s/^([[:space:]]*version:[[:space:]]*)\"[^\"]*\"/\\1\"${target}\"/" "$tmp_lint"; then
+              warn "ShellCheck: mise a jour de $lint impossible; epingles inchangees."
+              rm -f "$tmp_docker" "$tmp_lint"
+              return 0
+            fi
+            if ! grep -Fqx "ARG SHELLCHECK_VERSION=${target}" "$tmp_docker" \
+                || ! grep -Fqx "ARG SHELLCHECK_SHA256_AMD64=${x86}" "$tmp_docker" \
+                || ! grep -Fqx "ARG SHELLCHECK_SHA256_AARCH64=${arm64}" "$tmp_docker"; then
+              warn "ShellCheck: $dockerfile ne porte pas la cible attendue; epingles inchangees."
+              rm -f "$tmp_docker" "$tmp_lint"
+              return 0
+            fi
+            versions=()
+            mapfile -t versions < <(sed -n 's/^[[:space:]]*version:[[:space:]]*"\(.*\)"$/\1/p' "$tmp_lint")
+            if [ "${#versions[@]}" -ne 3 ]; then
+              warn "ShellCheck: $lint ne porte plus trois versions apres mise a jour; epingles inchangees."
+              rm -f "$tmp_docker" "$tmp_lint"
+              return 0
+            fi
+            for version in "${versions[@]}"; do
+              if [ "$version" != "$target" ]; then
+                warn "ShellCheck: $lint ne porte pas ${target} partout apres mise a jour; epingles inchangees."
+                rm -f "$tmp_docker" "$tmp_lint"
+                return 0
+              fi
+            done
+            if ! backup="$(mktemp "${dockerfile}.bak.XXXXXX")" || ! cp "$dockerfile" "$backup"; then
+              warn "ShellCheck: sauvegarde impossible; epingles inchangees."
+              rm -f "${backup:-}" "$tmp_docker" "$tmp_lint"
+              return 0
+            fi
+            if ! mv "$tmp_docker" "$dockerfile"; then
+              warn "ShellCheck: remplacement de $dockerfile impossible; epingles inchangees."
+              rm -f "$backup" "$tmp_docker" "$tmp_lint"
+              return 0
+            fi
+            if ! mv "$tmp_lint" "$lint"; then
+              if mv "$backup" "$dockerfile"; then
+                rm -f "$backup"
+                warn "ShellCheck: remplacement de $lint impossible; $dockerfile restaure, epingles inchangees."
+              else
+                warn "ShellCheck: remplacement de $lint impossible apres $dockerfile; restauration de $dockerfile impossible, sauvegarde conservee dans $backup."
+              fi
+              rm -f "$tmp_docker" "$tmp_lint"
+              return 0
+            fi
+            rm -f "$backup"
+            add_move "ShellCheck" "$current" "$target"
+          }
+
+          latest_npm() {
+            local json ver
+            json="$(curl -fsSL --max-time 30 "https://registry.npmjs.org/$1/latest")" || return 1
+            ver="$(printf '%s' "$json" | jq -r '.version // empty' 2>/dev/null || true)"
+            semver_ok "$ver" || return 1
+            printf '%s' "$ver"
+          }
+
+          refresh_npm() {
+            local p_cur x_cur p_want x_want tmp tmp_pkg tmp_lock backup
+            if [ ! -f "$pkg" ] || [ ! -f "$lock" ]; then
+              warn "npm: $pkg ou $lock absent; epingles laissees inchangees."
+              return 0
+            fi
+            p_cur="$(jq -r '.dependencies.playwright // empty' "$pkg" 2>/dev/null || true)"
+            x_cur="$(jq -r '.dependencies.pptxgenjs // empty' "$pkg" 2>/dev/null || true)"
+            if ! semver_ok "$p_cur" || ! semver_ok "$x_cur"; then
+              warn "npm: versions de $pkg illisibles; epingles laissees inchangees."
+              return 0
+            fi
+            if ! p_want="$(latest_npm playwright)"; then
+              warn "Playwright: version stable illisible sur le registre npm; epingle laissee a ${p_cur}."
+              p_want="$p_cur"
+            elif [ "$p_want" != "$p_cur" ] && ! semver_newer "$p_want" "$p_cur"; then
+              warn "Playwright: version publiee ${p_want} non superieure a ${p_cur}; epingle laissee."
+              p_want="$p_cur"
+            fi
+            if ! x_want="$(latest_npm pptxgenjs)"; then
+              warn "PptxGenJS: version stable illisible sur le registre npm; epingle laissee a ${x_cur}."
+              x_want="$x_cur"
+            elif [ "$x_want" != "$x_cur" ] && ! semver_newer "$x_want" "$x_cur"; then
+              warn "PptxGenJS: version publiee ${x_want} non superieure a ${x_cur}; epingle laissee."
+              x_want="$x_cur"
+            fi
+            if [ "$p_want" = "$p_cur" ] && [ "$x_want" = "$x_cur" ]; then
+              return 0
+            fi
+            tmp="$(mktemp -d)"
+            if ! jq --arg pw "$p_want" --arg xm "$x_want" \
+                '.dependencies.playwright = $pw | .dependencies.pptxgenjs = $xm' "$pkg" > "$tmp/package.json.new"; then
+              warn "npm: mise a jour de package.json impossible; fichiers laisses inchanges."
+              rm -rf "$tmp"
+              return 0
+            fi
+            mv "$tmp/package.json.new" "$tmp/package.json"
+            if ! (cd "$tmp" && npm install --package-lock-only --ignore-scripts --no-audit --no-fund >/dev/null 2>&1); then
+              warn "npm: generation de package-lock.json impossible; fichiers laisses inchanges."
+              rm -rf "$tmp"
+              return 0
+            fi
+            if ! (cd "$tmp" && npm ci --ignore-scripts --dry-run --no-audit --no-fund >/dev/null 2>&1); then
+              warn "npm: le lockfile regenere ne passe pas npm ci --dry-run; fichiers laisses inchanges."
+              rm -rf "$tmp"
+              return 0
+            fi
+            if ! tmp_pkg="$(mktemp "${pkg}.new.XXXXXX")" \
+                || ! tmp_lock="$(mktemp "${lock}.new.XXXXXX")" \
+                || ! backup="$(mktemp "${pkg}.bak.XXXXXX")"; then
+              warn "npm: fichiers temporaires impossibles; fichiers laisses inchanges."
+              rm -f "${tmp_pkg:-}" "${tmp_lock:-}" "${backup:-}"
+              rm -rf "$tmp"
+              return 0
+            fi
+            if ! cp "$tmp/package.json" "$tmp_pkg" \
+                || ! cp "$tmp/package-lock.json" "$tmp_lock" \
+                || ! cp "$pkg" "$backup"; then
+              warn "npm: copie temporaire impossible; fichiers laisses inchanges."
+              rm -f "$tmp_pkg" "$tmp_lock" "$backup"
+              rm -rf "$tmp"
+              return 0
+            fi
+            if ! mv "$tmp_pkg" "$pkg"; then
+              warn "npm: remplacement de $pkg impossible; fichiers laisses inchanges."
+              rm -f "$tmp_pkg" "$tmp_lock" "$backup"
+              rm -rf "$tmp"
+              return 0
+            fi
+            if ! mv "$tmp_lock" "$lock"; then
+              if mv "$backup" "$pkg"; then
+                rm -f "$backup"
+                warn "npm: remplacement de $lock impossible; $pkg restaure, fichiers laisses inchanges."
+              else
+                warn "npm: remplacement de $lock impossible apres $pkg; restauration de $pkg impossible, sauvegarde conservee dans $backup."
+              fi
+              rm -f "$tmp_pkg" "$tmp_lock"
+              rm -rf "$tmp"
+              return 0
+            fi
+            rm -f "$backup"
+            rm -rf "$tmp"
+            [ "$p_want" = "$p_cur" ] || add_move "Playwright" "$p_cur" "$p_want"
+            [ "$x_want" = "$x_cur" ] || add_move "PptxGenJS" "$x_cur" "$x_want"
+          }
+
+          refresh_node || warn "Node: rafraichissement interrompu; epingle laissee telle quelle."
+          refresh_shellcheck || warn "ShellCheck: rafraichissement interrompu; epingle laissee telle quelle."
+          refresh_npm || warn "npm: rafraichissement interrompu; epingles laissees telles quelles."
+
+          echo "moved=${moved}" >> "$GITHUB_OUTPUT"
+          if [ -n "$moved" ]; then
+            echo "Pins refreshed: ${moved}"
+          else
+            echo "No pin moved."
+          fi
+
       - name: Bump patch version
         id: bump
+        env:
+          PINS_MOVED: ${{ steps.pins.outputs.moved }}
         run: |
+          set -euo pipefail
           primary="opencode_vscode/config.yaml"
           secondary="opencode_vscode_ro/config.yaml"
           tertiary="opencode_vscode_famille/config.yaml"
@@ -55,7 +371,10 @@ jobs:
           next="${major}.${minor}.$((patch + 1))"
 
           for file in "$primary" "$secondary" "$tertiary"; do
-            sed -i "s/^version:[[:space:]]*\"${current}\"$/version: \"${next}\"/" "$file"
+            if ! sed -i "s/^version:[[:space:]]*\"${current}\"$/version: \"${next}\"/" "$file"; then
+              echo "::error::Could not bump the version in $file"
+              exit 1
+            fi
           done
 
           # Lint requires the Assist component version to equal the app version.
@@ -66,20 +385,53 @@ jobs:
             echo "::error::Missing $manifest"
             exit 1
           fi
-          jq --arg v "$next" '.version = $v' "$manifest" > "$manifest.new"
-          mv "$manifest.new" "$manifest"
+          tmp_manifest="${manifest}.tmp"
+          if ! jq --arg v "$next" '.version = $v' "$manifest" > "$tmp_manifest"; then
+            echo "::error::Could not rewrite $manifest"
+            rm -f "$tmp_manifest"
+            exit 1
+          fi
+          if ! jq -e . "$tmp_manifest" >/dev/null; then
+            echo "::error::Invalid JSON produced for $manifest"
+            rm -f "$tmp_manifest"
+            exit 1
+          fi
+          if [ "$(jq -r '.version // empty' "$tmp_manifest")" != "$next" ]; then
+            echo "::error::$manifest does not carry ${next} after rewrite"
+            rm -f "$tmp_manifest"
+            exit 1
+          fi
+          if ! mv "$tmp_manifest" "$manifest"; then
+            echo "::error::Could not replace $manifest"
+            rm -f "$tmp_manifest"
+            exit 1
+          fi
 
           # La release creee par la CI lit sa section dans CHANGELOG.md : sans
           # entree, les notes seraient vides. On en ajoute une, generique.
           if ! grep -q "^## ${next}$" CHANGELOG.md; then
-            awk -v v="$next" 'NR==1 { print; print ""; print "## " v; print "";
-                               print "- Monthly refresh: image rebuilt from the Debian base and current packages. ADR: 0016."; next }
-                              { print }' CHANGELOG.md > CHANGELOG.md.new
-            mv CHANGELOG.md.new CHANGELOG.md
+            if ! awk -v v="$next" -v moved="${PINS_MOVED:-}" '
+              NR==1 { print; print ""; print "## " v; print "";
+                      print "- Monthly refresh: base image pinned to the digest resolved at build, apt packages reinstalled, library pins refreshed, rebuilt. ADR: 0016, 0070.";
+                      if (moved != "") print "- Pins refreshed: " moved ".";
+                      next }
+              { print }' CHANGELOG.md > CHANGELOG.md.new; then
+              echo "::error::Could not write the CHANGELOG section"
+              rm -f CHANGELOG.md.new
+              exit 1
+            fi
+            if ! mv CHANGELOG.md.new CHANGELOG.md; then
+              echo "::error::Could not replace CHANGELOG.md"
+              rm -f CHANGELOG.md.new
+              exit 1
+            fi
           fi
-          cp CHANGELOG.md opencode_vscode/CHANGELOG.md
-          cp CHANGELOG.md opencode_vscode_ro/CHANGELOG.md
-          cp CHANGELOG.md opencode_vscode_famille/CHANGELOG.md
+          for file in opencode_vscode/CHANGELOG.md opencode_vscode_ro/CHANGELOG.md opencode_vscode_famille/CHANGELOG.md; do
+            if ! cp CHANGELOG.md "$file"; then
+              echo "::error::Could not copy CHANGELOG.md to $file"
+              exit 1
+            fi
+          done
 
           echo "next=${next}" >> "$GITHUB_OUTPUT"
 
@@ -93,6 +445,8 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add opencode_vscode/config.yaml opencode_vscode_ro/config.yaml opencode_vscode_famille/config.yaml \
+                  opencode_vscode/Dockerfile opencode_vscode/package.json opencode_vscode/package-lock.json \
+                  .github/workflows/lint.yml \
                   CHANGELOG.md opencode_vscode/CHANGELOG.md opencode_vscode_ro/CHANGELOG.md opencode_vscode_famille/CHANGELOG.md \
                   integrations/opencode_assist/manifest.json
           if git diff --cached --quiet; then
@@ -124,7 +478,7 @@ jobs:
           if [ -z "$number" ]; then
             gh pr create --base main --head "$BRANCH" \
               --title "chore: monthly refresh ${VERSION}" \
-              --body "Monthly refresh: image rebuilt from the Debian base and current packages. Applies ADR-0016: the bump travels through a pull request so the required status checks report before it reaches main; the CHANGELOG section cites the record." >/dev/null
+              --body "Monthly refresh: base image pinned to the digest resolved at build, apt packages and library pins refreshed, image rebuilt. Applies ADR-0016 and ADR-0070: the bump travels through a pull request so the required status checks report before it reaches main; the CHANGELOG section cites the records." >/dev/null
             number="$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
           fi
           if [ -z "$number" ]; then
