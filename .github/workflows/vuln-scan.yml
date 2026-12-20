@@ -1,11 +1,15 @@
 name: Vulnerability scan
 
 # Weekly scan of the published images (ADR-0070). It fails on a fixable HIGH or
-# CRITICAL vulnerability and never patches anything. The GitHub scheduler on
-# this repository is best effort (Q-16 of the workspace memory): the OpenCode
-# automation "github-scan" dispatches it through /etc/github-fallback.sh when no
-# run exists since the latest Thursday (ADR-0071); workflow_dispatch remains the
-# manual path and a duplicate scan is harmless.
+# CRITICAL vulnerability and never patches anything. The only exemptions come
+# from ./.trivyignore.yaml in the repository checkout (ADR-0074): the 28 Go
+# findings on usr/bin/tempio, a binary shipped by the Home Assistant base image,
+# time-limited to 2027-03-31; everything else stays blocking. The GitHub
+# scheduler on this repository is best effort (Q-16 of the workspace memory):
+# the OpenCode automation "github-scan" dispatches it through
+# /etc/github-fallback.sh when no run exists since the latest Thursday
+# (ADR-0071); workflow_dispatch remains the manual path and a duplicate scan is
+# harmless.
 
 on:
   schedule:
@@ -93,7 +97,9 @@ jobs:
           }
 
           # --image-src remote avoids the local Docker daemon. --ignore-unfixed
-          # reports only vulnerabilities with a fixed release; --exit-code 2
+          # reports only vulnerabilities with a fixed release; --ignorefile
+          # applies the repository ./.trivyignore.yaml (28 tempio CVEs only,
+          # ADR-0074), so every other finding stays blocking; --exit-code 2
           # distinguishes "vulnerabilities found" (2) from a scan/runtime error
           # (any other non-zero code). Nothing is patched.
           while read -r arch platform; do
@@ -116,6 +122,7 @@ jobs:
               --platform "$platform" \
               --scanners vuln \
               --ignore-unfixed \
+              --ignorefile ./.trivyignore.yaml \
               --severity HIGH,CRITICAL \
               --exit-code 2 \
               --no-progress \

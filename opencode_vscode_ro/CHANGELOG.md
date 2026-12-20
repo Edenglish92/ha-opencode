@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.14.11
+
+- **Vulnerability triage after the first Trivy scan (ADR-0074)**: the weekly
+  scan of image 0.14.9 (run `50683182510`) failed on 81 fixable
+  HIGH/CRITICAL findings per architecture — 18 Debian packages, 35 npm
+  node-pkg entries and 28 Go findings in `usr/bin/tempio`.
+  - Debian: both apt blocks export `DEBIAN_FRONTEND=noninteractive` at the top
+    of their `RUN` (`opencode_vscode/Dockerfile:19-31,37-43`), and the first
+    runs `apt-get -y upgrade` before installing packages, amending ADR-0014;
+    the attested SPDX SBOM (`build.yml:188-194`) records the installed
+    packages, while the provenance predicate (`build.yml:196-234`) records
+    only the commit, version, architecture and base digest.
+  - npm/node-pkg: Node extraction, `npm ci`, Chromium, the build check and
+    the removal now share one `RUN` (`opencode_vscode/Dockerfile:109-145`):
+    `/usr/local/lib/node_modules/npm`, `/usr/local/bin/npm` and
+    `/usr/local/bin/npx` are deleted before the layer is committed (`:140`),
+    `corepack` is kept, and the build asserts `command -v npm`/`npx` fail
+    (`:141`) while `node --version` and the playwright/pptxgenjs imports still
+    work (`:142-143`). No runtime component used npm, and no published npm
+    embeds `tar` ≥ 7.5.24.
+  - tempio: `.trivyignore.yaml` lists the 28 Go identifiers for
+    `usr/bin/tempio` only, with `expired_at: 2027-03-31`, and
+    `.github/workflows/vuln-scan.yml:125` passes it with
+    `--ignorefile ./.trivyignore.yaml`; every other finding stays blocking.
+  - `scripts/check-writer-agents.sh:722-775` asserts the apt blocks, the
+    same-RUN npm removal after `npm ci` and the npm/npx absence controls
+    statically. ADR: 0014, 0074.
+
 ## 0.14.10
 
 - **Robot merges dispatch Build after a green Lint** (ADR-0073): the monthly

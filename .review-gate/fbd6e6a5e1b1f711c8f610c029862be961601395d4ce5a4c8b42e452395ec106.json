@@ -1,0 +1,32 @@
+{
+  "verdict": "PASS",
+  "hash": "fbd6e6a5e1b1f711c8f610c029862be961601395d4ce5a4c8b42e452395ec106",
+  "session": "ses_d6a76d3d2ffePfh8id7GAURCEA",
+  "agent": "reviewer",
+  "created_at": "2026-12-20T22:24:47Z",
+  "findings": "**Mineur** — `docs/adr/0070-component-update-policy.md:95` (delta `review-gate-delta.Q9UFnf`) : la doc cite le cron `41 5 * * 4` à `vuln-scan.yml:18` ; le hunk 1 n'ajoute que 4 lignes avant `on:`, donc `schedule:` est en ligne 15 et le cron en ligne 16.\nLe même décalage (+2) affecte la référence `vuln-scan.yml:29-30` à la ligne 97 (les lignes 23-24 d'origine deviennent 27-28, pas 29-30). Référence fausse, sans effet sur l'exécution.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    ".github/workflows/vuln-scan.yml": "4d1d8724b36e54c35f5093a19a50b3a1f662f34e",
+    ".trivyignore.yaml": "b466b1db6910a5fa2d06b2682c4770b99137ae98",
+    "CHANGELOG.md": "87dfd17d938ca0fdde8b9d51b55a655989bfe404",
+    "README.md": "e678c404863af7c5d822198d8eb9732f14d33bb3",
+    "docs/adr/0014-update-policy.md": "48afef9d03b548352d44eeb01264fb2a4d2e5aec",
+    "docs/adr/0046-playwright-agent-and-image.md": "1441b0a34e0e8c4ace575ff9194a20c69e967df3",
+    "docs/adr/0070-component-update-policy.md": "302480d22c331b252c2a239a0925f5ea9997ce79",
+    "docs/adr/0072-image-size-override.md": "049f2a694cd88c3d4055233a0859809ceadd9f5b",
+    "docs/adr/0074-vulnerability-triage-apt-npm-tempio.md": "976a4a3f16697532d285f4c669d7755c41b2dd49",
+    "docs/adr/README.md": "598c87ad4ea1e2f0ae446436a23f3795d7c1a797",
+    "integrations/opencode_assist/manifest.json": "cf2fb0287ee288359d477997b70bd9236d8342c9",
+    "opencode_vscode/CHANGELOG.md": "87dfd17d938ca0fdde8b9d51b55a655989bfe404",
+    "opencode_vscode/DOCS.md": "b8bcfb8183a29bf36e06aa3497a1566838d40980",
+    "opencode_vscode/Dockerfile": "9cbabef96a884797cc3a8e2a27c569389600d98b",
+    "opencode_vscode/config.yaml": "42e7ebbfa6f86071a7a1bee1c13dbc18921c63ae",
+    "opencode_vscode_famille/CHANGELOG.md": "87dfd17d938ca0fdde8b9d51b55a655989bfe404",
+    "opencode_vscode_famille/DOCS.md": "fee873ecbe93ab6be7a7aa6621b5988792b327be",
+    "opencode_vscode_famille/config.yaml": "95a988b760f786d20b4db6e011b86b963a26069b",
+    "opencode_vscode_ro/CHANGELOG.md": "87dfd17d938ca0fdde8b9d51b55a655989bfe404",
+    "opencode_vscode_ro/DOCS.md": "98797495ac353a4f51ff4ed12fef590f2e07fbe5",
+    "opencode_vscode_ro/config.yaml": "0da2370b99d6586a849dd076d1feec74b54f1ecf",
+    "scripts/check-writer-agents.sh": "a28d19b5b1d17fa631c3a246697ff5793e64e023"
+  }
+}

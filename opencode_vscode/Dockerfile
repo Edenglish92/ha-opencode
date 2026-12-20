@@ -10,8 +10,15 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ARG BUILD_VERSION="inconnue"
 RUN printf '%s\n' "${BUILD_VERSION}" > /app.version
 
-# hadolint ignore=DL3008
-RUN apt-get update \
+# Mise a jour des paquets Debian de base avant les installations (ADR-0074,
+# amende ADR-0014) : les correctifs publies dans bookworm / bookworm-security
+# apres l'image de base sont pris au build. Le SBOM SPDX atteste enregistre les
+# paquets installes ; la provenance ne porte que commit, version, arch et base.
+# DL3005 : apt-get upgrade est voulu (ADR-0074) ; DL3008 : versions non epinglees.
+# hadolint ignore=DL3005,DL3008
+RUN export DEBIAN_FRONTEND=noninteractive \
+    && apt-get update \
+    && apt-get -y upgrade \
     && apt-get install -y --no-install-recommends \
         bash \
         ca-certificates \
@@ -27,7 +34,8 @@ RUN apt-get update \
 # police de base pour les captures PDF/PPTX/ODP (ADR-0047). hadolint: versions
 # non epinglees, voulues (paquets Debian bookworm de l'image de base).
 # hadolint ignore=DL3008
-RUN apt-get update \
+RUN export DEBIAN_FRONTEND=noninteractive \
+    && apt-get update \
     && apt-get install -y --no-install-recommends \
         fonts-dejavu-core \
         libreoffice-impress \
@@ -78,6 +86,26 @@ RUN set -eux; \
 ARG NODE_VERSION=22.24.0
 ARG NODE_SHA256_AMD64=d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2
 ARG NODE_SHA256_AARCH64=2c80687029b236cb3db838be270e061391b6cee0bf32ac9aa303a3f15c405152
+#
+# Playwright et PptxGenJS sont epingles dans opencode_vscode/package.json et
+# package-lock.json (versions exactes et integralite des archives) et installes
+# par `npm ci`. Chromium et ses dependances systeme sont ajoutes dans l'image.
+# Navigateurs sous /opt/ms-playwright (PLAYWRIGHT_BROWSERS_PATH, pose par le
+# wrapper /etc/playwright-capture.sh) ; module resolu depuis /share/opencode/...
+# par un lien /node_modules -> /opt/playwright/node_modules. La verification
+# de build part de /tmp (hors /share) et echoue si playwright, PptxGenJS ou
+# Chromium manquent ; elle genere aussi une diapositive texte + image PNG
+# base64 pour couvrir le chemin image (celui qu'un futur pptxgenjs pourrait
+# faire passer par image-size, ADR-0072).
+#
+# Un seul RUN porte l'extraction de Node, `npm ci`, Chromium, la verification
+# et le retrait de npm/npx (ADR-0074) : crees puis supprimes avant le commit de
+# la couche, les fichiers npm n'existent dans aucune couche de l'image finale.
+# corepack est conserve. La verification s'execute apres le retrait et exige
+# que `command -v npm` et `command -v npx` echouent, avec node et les imports
+# playwright/pptxgenjs toujours fonctionnels.
+COPY package.json package-lock.json /opt/playwright/
+# hadolint ignore=DL3008
 RUN set -eux; \
     case "${BUILD_ARCH}" in \
         amd64) node_arch="x64"; node_sha256="${NODE_SHA256_AMD64}" ;; \
@@ -90,21 +118,7 @@ RUN set -eux; \
     echo "${node_sha256}  ${node_archive}" | sha256sum -c -; \
     tar -xJf "${node_archive}" -C /usr/local --strip-components=1; \
     rm -f "${node_archive}"; \
-    node --version; npm --version
-
-# Playwright et PptxGenJS sont epingles dans opencode_vscode/package.json et
-# package-lock.json (versions exactes et integralite des archives) et installes
-# par `npm ci`. Chromium et ses dependances systeme sont ajoutes dans l'image.
-# Navigateurs sous /opt/ms-playwright (PLAYWRIGHT_BROWSERS_PATH, pose par le
-# wrapper /etc/playwright-capture.sh) ; module resolu depuis /share/opencode/...
-# par un lien /node_modules -> /opt/playwright/node_modules. La verification
-# de build part de /tmp (hors /share) et echoue si playwright, PptxGenJS ou
-# Chromium manquent ; elle genere aussi une diapositive texte + image PNG
-# base64 pour couvrir le chemin image (celui qu'un futur pptxgenjs pourrait
-# faire passer par image-size, ADR-0072).
-COPY package.json package-lock.json /opt/playwright/
-# hadolint ignore=DL3008
-RUN set -eux; \
+    node --version; npm --version; \
     npm ci --prefix /opt/playwright --no-audit --no-fund; \
     PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright /opt/playwright/node_modules/.bin/playwright install --with-deps chromium; \
     rm -rf /var/lib/apt/lists/* /root/.npm /root/.cache; \
@@ -123,6 +137,9 @@ RUN set -eux; \
       "if (!fs.existsSync('/tmp/check-pptxgenjs.pptx') || fs.statSync('/tmp/check-pptxgenjs.pptx').size === 0) { console.error('pptxgenjs: fichier vide'); process.exit(1); }" \
       "console.log('playwright OK; chromium ' + p + '; pptxgenjs OK');" \
       > /tmp/check-playwright.mjs; \
+    rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx; \
+    if command -v npm >/dev/null 2>&1 || command -v npx >/dev/null 2>&1; then echo "npm ou npx encore present" >&2; exit 1; fi; \
+    node --version; \
     PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright node /tmp/check-playwright.mjs; \
     /opt/playwright/node_modules/.bin/playwright --version; \
     rm -f /tmp/check-playwright.mjs /tmp/check-pptxgenjs.pptx

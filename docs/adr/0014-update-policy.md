@@ -5,6 +5,18 @@
 - Release: 0.8.x
 - Supersedes: — · Superseded by: —
 
+Amendment (ADR-0074): the first apt block of the Dockerfile now exports
+`DEBIAN_FRONTEND=noninteractive` and runs `apt-get -y upgrade` before installing
+packages (`opencode_vscode/Dockerfile:19-31`; the second apt block exports the
+same variable at `:37-43`), so base apt packages receive the security fixes
+published in Debian bookworm / bookworm-security at build time. The attested
+SPDX SBOM (`build.yml:188-194`) records the installed packages; the provenance
+predicate (`build.yml:196-234`) records only the commit, version, architecture
+and base digest, no apt package version. The monthly refresh bounds the drift.
+The "follow the base; no `apt-get upgrade`" row and the matching rejected
+alternative in this record are superseded on this point; the rest of this
+record stands.
+
 ## Context
 
 The app ships several moving parts: a Debian base, apt packages, the VS Code
