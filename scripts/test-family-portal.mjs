@@ -19,6 +19,7 @@ import {
   DEFAULT_TASK_TIMEOUT_MS,
   DEFAULT_HISTORY_TIMEOUT_MS,
   DEFAULT_HISTORY_REFRESH_MS,
+  DEFAULT_WAIT_SLICE_MS,
 } from '../opencode_vscode/family-portal.mjs';
 
 const ADMIN_PASSWORD = 'admin-portal-password-123456';
@@ -70,6 +71,7 @@ async function startFakeOpencode() {
     requests: [],
     waitDelayMs: 0,
     waitGate: null,
+    waitHandler: null,
     promptHandler: null,
     sessionInfo: null,
     messageData: null,
@@ -147,6 +149,14 @@ async function startFakeOpencode() {
     const waitMatch = url.pathname.match(/^\/api\/experimental\/session\/([^/]+)\/wait$/);
     if (req.method === 'POST' && waitMatch) {
       if (fake.waitGate) await fake.waitGate;
+      if (fake.waitHandler) {
+        const outcome = await fake.waitHandler(waitMatch[1], record, fake);
+        if (outcome) {
+          if (outcome.delay) await new Promise((r) => setTimeout(r, outcome.delay));
+          send(outcome.status ?? 200, outcome.body ?? {});
+          return;
+        }
+      }
       if (fake.waitDelayMs > 0) {
         await new Promise((r) => setTimeout(r, fake.waitDelayMs));
       }
@@ -640,6 +650,16 @@ async function renameThread(client, threadId, title, opts = {}) {
 
 async function getThreadState(client, threadId) {
   return client.get(`/api/me/threads/${encodeURIComponent(threadId)}/state`);
+}
+
+async function refreshThread(client, threadId, opts = {}) {
+  const csrf = opts.csrf === undefined ? await pageCsrf(client) : opts.csrf;
+  return client.post(`/api/me/threads/${encodeURIComponent(threadId)}/refresh`, {
+    json: opts.json ?? {},
+    csrf: csrf === null ? '' : csrf,
+    origin: opts.origin,
+    headers: opts.headers,
+  });
 }
 
 async function waitForThreadState(
@@ -5723,6 +5743,346 @@ test('UI phase 1 : /app moderne, themes, Markdown statique, CSP et manifest sync
       assert.ok(page.text.includes('data-accent-option="violet"'), `accents sur ${pagePath}`);
     }
   } finally {
+    await harness.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 21. Attente d'un tour long par tranches et rafraichissement force
+// ---------------------------------------------------------------------------
+
+test('discussions : tour long attendu par tranches de /wait sans repeter le prompt', async () => {
+  assert.equal(DEFAULT_WAIT_SLICE_MS, 120000, 'tranche par defaut 120 s');
+  const harness = await startPortal({
+    portal: { taskTimeoutMs: 5000, waitSliceMs: 80 },
+  });
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    harness.fake.messageData = [
+      { type: 'assistant', content: [{ type: 'text', text: 'Tour long termine' }] },
+      { type: 'user', content: [{ type: 'text', text: 'Travail long' }] },
+    ];
+    const thread = (await createThread(lea)).data.thread;
+    let waitCalls = 0;
+    harness.fake.waitHandler = async () => {
+      waitCalls += 1;
+      if (waitCalls === 1) {
+        // Premiere tranche : le serveur repond apres l'expiration du client.
+        return { delay: 500, status: 200, body: {} };
+      }
+      return { status: 200, body: {} };
+    };
+    assert.equal((await sendThreadMessage(lea, thread.id, 'Travail long')).status, 202);
+    const done = await waitForThreadState(lea, thread.id, undefined, 4000);
+    assert.equal(done.busy, false);
+    assert.equal(done.recovering, false);
+    assert.equal(done.lastError, null, 'aucun lastError apres tranches');
+    assert.equal(done.messages[1].role, 'assistant');
+    assert.equal(done.messages[1].text, 'Tour long termine');
+    const waits = harness.fake.requests.filter(
+      (r) => r.method === 'POST' && /\/wait$/.test(r.path),
+    );
+    assert.ok(waits.length >= 2, `au moins deux appels /wait (recu ${waits.length})`);
+    const prompts = harness.fake.requests.filter(
+      (r) => r.method === 'POST' && /\/prompt$/.test(r.path),
+    );
+    assert.equal(prompts.length, 1, 'un seul POST /prompt');
+  } finally {
+    await harness.close();
+  }
+});
+
+test('OpenCode : un rejet fetch TypeError cause HeadersTimeoutError est classe timeout, pas injoignable', async () => {
+  const harness = await startPortal({ portal: { taskTimeoutMs: 3000 } });
+  const originalFetch = globalThis.fetch;
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    harness.fake.messageData = [];
+    const thread = (await createThread(lea)).data.thread;
+    globalThis.fetch = async (url, init) => {
+      if (typeof url === 'string' && /\/prompt$/.test(url)) {
+        const err = new TypeError('fetch failed');
+        err.cause = new Error('Headers Timeout Error');
+        err.cause.name = 'HeadersTimeoutError'; throw err;
+      }
+      return originalFetch(url, init);
+    };
+    assert.equal((await sendThreadMessage(lea, thread.id, 'Headers trop lent')).status, 202);
+    const failed = await waitForThreadState(lea, thread.id, undefined, 4000);
+    assert.equal(failed.busy, false);
+    assert.match(failed.lastError, /plus de temps/);
+    assert.doesNotMatch(failed.lastError, /injoignable/);
+    assert.equal(failed.recovering, true, 'timeout marque le fil en reprise');
+  } finally {
+    globalThis.fetch = originalFetch;
+    await harness.close();
+  }
+});
+
+test('rafraichissement : 401 sans session, 403 CSRF/Origin, 404 fil d un autre compte', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    assert.equal(
+      (await adminCreateMember(admin, 'tom', 'tom-password-12345', 'Tom')).status,
+      303,
+    );
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const tom = makeClient(harness.baseUrl);
+    await loginAndEnroll(tom, 'tom', 'tom-password-12345', harness.clock.time);
+    harness.fake.messageData = [];
+    const thread = (await createThread(lea)).data.thread;
+
+    const anon = makeClient(harness.baseUrl);
+    const noSession = await anon.post(
+      `/api/me/threads/${encodeURIComponent(thread.id)}/refresh`,
+      { json: {}, csrf: 'jeton-quelconque' },
+    );
+    assert.equal(noSession.status, 401);
+
+    assert.equal((await refreshThread(lea, thread.id, { csrf: null })).status, 403);
+    assert.equal((await refreshThread(lea, thread.id, { csrf: 'mauvais-jeton' })).status, 403);
+    assert.equal((await refreshThread(lea, thread.id, { origin: null })).status, 403);
+    assert.equal(
+      (await refreshThread(lea, thread.id, { origin: 'http://evil.example' })).status,
+      403,
+    );
+
+    const foreign = await refreshThread(tom, thread.id);
+    assert.equal(foreign.status, 404);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('rafraichissement : fil user seul + injoignable puis [user, assistant] sans nouveau prompt', async () => {
+  const harness = await startPortal({ portal: { taskTimeoutMs: 2000 } });
+  const originalFetch = globalThis.fetch;
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    harness.fake.messageData = [];
+    const thread = (await createThread(lea)).data.thread;
+    globalThis.fetch = async (url, init) => {
+      if (typeof url === 'string' && /\/wait$/.test(url)) {
+        throw new TypeError('fetch failed');
+      }
+      return originalFetch(url, init);
+    };
+    assert.equal((await sendThreadMessage(lea, thread.id, 'Question perdue')).status, 202);
+    const failed = await waitForThreadState(lea, thread.id, undefined, 4000);
+    assert.equal(failed.busy, false);
+    assert.match(failed.lastError, /injoignable/);
+    globalThis.fetch = originalFetch;
+
+    const countPrompts = () =>
+      harness.fake.requests.filter((r) => r.method === 'POST' && /\/prompt$/.test(r.path))
+        .length;
+    const promptsBefore = countPrompts();
+    harness.fake.messageData = [
+      { type: 'assistant', content: [{ type: 'text', text: 'Reponse retrouvee' }] },
+      { type: 'user', content: [{ type: 'text', text: 'Question perdue' }] },
+    ];
+    const refreshed = await refreshThread(lea, thread.id);
+    assert.equal(refreshed.status, 200);
+    assert.equal(refreshed.data.ok, true);
+    assert.equal(refreshed.data.threadId, thread.id);
+    assert.equal(refreshed.data.title, 'Question perdue');
+    assert.equal(refreshed.data.displayName, 'Lea');
+    assert.equal(refreshed.data.role, 'member');
+    assert.equal(refreshed.data.busy, false);
+    assert.equal(refreshed.data.recovering, false);
+    assert.equal(refreshed.data.lastError, null);
+    assert.equal(refreshed.data.historyUnavailable, false);
+    assert.deepEqual(refreshed.data.messages, [
+      { role: 'user', text: 'Question perdue' },
+      { role: 'assistant', text: 'Reponse retrouvee' },
+    ]);
+    assert.equal(countPrompts(), promptsBefore, 'aucun POST /prompt au rafraichissement');
+  } finally {
+    globalThis.fetch = originalFetch;
+    await harness.close();
+  }
+});
+
+test('rafraichissement : sonde session occupee puis au repos sans reponse assistant', async () => {
+  const harness = await startPortal({
+    portal: { taskTimeoutMs: 250, historyRefreshMs: 10000 },
+  });
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    harness.fake.messageData = [
+      { type: 'user', content: [{ type: 'text', text: 'Travail lent' }] },
+    ];
+    const thread = (await createThread(lea)).data.thread;
+    harness.fake.promptHandler = async () => ({ delay: 400, status: 200, body: {} });
+    assert.equal((await sendThreadMessage(lea, thread.id, 'Travail lent')).status, 202);
+    const timedOut = await waitForThreadState(lea, thread.id, undefined, 4000);
+    assert.equal(timedOut.recovering, true);
+    assert.match(timedOut.lastError, /plus de temps/);
+    harness.fake.promptHandler = null;
+    const countPrompts = () =>
+      harness.fake.requests.filter((r) => r.method === 'POST' && /\/prompt$/.test(r.path))
+        .length;
+    const promptsBefore = countPrompts();
+
+    // Session occupee : la reponse viendra, la reprise reprend sans erreur.
+    harness.fake.sessionInfo = (sessionId) => ({
+      id: sessionId,
+      time: { busy: 2000, idle: 1000 },
+    });
+    const busyRefresh = await refreshThread(lea, thread.id);
+    assert.equal(busyRefresh.status, 200);
+    assert.equal(busyRefresh.data.recovering, true);
+    assert.equal(busyRefresh.data.lastError, null);
+    assert.equal(busyRefresh.data.messages.length, 1);
+    assert.equal(busyRefresh.data.messages[0].text, 'Travail lent');
+    assert.equal(countPrompts(), promptsBefore, 'aucun POST /prompt');
+
+    // Session au repos sans reponse assistant : avertissement conclu une fois.
+    harness.fake.sessionInfo = (sessionId) => ({
+      id: sessionId,
+      time: { busy: 1000, idle: 2000 },
+    });
+    const restRefresh = await refreshThread(lea, thread.id);
+    assert.equal(restRefresh.status, 200);
+    assert.equal(restRefresh.data.recovering, false);
+    assert.match(restRefresh.data.lastError, /s'est arrêté sans répondre/);
+    assert.match(restRefresh.data.lastError, /Reformulez ou simplifiez la demande/);
+    assert.equal(restRefresh.data.messages.length, 1);
+    assert.equal(countPrompts(), promptsBefore, 'aucun POST /prompt');
+  } finally {
+    await harness.close();
+  }
+});
+
+test('rafraichissement : fil localement occupe renvoie l etat sans hydrater', async () => {
+  const harness = await startPortal({ portal: { taskTimeoutMs: 5000 } });
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    harness.fake.messageData = [];
+    const thread = (await createThread(lea)).data.thread;
+    harness.fake.promptHandler = async () => ({ delay: 300, status: 200, body: {} });
+    let releaseWait;
+    harness.fake.waitGate = new Promise((resolve) => {
+      releaseWait = resolve;
+    });
+    assert.equal((await sendThreadMessage(lea, thread.id, 'En cours')).status, 202);
+    const countOpenCodeReads = () =>
+      harness.fake.requests.filter(
+        (r) =>
+          r.method === 'GET' &&
+          (/\/message$/.test(r.path) || /^\/api\/session\/ses_test_\d+$/.test(r.path)),
+      ).length;
+    const readsBefore = countOpenCodeReads();
+    const refreshed = await refreshThread(lea, thread.id);
+    assert.equal(refreshed.status, 200);
+    assert.equal(refreshed.data.busy, true);
+    assert.equal(refreshed.data.messages.length, 1);
+    assert.equal(refreshed.data.messages[0].text, 'En cours');
+    assert.equal(
+      countOpenCodeReads(),
+      readsBefore,
+      'aucune sonde ni lecture OpenCode pendant un fil occupe',
+    );
+    releaseWait();
+    harness.fake.waitGate = null;
+    const done = await waitForThreadState(lea, thread.id, undefined, 4000);
+    assert.equal(done.busy, false);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('coque /app : bouton Rafraichir, app.js appelle /refresh sans innerHTML', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    harness.fake.messageData = [];
+    const thread = (await createThread(lea)).data.thread;
+    const app = await lea.get(`/app?thread=${encodeURIComponent(thread.id)}`);
+    assert.equal(app.status, 200);
+    assert.ok(app.text.includes('id="refresh-btn"'), 'bouton refresh-btn present');
+    assert.ok(
+      app.text.includes('aria-label="Rafraîchir la discussion"'),
+      'aria-label du bouton Rafraichir',
+    );
+    assert.ok(/id="refresh-btn"[^>]*>\s*<svg/.test(app.text), 'icone SVG inline dans le bouton');
+    assert.ok(!/<script(?![^>]*\bsrc=)[^>]*>/i.test(app.text), 'aucun script inline');
+    assert.ok(!/\son[a-z]+\s*=\s*["']/i.test(app.text), 'aucun attribut evenement inline');
+
+    const js = await lea.get('/static/app.js');
+    assert.equal(js.status, 200);
+    assert.ok(!js.text.includes('innerHTML'), 'aucun innerHTML dans app.js');
+    assert.ok(js.text.includes('/refresh'), 'app.js appelle la route /refresh');
+    assert.ok(js.text.includes('Discussion actualisée.'));
+    assert.ok(js.text.includes('refresh-btn'));
+    assert.ok(!/<script/i.test(js.text), 'pas de balise script injectee dans app.js');
+  } finally {
+    await harness.close();
+  }
+});
+
+test('OpenCode : une lecture response.text en BodyTimeoutError est classe timeout', async () => {
+  const harness = await startPortal({ portal: { taskTimeoutMs: 3000 } });
+  const originalFetch = globalThis.fetch;
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    harness.fake.messageData = [];
+    const thread = (await createThread(lea)).data.thread;
+    globalThis.fetch = async (url, init) => {
+      if (typeof url === 'string' && /\/prompt$/.test(url)) {
+        return {
+          status: 200,
+          ok: true,
+          async text() {
+            const err = new TypeError('fetch failed');
+            err.cause = new Error('Body Timeout Error');
+            err.cause.name = 'BodyTimeoutError';
+            throw err;
+          },
+        };
+      }
+      return originalFetch(url, init);
+    };
+    assert.equal((await sendThreadMessage(lea, thread.id, 'Corps trop lent')).status, 202);
+    const failed = await waitForThreadState(lea, thread.id, undefined, 4000);
+    assert.equal(failed.busy, false);
+    assert.match(failed.lastError, /plus de temps/);
+    assert.doesNotMatch(failed.lastError, /injoignable/);
+    assert.equal(failed.recovering, true, 'timeout de lecture marque le fil en reprise');
+  } finally {
+    globalThis.fetch = originalFetch;
     await harness.close();
   }
 });

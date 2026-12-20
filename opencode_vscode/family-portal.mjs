@@ -36,6 +36,11 @@ export const DEFAULT_TASK_TIMEOUT_MS = 600000;
 // Hydratation de l'historique : delai court et memoire par fil.
 export const DEFAULT_HISTORY_TIMEOUT_MS = 4000;
 export const DEFAULT_HISTORY_REFRESH_MS = 10000;
+// Attente d'un tour OpenCode : le long-poll /wait est decoupe en tranches
+// sous le headersTimeout par defaut de Node/undici (300 s), sinon fetch
+// rejette avant la fin d'un tour long et le fil est classe injoignable.
+export const DEFAULT_WAIT_SLICE_MS = 120000;
+const MAX_WAIT_SLICE_MS = 240000;
 const MIN_PORT = 1024;
 const MAX_PORT = 65535;
 const RESERVED_USERNAMES = new Set(['__proto__', 'prototype', 'constructor']);
@@ -637,6 +642,8 @@ const ICONS = {
   send: '<path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/>',
   copy:
     '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/>',
+  refresh:
+    '<path d="M23 4v6h-6"/><path d="M1 20v-6h6"/><path d="M3.51 9a9 9 0 0114.85-3.36L23 10"/><path d="M1 14l4.64 4.36A9 9 0 0020.49 15"/>',
 };
 
 function svgIcon(name, size = 18) {
@@ -875,6 +882,7 @@ function renderAppPage({
 <div class="chat-title-wrap">
 <h2 id="thread-title" class="thread-title">${escapeHtml(currentTitle)}</h2>
 <button type="button" id="rename-thread" class="icon-btn" aria-label="Renommer la discussion" title="Renommer"${currentId ? '' : ' disabled'}>${svgIcon('pencil')}</button>
+<button type="button" id="refresh-btn" class="icon-btn" aria-label="Rafraîchir la discussion" title="Rafraîchir"${currentId ? '' : ' disabled'}>${svgIcon('refresh')}</button>
 </div>
 <span id="status" class="status" role="status">${statusText}</span>
 </header>
@@ -1494,6 +1502,13 @@ export function createPortal(options = {}) {
   // memoire par fil pour ne pas marteler OpenCode au polling.
   const historyTimeoutMs = isPositiveInt(options.historyTimeoutMs, DEFAULT_HISTORY_TIMEOUT_MS);
   const historyRefreshMs = isPositiveInt(options.historyRefreshMs, DEFAULT_HISTORY_REFRESH_MS);
+  // Tranche du long-poll /wait : valide finie > 0, plafonnee sous le
+  // headersTimeout de Node/undici (300 s).
+  const rawWaitSliceMs = Number(options.waitSliceMs);
+  const waitSliceMs =
+    Number.isFinite(rawWaitSliceMs) && rawWaitSliceMs > 0
+      ? Math.min(rawWaitSliceMs, MAX_WAIT_SLICE_MS)
+      : DEFAULT_WAIT_SLICE_MS;
   // Borne de la reprise quand l'etat "occupee" de la session reste
   // indeterminable (GET /api/session/<id> en erreur) : au-dela, on arrete
   // d'attendre et on affiche l'avertissement plutot qu'un attente infinie.
@@ -1947,8 +1962,17 @@ export function createPortal(options = {}) {
           body: payload,
           signal: controller.signal,
         });
-      } catch {
-        if (timedOut) throw new OpencodeError('timeout', 'Delai OpenCode depasse.');
+      } catch (err) {
+        // Un rejet de fetch pour delai (notre AbortController, le
+        // headersTimeout/bodyTimeout d'undici ou son enveloppe TypeError
+        // `err.cause`) est un timeout, jamais une indisponibilite.
+        const errName = err && typeof err.name === 'string' ? err.name : '';
+        const causeName = err && err.cause && typeof err.cause.name === 'string' ? err.cause.name : '';
+        const fetchTimedOut =
+          timedOut ||
+          isTimeoutErrorName(errName) ||
+          isTimeoutErrorName(causeName);
+        if (fetchTimedOut) throw new OpencodeError('timeout', 'Delai OpenCode depasse.');
         throw new OpencodeError('unavailable', 'Serveur OpenCode injoignable.');
       }
       if (response.status === 401) {
@@ -1967,8 +1991,8 @@ export function createPortal(options = {}) {
       let text;
       try {
         text = await response.text();
-      } catch {
-        if (timedOut) throw new OpencodeError('timeout', 'Delai OpenCode depasse.');
+      } catch (err) {
+        if (timedOut || isTimeoutErrorName(err && err.name) || isTimeoutErrorName(err && err.cause && err.cause.name)) throw new OpencodeError('timeout', 'Delai OpenCode depasse.');
         throw new OpencodeError('unavailable', 'Lecture de la reponse OpenCode impossible.');
       }
       if (!text) return null;
@@ -2668,7 +2692,9 @@ export function createPortal(options = {}) {
   // Recharge l'historique d'un fil depuis OpenCode apres un redemarrage ou un
   // timeout de tour, avec un delai court borne et une memoire par fil (TTL)
   // pour eviter qu'un polling de 1,2 s n'appelle OpenCode a chaque requete.
-  async function hydrateThreadHistory(account, thread, state) {
+  // `force` (bouton Rafraichir) ignore le retour anticipe, le TTL et
+  // `warningSettled`, et sonde toujours l'etat de la session OpenCode.
+  async function hydrateThreadHistory(account, thread, state, { force = false } = {}) {
     if (!account || !thread || !state) return;
     if (typeof thread.opencodeSessionId !== 'string' || !thread.opencodeSessionId) {
       state.historyUnavailable = false;
@@ -2685,11 +2711,13 @@ export function createPortal(options = {}) {
       !recovering &&
       state.lastError === NO_REPLY_WARNING &&
       messagesAwaitAssistantReply(messages);
-    if (messages.length > 0 && !recovering) {
-      if (!waitingWarning) return;
-      // Session deja constatee au repos sans reponse assistant : plus aucune
-      // relecture periodique (l'avertissement reste affiche).
-      if (state.warningSettled === true) return;
+    if (!force) {
+      if (messages.length > 0 && !recovering) {
+        if (!waitingWarning) return;
+        // Session deja constatee au repos sans reponse assistant : plus aucune
+        // relecture periodique (l'avertissement reste affiche).
+        if (state.warningSettled === true) return;
+      }
     }
     const key = historyKey(username, thread.id);
     const existing = historyInFlight.get(key);
@@ -2699,22 +2727,25 @@ export function createPortal(options = {}) {
       } catch {
         /* deja traite par la requete en cours */
       }
-      return;
+      if (!force) return;
     }
-    const lastAt = historyAttempts.get(key);
-    if (typeof lastAt === 'number' && Date.now() - lastAt < historyRefreshMs) return;
+    if (!force) {
+      const lastAt = historyAttempts.get(key);
+      if (typeof lastAt === 'number' && Date.now() - lastAt < historyRefreshMs) return;
+    }
     historyAttempts.set(key, Date.now());
     const sessionId = thread.opencodeSessionId;
     const startGeneration = Number.isInteger(state.generation) ? state.generation : 0;
     const task = (async () => {
       const wasRecovering = state.recovering === true;
       const wasWaitingWarning = waitingWarning;
-      const needsProbe = wasRecovering || wasWaitingWarning;
+      const needsProbe = force || wasRecovering || wasWaitingWarning;
       let sessionBusy = null;
       let unknownProbes = 0;
       let probeExhausted = false;
       if (needsProbe) {
-        const counterField = wasRecovering ? 'recoveryUnknownProbes' : 'warningUnknownProbes';
+        const counterField =
+          wasRecovering || force ? 'recoveryUnknownProbes' : 'warningUnknownProbes';
         unknownProbes = Number.isInteger(state[counterField]) ? state[counterField] : 0;
         if (unknownProbes >= recoveryMaxProbes) {
           probeExhausted = true;
@@ -2782,6 +2813,37 @@ export function createPortal(options = {}) {
         state.recoveryUnknownProbes = 0;
         state.warningSettled = false;
         state.warningUnknownProbes = 0;
+      } else if (force) {
+        // Rafraichissement force : la sonde d'etat a toujours ete faite.
+        if (list.length > 0) state.messages = list;
+        if (!messagesAwaitAssistantReply(state.messages)) {
+          state.recovering = false;
+          state.lastError = null;
+          state.recoveryUnknownProbes = 0;
+          state.warningSettled = false;
+          state.warningUnknownProbes = 0;
+        } else if (sessionBusy === true) {
+          // Session occupee : la reponse viendra ; la reprise normale reprend.
+          state.recovering = true;
+          state.lastError = null;
+          state.recoveryUnknownProbes = 0;
+          state.warningSettled = false;
+          state.warningUnknownProbes = 0;
+        } else if (sessionBusy === false || probeExhausted) {
+          // Session au repos sans reponse assistant : conclure une fois.
+          state.recovering = false;
+          state.lastError = NO_REPLY_WARNING;
+          state.recoveryUnknownProbes = 0;
+          state.warningSettled = true;
+          state.warningUnknownProbes = 0;
+        } else {
+          // Etat indeterminable : reprise bornee par recoveryMaxProbes.
+          state.recovering = true;
+          state.lastError = null;
+          state.recoveryUnknownProbes = unknownProbes;
+          state.warningSettled = false;
+          state.warningUnknownProbes = 0;
+        }
       } else if (wasRecovering) {
         if (list.length > 0) state.messages = list;
         if (sessionBusy === false || probeExhausted) {
@@ -3009,15 +3071,33 @@ export function createPortal(options = {}) {
       if (!thread) throw new OpencodeError('gone', 'Discussion indisponible.');
       const realStart = Date.now();
       const sessionId = await submitPromptToOpencode(account, thread, text);
-      const remaining = taskTimeoutMs - (Date.now() - realStart);
-      if (remaining <= 0) {
-        throw new OpencodeError('timeout', 'Delai OpenCode depasse.');
+      // Long-poll /wait par tranches sous le headersTimeout d'undici : une
+      // tranche qui expire alors que le budget n'est pas epuise relance
+      // l'attente ; un seul POST /prompt a ete envoye.
+      const deadline = realStart + taskTimeoutMs;
+      for (;;) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          throw new OpencodeError('timeout', 'Delai OpenCode depasse.');
+        }
+        try {
+          await opencodeRequest(
+            'POST',
+            `/api/experimental/session/${encodeURIComponent(sessionId)}/wait`,
+            { timeoutMs: Math.min(remaining, waitSliceMs), sessionGone: true },
+          );
+          break;
+        } catch (err) {
+          if (
+            err instanceof OpencodeError &&
+            err.kind === 'timeout' &&
+            deadline - Date.now() > 0
+          ) {
+            continue;
+          }
+          throw err;
+        }
       }
-      await opencodeRequest(
-        'POST',
-        `/api/experimental/session/${encodeURIComponent(sessionId)}/wait`,
-        { timeoutMs: remaining, sessionGone: true },
-      );
       const fetched = await fetchOpencodeMessages(sessionId, 50);
       if (fetched.length > 0) state.messages = fetched;
       state.recovering = false;
@@ -3830,6 +3910,24 @@ export function createPortal(options = {}) {
     sendJson(res, 201, { ok: true, thread: serializeThread(thread, false) });
   }
 
+  function threadStatePayload(account, thread, state) {
+    const username = account.username;
+    return {
+      ok: true,
+      account: username,
+      displayName: account.displayName,
+      role: account.role,
+      threadId: thread.id,
+      title: thread.title || DEFAULT_THREAD_TITLE,
+      busy: isThreadBusy(username, thread.id),
+      accountBusy: isAccountBusy(username),
+      messages: state.messages,
+      lastError: state.lastError,
+      recovering: Boolean(state.recovering),
+      historyUnavailable: state.historyUnavailable === true,
+    };
+  }
+
   async function handleMeThreadState(req, res, sess, threadId) {
     const authed = requireAuthApi(sess, res);
     if (!authed) return;
@@ -3841,20 +3939,27 @@ export function createPortal(options = {}) {
     const username = authed.account.username;
     const state = getThreadRuntime(username, thread.id);
     await hydrateThreadHistory(authed.account, thread, state).catch(() => {});
-    sendJson(res, 200, {
-      ok: true,
-      account: username,
-      displayName: authed.account.displayName,
-      role: authed.account.role,
-      threadId: thread.id,
-      title: thread.title || DEFAULT_THREAD_TITLE,
-      busy: isThreadBusy(username, thread.id),
-      accountBusy: isAccountBusy(username),
-      messages: state.messages,
-      lastError: state.lastError,
-      recovering: Boolean(state.recovering),
-      historyUnavailable: state.historyUnavailable === true,
-    });
+    sendJson(res, 200, threadStatePayload(authed.account, thread, state));
+  }
+
+  async function handleMeThreadRefresh(req, res, sess, threadId) {
+    const authed = requireAuthApi(sess, res);
+    if (!authed) return;
+    const raw = await readBody(req, MAX_API_BYTES);
+    const data =
+      raw.trim().length > 0
+        ? parseBodyData(raw, req.headers['content-type'])
+        : { _csrf: String(req.headers['x-csrf-token'] || '') };
+    if (!guardOriginAndCsrfJson(req, res, authed, data)) return;
+    const thread = findThreadById(authed.account, threadId);
+    if (!thread) {
+      sendJson(res, 404, { ok: false, error: 'Discussion introuvable.' });
+      return;
+    }
+    const username = authed.account.username;
+    const state = getThreadRuntime(username, thread.id);
+    await hydrateThreadHistory(authed.account, thread, state, { force: true }).catch(() => {});
+    sendJson(res, 200, threadStatePayload(authed.account, thread, state));
   }
 
   async function handleMeThreadMessages(req, res, sess, threadId, ip) {
@@ -4701,6 +4806,19 @@ export function createPortal(options = {}) {
         await handleMeThreadMessages(req, res, sess, threadId, ip);
         return;
       }
+      if (segments.length === 2 && segments[1] === 'refresh') {
+        if (method !== 'POST') {
+          sendJson(res, 405, { ok: false, error: 'Méthode non autorisée.' });
+          return;
+        }
+        const threadId = decodePathSegment(segments[0]);
+        if (threadId === null) {
+          sendJson(res, 404, { ok: false, error: 'Discussion introuvable.' });
+          return;
+        }
+        await handleMeThreadRefresh(req, res, sess, threadId);
+        return;
+      }
       if (segments.length === 2 && segments[1] === 'rename') {
         if (method !== 'POST') {
           sendJson(res, 405, { ok: false, error: 'Méthode non autorisée.' });
@@ -4969,4 +5087,15 @@ if (isDirect) {
     process.stderr.write(`[portail] erreur: ${message}\n`);
     process.exit(1);
   });
+}
+
+// Rejet fetch pour delai : le nom undici (TimeoutError, HeadersTimeoutError,
+// BodyTimeoutError) peut etre direct ou porte par err.cause quand undici
+// enveloppe l'erreur dans un TypeError('fetch failed').
+function isTimeoutErrorName(name) {
+  return (
+    name === 'TimeoutError' ||
+    name === 'HeadersTimeoutError' ||
+    name === 'BodyTimeoutError'
+  );
 }

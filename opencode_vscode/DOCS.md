@@ -93,7 +93,7 @@ configuration also carries the root key `username: "opencode"`
 The `opencode_assist` component sends `Accept: application/json` on its calls
 (`integrations/opencode_assist/api.py:166-173`,
 `integrations/opencode_assist/config_flow.py:48-53`), as does the family portal
-on its outgoing OpenCode requests (`opencode_vscode/family-portal.mjs:1924-1948`);
+on its outgoing OpenCode requests (`opencode_vscode/family-portal.mjs:1939-1963`);
 both are OpenCode 2.6.x requirements (ADR-0051).
 
 ## Hardening
