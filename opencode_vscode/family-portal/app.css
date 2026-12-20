@@ -1652,6 +1652,176 @@ td {
   border-radius: 8px;
 }
 
+.file-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: auto;
+}
+
+.file-download {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.3rem 0.6rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  font-size: 0.82rem;
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.file-download:hover {
+  background: var(--bg);
+}
+
+.file-preview-error {
+  margin: 0;
+  padding: 0.5rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+
+.gallery .file-preview-link {
+  display: block;
+  cursor: zoom-in;
+}
+
+/* --- Visionneuse de galerie (0.14.5) ------------------------------------- */
+
+.modal.viewer {
+  z-index: 120;
+  padding: 0.75rem;
+}
+
+.viewer .modal-backdrop {
+  background: rgba(0, 0, 0, 0.72);
+}
+
+.modal-panel.viewer-panel {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 960px;
+  height: min(90dvh, 100%);
+  max-height: 90dvh;
+  padding: 0;
+  overflow: hidden;
+}
+
+.viewer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-width: 0;
+  padding: 0.5rem 0.6rem 0.5rem 0.85rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.viewer-panel .viewer-title {
+  margin: 0;
+  min-width: 0;
+  font-size: 1rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.viewer-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+  padding: 0.5rem;
+  background: var(--bg);
+}
+
+.viewer-image {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.viewer-frame {
+  display: block;
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-height: 55dvh;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.viewer-info {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  max-width: 420px;
+  padding: 1.5rem 1rem;
+  text-align: center;
+}
+
+.viewer-glyph {
+  font-size: 3rem;
+  line-height: 1;
+}
+
+.viewer-info-name {
+  margin: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.viewer-message {
+  margin: 0;
+  color: var(--muted);
+}
+
+.viewer-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-width: 0;
+  padding: 0.55rem 0.85rem 0.7rem;
+  border-top: 1px solid var(--border);
+}
+
+.viewer-meta,
+.viewer-position {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.viewer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+
+.viewer-actions button,
+.viewer-download {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.5rem 0.85rem;
+  text-decoration: none;
+}
+
 .admin-thread-messages {
   margin-top: 0.75rem;
   padding: 0.75rem;
@@ -1702,6 +1872,7 @@ td {
 :root[data-style="flat"] .composer-box,
 :root[data-style="flat"] .msg-bubble,
 :root[data-style="flat"] .modal-panel,
+:root[data-style="flat"] .viewer-panel,
 :root[data-style="flat"] .toasts .toast,
 :root[data-style="flat"] .scroll-bottom,
 :root[data-style="flat"] .empty,
@@ -1733,6 +1904,7 @@ td {
 :root[data-style="flat"] .composer-box,
 :root[data-style="flat"] .msg-assistant .msg-bubble,
 :root[data-style="flat"] .modal-panel,
+:root[data-style="flat"] .viewer-panel,
 :root[data-style="flat"] .theme-panel,
 :root[data-style="flat"] .theme-menu summary,
 :root[data-style="flat"] .theme-options button:not([aria-pressed="true"]),
@@ -1775,6 +1947,7 @@ td {
 :root[data-style="3d"] .composer-box,
 :root[data-style="3d"] .msg-bubble,
 :root[data-style="3d"] .modal-panel,
+:root[data-style="3d"] .viewer-panel,
 :root[data-style="3d"] .toasts .toast,
 :root[data-style="3d"] .scroll-bottom,
 :root[data-style="3d"] .empty,
@@ -1883,7 +2056,8 @@ td {
 
 :root[data-style="glass"] .composer-box,
 :root[data-style="glass"] .msg-bubble,
-:root[data-style="glass"] .modal-panel {
+:root[data-style="glass"] .modal-panel,
+:root[data-style="glass"] .viewer-panel {
   background: var(--glass-bg-strong);
   -webkit-backdrop-filter: blur(16px) saturate(150%);
   backdrop-filter: blur(16px) saturate(150%);
@@ -1934,6 +2108,7 @@ td {
   :root[data-style="glass"] .composer-box,
   :root[data-style="glass"] .msg-bubble,
   :root[data-style="glass"] .modal-panel,
+  :root[data-style="glass"] .viewer-panel,
   :root[data-style="glass"] .file,
   :root[data-style="glass"] .file-preview,
   :root[data-style="glass"] .admin-thread-messages,
@@ -2001,6 +2176,7 @@ td {
 :root[data-style="paper"] .composer-box,
 :root[data-style="paper"] .msg-bubble,
 :root[data-style="paper"] .modal-panel,
+:root[data-style="paper"] .viewer-panel,
 :root[data-style="paper"] .file,
 :root[data-style="paper"] .file-preview,
 :root[data-style="paper"] .admin-thread-messages,
@@ -2041,6 +2217,21 @@ td {
     max-width: none;
     max-height: calc(100dvh - var(--bar-h, 3.5rem) - 1rem);
     overflow-y: auto;
+  }
+
+  .modal-panel.viewer-panel {
+    max-width: none;
+    height: 92dvh;
+    max-height: 92dvh;
+  }
+
+  .viewer-actions {
+    justify-content: stretch;
+  }
+
+  .viewer-actions button,
+  .viewer-download {
+    flex: 1 1 auto;
   }
 }
 
@@ -2116,6 +2307,9 @@ td {
   button,
   .action button,
   .file-name,
+  .file-download,
+  .viewer-download,
+  .viewer-actions button,
   .thread-admin-item a,
   td.actions a,
   main p a,
@@ -2134,7 +2328,9 @@ td {
   .suggestion,
   .attach-remove,
   .toast-close,
-  .action button {
+  .action button,
+  .file-download,
+  .viewer-download {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -2160,7 +2356,8 @@ td {
 
   .spinner,
   .toast,
-  .icon-btn.is-refreshing .icon {
+  .icon-btn.is-refreshing .icon,
+  .viewer-panel {
     animation: none !important;
   }
 }

@@ -97,7 +97,8 @@ const SCRYPT_PARAMS = { N: 16384, r: 8, p: 1, keylen: 64 };
 const CSP =
   "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; " +
   "img-src 'self' data:; connect-src 'self'; form-action 'self'; " +
-  "manifest-src 'self'; worker-src 'self'; base-uri 'none'; frame-ancestors 'none'";
+  "manifest-src 'self'; worker-src 'self'; base-uri 'none'; frame-ancestors 'none'; " +
+  "font-src 'self' data:; frame-src 'self'";
 
 const SECURITY_HEADERS = {
   'Content-Security-Policy': CSP,
@@ -1200,6 +1201,25 @@ function renderFilesPage({ account, csrf }) {
 <p id="gallery-error" class="error" role="alert"></p>
 <ul id="gallery-list" class="files"></ul>
 </section>
+<div id="viewer-dialog" class="modal viewer" role="dialog" aria-modal="true" aria-labelledby="viewer-title" hidden>
+<div id="viewer-backdrop" class="modal-backdrop" data-viewer-close></div>
+<div class="modal-panel viewer-panel" role="document">
+<header class="viewer-header">
+<h3 id="viewer-title" class="viewer-title"></h3>
+<button type="button" id="viewer-close" class="icon-btn viewer-close" aria-label="Fermer l'aperçu">${svgIcon('close')}</button>
+</header>
+<div id="viewer-body" class="viewer-body"></div>
+<footer class="viewer-footer">
+<p id="viewer-meta" class="viewer-meta"></p>
+<p id="viewer-position" class="viewer-position" aria-live="polite"></p>
+<div class="viewer-actions">
+<button type="button" id="viewer-prev" class="ghost">Précédent</button>
+<button type="button" id="viewer-next" class="ghost">Suivant</button>
+<a id="viewer-download" class="primary viewer-download" href="#" download>Télécharger</a>
+</div>
+</footer>
+</div>
+</div>
 <script src="/static/app.js" defer></script>`,
   });
 }

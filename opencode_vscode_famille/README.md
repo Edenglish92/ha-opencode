@@ -11,7 +11,7 @@ portal on port `4097` (browser access HTTPS only, through the Cloudflare route).
   plus member accounts created from `/admin` (in practice `lea`, `tom`,
   `maman`). Passwords are hashed with scrypt; TOTP is mandatory at first login
   and comes with 10 one-time backup codes
-  (`opencode_vscode/family-portal.mjs:1923-1966,3739-3774,338-388`).
+  (`opencode_vscode/family-portal.mjs:1943-1986,3759-3794,339-389`).
 - **Several discussions per person** — each account keeps persisted discussion
   threads (up to 20), each with its own OpenCode session (created immediately by
   `POST /api/me/threads`, or on the first prompt for a legacy/default thread
@@ -27,23 +27,32 @@ portal on port `4097` (browser access HTTPS only, through the Cloudflare route).
   Reformulez ou simplifiez la demande. » instead of staying silent, recovery
   and warning hydration are bounded (session probe, `warningSettled`,
   `recoveryMaxProbes`), and a new session resets the thread state
-  (`opencode_vscode/family-portal.mjs:44-48,580-620,1794-1797,2829-2858,3030-3238,3394-3484,4194-4197,4222-4269,4271-4296,4312-4330,4838-4898,5180-5192`).
+  (`opencode_vscode/family-portal.mjs:44-48,581-621,1814-1817,2849-2878,3050-3258,3414-3504,4214-4217,4242-4289,4291-4316,4332-4350,4858-4918,5200-5212`).
 - **Attachments** — `/app` can join up to 3 images (`.png`, `.jpg`, `.jpeg`,
   `.webp`, `.gif`) or text documents (`.txt`, `.md`, `.csv`) per message; each
   file is validated (extension + magic bytes/UTF-8, 5 Mio max, account quota
   100 `upload-*` files or 100 Mio, one upload in flight) and stored under
   `upload-<16 hex>.<ext>` in `/data/atelier/<compte>`
-  (`opencode_vscode/family-portal.mjs:76-80,242-330,2446-2492,2494-2530,4415-4531`).
+  (`opencode_vscode/family-portal.mjs:76-80,243-331,2466-2512,2514-2550,4435-4551`).
 - **Per-person gallery** — `/app/files` (`Ma galerie` in the nav) lists the
   account's `.pptx`, `.png`, `.svg`, `.html`, `.jpg`, `.jpeg`, `.webp` and
   `.gif` files (uploaded raster images included; `.txt/.md/.csv` attachments
-  stay outside the gallery) and offers a Type filter (Tous, Images,
+  stay outside the gallery), offers a Type filter (Tous, Images,
   Présentations, Pages web) and six sort orders (recent/oldest, name A→Z/Z→A,
   size large→small/small→large) with a counter and an explicit empty-filter
-  state; the admin's `/admin/files` (`Fichiers des comptes`) still shows every
-  account's files grouped by account, without filter
-  (`opencode_vscode/family-portal.mjs:127-137,1168-1205,1275-1312,2317-2325,2590-2693`,
-  `opencode_vscode/family-portal/app.js:158-255,335-386`, ADR-0067).
+  state, and opens a plain left click on a file name or preview in the
+  integrated viewer (`#viewer-dialog`): raster images directly in `<img>`, SVG
+  fetched same-origin into a `data:image/svg+xml` `<img>`, HTML fetched
+  same-origin in a `sandbox="allow-same-origin"` iframe **without**
+  `allow-scripts` (CSP meta injected with `DOMParser`, 1 MiB UTF-8 cap),
+  `.pptx`/other formats in an information panel, keyboard navigation, focus
+  trap, `inert` background and direct download links (card `.file-download` and
+  viewer `#viewer-download`); Ctrl/Cmd/middle clicks keep the native link. The
+  admin's `/admin/files` (`Fichiers des comptes`) still shows every account's
+  files grouped by account, without filter or viewer
+  (`opencode_vscode/family-portal.mjs:128-138,1169-1225,1295-1332,2337-2345,2610-2713`,
+  `opencode_vscode/family-portal/app.js:190-366,368-465,467-951`,
+  `opencode_vscode/family-portal/app.css:1655-1823`, ADR-0067, ADR-0068).
 - **Creation and filtered web** — the agent calls only two argument-free
   wrappers: `/etc/atelier-create.sh` (laid-out PPTX, charts, images, structured
   HTML and local PNG previews) and `/etc/atelier-web.sh` (HTTPS fetch and search
@@ -104,7 +113,7 @@ portal on port `4097` (browser access HTTPS only, through the Cloudflare route).
 4. Start the app, open the **HTTPS** Cloudflare route you created for the
    container on port `4097`, e.g. `https://famille.orcel.org` (browser access
    is HTTPS only: cookies are `Secure`, `secureCookies: true` at
-   `opencode_vscode/family-portal.mjs:5436`; direct HTTP is not supported),
+   `opencode_vscode/family-portal.mjs:5456`; direct HTTP is not supported),
    log in as `admin`, enrol TOTP and store the 10 backup codes, then create the
    member accounts (password ≥ 12 characters).
 5. Members log in, enrol TOTP once and land on `/app`.
