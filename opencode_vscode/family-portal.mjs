@@ -100,6 +100,7 @@ const SECURITY_HEADERS = {
 const STATIC_FILES = {
   'app.css': 'text/css; charset=utf-8',
   'app.js': 'text/javascript; charset=utf-8',
+  'markdown.js': 'text/javascript; charset=utf-8',
   'pwa.js': 'text/javascript; charset=utf-8',
   'icon-192.png': 'image/png',
   'icon-512.png': 'image/png',
@@ -535,11 +536,14 @@ function extractOpencodeMessages(data) {
       : Array.isArray(message.parts)
         ? message.parts
         : [];
-    const text = parts
+    let text = parts
       .filter((part) => part && part.type === 'text' && typeof part.text === 'string')
       .map((part) => part.text)
       .join('\n')
       .trim();
+    // OpenCode 2.6.4 : un message user porte son texte dans un champ plat
+    // `text` (`{type:"user", text:"..."}`), sans `content` ni `parts`.
+    if (!text && typeof message.text === 'string') text = message.text.trim();
     if (text) out.push({ role, text });
   }
   return out;
@@ -622,7 +626,47 @@ function extractOpencodeTitle(data) {
 
 // --- Rendu HTML -----------------------------------------------------------
 
-function layout({ title, content, csrf = '', account = null }) {
+const ICONS = {
+  menu: '<path d="M3 6h18M3 12h18M3 18h18"/>',
+  close: '<path d="M6 6l12 12M18 6L6 18"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  pencil: '<path d="M4 20h4l10-10-4-4L4 16v4z"/><path d="M13.5 6.5l4 4"/>',
+  trash: '<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/><path d="M10 11v6M14 11v6"/>',
+  paperclip:
+    '<path d="M21.4 11l-9.2 9.2a6 6 0 01-8.5-8.5l9.2-9.2a4 4 0 015.7 5.7l-9.2 9.2a2 2 0 01-2.8-2.8l8.5-8.5"/>',
+  send: '<path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/>',
+  copy:
+    '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/>',
+};
+
+function svgIcon(name, size = 18) {
+  const body = ICONS[name] || '';
+  return `<svg class="icon" viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${body}</svg>`;
+}
+
+function themeMenuHtml() {
+  return (
+    `<details class="theme-menu">` +
+    `<summary>Thème</summary>` +
+    `<div class="theme-panel">` +
+    `<p class="theme-label">Thème</p>` +
+    `<div class="theme-options" role="group" aria-label="Thème">` +
+    `<button type="button" data-theme-option="light" aria-pressed="false">Clair</button>` +
+    `<button type="button" data-theme-option="dark" aria-pressed="false">Sombre</button>` +
+    `<button type="button" data-theme-option="system" aria-pressed="false">Système</button>` +
+    `</div>` +
+    `<p class="theme-label">Couleur d'accent</p>` +
+    `<div class="theme-options" role="group" aria-label="Couleur d'accent">` +
+    `<button type="button" data-accent-option="blue" aria-pressed="false">Bleu</button>` +
+    `<button type="button" data-accent-option="violet" aria-pressed="false">Violet</button>` +
+    `<button type="button" data-accent-option="amber" aria-pressed="false">Ambre</button>` +
+    `</div>` +
+    `</div>` +
+    `</details>`
+  );
+}
+
+function layout({ title, content, csrf = '', account = null, wide = false }) {
   const meta = csrf ? `<meta name="csrf-token" content="${escapeHtml(csrf)}">` : '';
   let header = '';
   if (account) {
@@ -637,13 +681,14 @@ function layout({ title, content, csrf = '', account = null }) {
       `<form method="post" action="/auth/logout" class="inline">` +
       `<input type="hidden" name="_csrf" value="${escapeHtml(csrf)}">` +
       `<button type="submit" class="linklike">Se déconnecter</button>` +
-      `</form></nav></header>`;
+      `</form>${themeMenuHtml()}</nav></header>`;
   }
   return `<!doctype html>
 <html lang="fr">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#2563eb">
 <title>${escapeHtml(title)} — Atelier famille</title>
 ${meta}
@@ -654,7 +699,7 @@ ${meta}
 </head>
 <body>
 ${header}
-<main>
+<main${wide ? ' class="wide"' : ''}>
 ${content}
 </main>
 </body>
@@ -758,9 +803,9 @@ function renderMessagesHtml(messages, emptyText = 'Aucun message.') {
     .map((message) => {
       const role = message.role === 'assistant' ? 'assistant' : 'user';
       const label = role === 'assistant' ? 'Atelier' : 'Vous';
-      return `<article class="msg msg-${role}"><span class="role">${label}</span><div class="text">${escapeHtml(
+      return `<article class="msg msg-${role}"><div class="msg-bubble"><div class="msg-meta"><span class="role">${label}</span></div><div class="text plain-text">${escapeHtml(
         message.text,
-      )}</div></article>`;
+      )}</div></div></article>`;
     })
     .join('\n');
 }
@@ -778,7 +823,10 @@ function renderThreadsListHtml(threads, currentThreadId) {
 <span class="thread-name">${escapeHtml(label)}</span>
 <span class="thread-meta">${escapeHtml(thread.lastAt || '')}</span>
 </button>
-<button type="button" class="thread-delete" data-thread-id="${escapeHtml(thread.id)}" aria-label="Supprimer ${escapeHtml(label)}">Supprimer</button>
+<div class="thread-actions">
+<button type="button" class="thread-action thread-rename" data-thread-id="${escapeHtml(thread.id)}" aria-label="Renommer ${escapeHtml(label)}" title="Renommer">${svgIcon('pencil', 16)}</button>
+<button type="button" class="thread-action thread-delete" data-thread-id="${escapeHtml(thread.id)}" aria-label="Supprimer ${escapeHtml(label)}" title="Supprimer">${svgIcon('trash', 16)}</button>
+</div>
 </li>`;
     })
     .join('\n');
@@ -806,40 +854,68 @@ function renderAppPage({
     title: currentTitle,
     csrf,
     account,
-    content: `<h1>Atelier famille</h1>
-<p>Bonjour ${escapeHtml(account.displayName || account.username)}.</p>
-<section id="chat" class="chat" data-state-url="/api/me/state" data-messages-url="/api/me/messages" data-threads-url="/api/me/threads" data-thread-id="${escapeHtml(
+    wide: true,
+    content: `<section id="chat" class="chat-shell" data-state-url="/api/me/state" data-messages-url="/api/me/messages" data-threads-url="/api/me/threads" data-thread-id="${escapeHtml(
       currentId,
     )}" data-csrf="${escapeHtml(csrf)}">
-<details class="threads-panel" id="threads-panel" open>
-<summary>Mes discussions</summary>
-<div class="threads-body">
-<ul id="threads-list" class="threads-list">${renderThreadsListHtml(threads, currentId)}</ul>
-<button type="button" id="new-thread" class="primary">Nouvelle discussion</button>
+<div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
+<aside id="threads-panel" class="sidebar" aria-label="Mes discussions">
+<div class="sidebar-head">
+<h1 class="brand">Atelier</h1>
+<button type="button" id="drawer-close" class="icon-btn sidebar-close" aria-label="Fermer les discussions">${svgIcon('close')}</button>
+</div>
+<button type="button" id="new-thread" class="primary new-thread">${svgIcon('plus')}<span>Nouvelle discussion</span></button>
 <p id="threads-status" class="status" role="status"></p>
 <p id="threads-error" class="error" role="alert"></p>
-</div>
-</details>
+<ul id="threads-list" class="threads-list">${renderThreadsListHtml(threads, currentId)}</ul>
+</aside>
+<div class="chat-main">
+<header class="chat-header">
+<button type="button" id="drawer-toggle" class="icon-btn drawer-toggle" aria-label="Ouvrir les discussions" aria-controls="threads-panel" aria-expanded="false">${svgIcon('menu')}</button>
+<div class="chat-title-wrap">
 <h2 id="thread-title" class="thread-title">${escapeHtml(currentTitle)}</h2>
-<div id="messages" class="messages" aria-live="polite">${renderMessagesHtml(
+<button type="button" id="rename-thread" class="icon-btn" aria-label="Renommer la discussion" title="Renommer"${currentId ? '' : ' disabled'}>${svgIcon('pencil')}</button>
+</div>
+<span id="status" class="status" role="status">${statusText}</span>
+</header>
+<form id="rename-form" class="rename-form" hidden>
+<label class="sr-only" for="rename-input">Nouveau titre</label>
+<input id="rename-input" type="text" maxlength="${MAX_THREAD_TITLE_CHARS}" autocomplete="off">
+<button type="submit">Enregistrer</button>
+<button type="button" id="rename-cancel" class="ghost">Annuler</button>
+</form>
+<div id="messages" class="messages" aria-live="polite" tabindex="0">${renderMessagesHtml(
       messages,
       historyUnavailable && !lastError
         ? 'Historique indisponible pour le moment.'
         : 'Aucun message.',
     )}</div>
-<p id="status" class="status" role="status">${statusText}</p>
+<div id="typing" class="typing" role="status" hidden><span class="spinner" aria-hidden="true"></span><span>L'atelier travaille…</span></div>
 <p id="error" class="error" role="alert">${lastError ? escapeHtml(lastError) : ''}</p>
 <form id="chat-form" class="composer">
-<label for="text">Votre message</label>
-<textarea id="text" name="text" maxlength="${MAX_MESSAGE_CHARS}" rows="3"></textarea>
-<div class="attach-row">
-<label for="attach-input" class="attach-label">Joindre</label>
-<input type="file" id="attach-input" name="attachments" accept="image/png,image/jpeg,image/webp,image/gif,.txt,.md,.csv" multiple>
-</div>
 <ul id="attach-list" class="attach-list" aria-live="polite"></ul>
-<button type="submit">Envoyer</button>
+<div class="composer-box">
+<input type="file" id="attach-input" name="attachments" class="sr-only" accept="image/png,image/jpeg,image/webp,image/gif,.txt,.md,.csv" multiple>
+<label for="attach-input" class="icon-btn attach-label" title="Joindre un fichier">${svgIcon('paperclip')}<span>Joindre</span></label>
+<textarea id="text" name="text" maxlength="${MAX_MESSAGE_CHARS}" rows="1" placeholder="Écrivez un message…" aria-label="Écrire un message"></textarea>
+<button type="submit" class="send-btn" aria-label="Envoyer">${svgIcon('send')}<span class="send-label">Envoyer</span></button>
+</div>
 </form>
+</div>
 </section>
+<div id="toasts" class="toasts" aria-live="polite" aria-atomic="false"></div>
+<div id="confirm-dialog" class="modal" role="dialog" aria-modal="true" aria-labelledby="confirm-title" hidden>
+<div class="modal-backdrop" data-confirm-cancel></div>
+<div class="modal-panel">
+<h3 id="confirm-title">Supprimer cette discussion ?</h3>
+<p id="confirm-text" class="muted">Cette action est définitive.</p>
+<div class="modal-actions">
+<button type="button" id="confirm-cancel" class="ghost">Annuler</button>
+<button type="button" id="confirm-ok" class="danger">Supprimer</button>
+</div>
+</div>
+</div>
+<script src="/static/markdown.js" defer></script>
 <script src="/static/app.js" defer></script>`,
   });
 }

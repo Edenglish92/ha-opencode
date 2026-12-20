@@ -2243,6 +2243,7 @@ test('PWA : manifest, service worker et icones publics sans session', async () =
     assert.equal(addAllCalls.length, 2);
     assert.deepEqual(addAllCalls[1], [
       '/static/app.css',
+      '/static/markdown.js',
       '/static/app.js',
       '/static/pwa.js',
       '/static/icon-192.png',
@@ -4770,6 +4771,79 @@ test('discussions : hydratation sans reponse assistant pose l avertissement, pas
   }
 });
 
+test('discussions : hydratation OpenCode 2.6.4 user texte plat + assistant content en [user, assistant]', async () => {
+  const harness = await startPortal({ portal: { historyRefreshMs: 50 } });
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const thread = (await createThread(lea)).data.thread;
+    harness.fake.messageData = [
+      { type: 'assistant', content: [{ type: 'text', text: 'Reponse assistant' }] },
+      { type: 'user', text: 'Question utilisateur' },
+    ];
+    const state = await getThreadState(lea, thread.id);
+    assert.equal(state.status, 200);
+    assert.deepEqual(state.data.messages, [
+      { role: 'user', text: 'Question utilisateur' },
+      { role: 'assistant', text: 'Reponse assistant' },
+    ]);
+    assert.equal(state.data.lastError, null, 'fil repondu : aucun avertissement');
+  } finally {
+    await harness.close();
+  }
+});
+
+test('discussions : hydratation OpenCode 2.6.4 user texte plat seul en [user] avec avertissement', async () => {
+  const harness = await startPortal({ portal: { historyRefreshMs: 50 } });
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const thread = (await createThread(lea)).data.thread;
+    harness.fake.messageData = [{ type: 'user', text: 'Question sans reponse' }];
+    const state = await getThreadState(lea, thread.id);
+    assert.equal(state.status, 200);
+    assert.deepEqual(state.data.messages, [
+      { role: 'user', text: 'Question sans reponse' },
+    ]);
+    assert.match(state.data.lastError, /s'est arrêté sans répondre/);
+    assert.match(state.data.lastError, /Reformulez ou simplifiez la demande/);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('discussions : hydratation OpenCode 2.6.4 user texte plat suivi d une reponse : aucun avertissement', async () => {
+  const harness = await startPortal({ portal: { historyRefreshMs: 50 } });
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const thread = (await createThread(lea)).data.thread;
+    harness.fake.messageData = [
+      { type: 'assistant', content: [{ type: 'text', text: 'Voici la reponse' }] },
+      { type: 'user', text: 'Voici ma question' },
+    ];
+    const state = await getThreadState(lea, thread.id);
+    assert.equal(state.status, 200);
+    assert.equal(state.data.messages.length, 2);
+    assert.equal(state.data.messages[0].role, 'user');
+    assert.equal(state.data.messages[0].text, 'Voici ma question');
+    assert.equal(state.data.messages[1].role, 'assistant');
+    assert.equal(state.data.messages[1].text, 'Voici la reponse');
+    assert.equal(state.data.lastError, null, 'reponse presente : aucun avertissement');
+  } finally {
+    await harness.close();
+  }
+});
+
 test('discussions : une reponse arrivee apres l avertissement d hydratation remplace le fil', async () => {
   const harness = await startPortal({ portal: { historyRefreshMs: 50 } });
   try {
@@ -5157,6 +5231,497 @@ test('discussions : nouvelle session remet a zero tout l etat du fil (messages, 
     assert.equal(again.data.lastError, null);
     assert.deepEqual(again.data.messages, []);
     assert.equal(again.data.recovering, false);
+  } finally {
+    await harness.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 18. Refonte visuelle phase 1 : parseur Markdown maison et socle /app
+// ---------------------------------------------------------------------------
+
+function makeFakeDocument() {
+  return {
+    createElement(tag) {
+      return {
+        nodeType: 1,
+        tagName: String(tag).toLowerCase(),
+        className: '',
+        attributes: {},
+        children: [],
+        _text: '',
+        get textContent() {
+          if (this.children.length === 0) return this._text;
+          return this._text + this.children.map((child) => child.textContent || '').join('');
+        },
+        set textContent(value) {
+          this._text = String(value == null ? '' : value);
+          this.children = [];
+        },
+        setAttribute(name, value) {
+          this.attributes[String(name)] = String(value);
+        },
+        getAttribute(name) {
+          return Object.prototype.hasOwnProperty.call(this.attributes, String(name))
+            ? this.attributes[String(name)]
+            : null;
+        },
+        appendChild(child) {
+          this.children.push(child);
+          return child;
+        },
+      };
+    },
+    createTextNode(text) {
+      return { nodeType: 3, textContent: String(text == null ? '' : text) };
+    },
+  };
+}
+
+function walkFakeNodes(nodes, visit) {
+  for (const node of nodes) {
+    visit(node);
+    if (node && Array.isArray(node.children)) walkFakeNodes(node.children, visit);
+  }
+}
+
+function collectFakeTags(nodes) {
+  const tags = [];
+  walkFakeNodes(nodes, (node) => {
+    if (node && node.nodeType === 1) tags.push(node.tagName);
+  });
+  return tags;
+}
+
+function collectFakeText(nodes) {
+  let text = '';
+  walkFakeNodes(nodes, (node) => {
+    if (node && node.nodeType === 3) text += node.textContent;
+    if (node && node.nodeType === 1 && node.children.length === 0 && node._text) {
+      text += node._text;
+    }
+  });
+  return text;
+}
+
+test('Markdown maison : titres, listes, styles, code, citations, liens http(s) et echappement hostile', () => {
+  const source = fs.readFileSync(
+    new URL('../opencode_vscode/family-portal/markdown.js', import.meta.url),
+    'utf8',
+  );
+  assert.ok(!source.includes('innerHTML'), 'markdown.js ne doit pas utiliser innerHTML');
+  const context = vm.createContext({});
+  vm.runInContext(source, context, { filename: 'markdown.js' });
+  const md = context.AtelierMarkdown;
+  assert.ok(md && typeof md.renderMarkdown === 'function');
+  assert.ok(md && typeof md.parseMarkdown === 'function');
+
+  assert.equal(md.safeUrl('https://example.org/x'), 'https://example.org/x');
+  assert.equal(md.safeUrl('http://example.org/x'), 'http://example.org/x');
+  assert.equal(md.safeUrl('javascript:alert(1)'), '');
+  assert.equal(md.safeUrl('data:text/html,<script>alert(1)</script>'), '');
+  assert.equal(md.safeUrl('http://exa\nmple.org/x'), '');
+  assert.equal(md.safeUrl('https://exa mple.org/x'), '');
+
+  const doc = makeFakeDocument();
+  const hostile = [
+    '# Titre <script>alert(1)</script>',
+    '',
+    '<img src=x onerror=alert(1)>',
+    '',
+    '<svg onload=alert(1)></svg><iframe srcdoc="<script>alert(1)</script>"></iframe>',
+    '',
+    '<a href="javascript:alert(1)" onclick="alert(2)">danger</a>',
+    '',
+    '[clic](javascript:alert(1)) [data](data:text/html,<script>alert(9)</script>) [http](http://example.org/insecure) [ok](https://example.org/a?b=1&c=2) <https://example.com/x>',
+    '',
+    'Entites &lt;b&gt; et &amp; restent du texte.',
+    '',
+    '```html',
+    '<img src=y onerror=1>',
+    '```',
+    '',
+    '> citation **gras** *ital* `code`',
+  ].join('\n');
+  // La fixture contient bien du HTML et du JS actifs, pas seulement du texte inerte.
+  assert.match(hostile, /<script>alert\(1\)<\/script>/);
+  assert.match(hostile, /onerror=alert\(1\)/);
+  assert.match(hostile, /onload=alert\(1\)/);
+  assert.match(hostile, /javascript:alert\(1\)/);
+  assert.match(hostile, /srcdoc="<script>/);
+  const nodes = md.renderMarkdown(doc, hostile);
+  const tags = collectFakeTags(nodes);
+  for (const forbidden of ['script', 'img', 'iframe', 'object', 'embed', 'style', 'svg']) {
+    assert.ok(!tags.includes(forbidden), `balise interdite rendue: ${forbidden}`);
+  }
+  const allowedTags = new Set([
+    'h1',
+    'h2',
+    'p',
+    'a',
+    'code',
+    'pre',
+    'blockquote',
+    'strong',
+    'em',
+    'ul',
+    'ol',
+    'li',
+    'hr',
+    'br',
+  ]);
+  for (const tag of tags) {
+    assert.ok(allowedTags.has(tag), `balise inattendue rendue depuis la fixture hostile: ${tag}`);
+  }
+  walkFakeNodes(nodes, (node) => {
+    if (!node || node.nodeType !== 1) return;
+    for (const [name, value] of Object.entries(node.attributes || {})) {
+      assert.ok(!/^on/i.test(name), `attribut evenement rendu: ${name}`);
+      assert.ok(
+        !['src', 'srcdoc', 'style'].includes(String(name).toLowerCase()),
+        `attribut dangereux rendu: ${name}`,
+      );
+      assert.ok(!/^\s*javascript:/i.test(String(value)), `URL javascript rendue: ${value}`);
+      assert.ok(!/^\s*data:/i.test(String(value)), `URL data rendue: ${value}`);
+    }
+  });
+  const text = collectFakeText(nodes);
+  assert.ok(text.includes('<img src=x onerror=alert(1)>'), 'HTML texte conserve et echappe');
+  assert.ok(text.includes('javascript:alert(1)'), 'javascript: reste du texte');
+  assert.ok(text.includes('&lt;b&gt;'), 'entites non decodees');
+  assert.ok(text.includes('<img src=y onerror=1>'), 'code fence conserve en texte');
+  assert.ok(text.includes('<svg onload=alert(1)>'), 'svg actif conserve en texte');
+  assert.ok(text.includes('data:text/html'), 'data: reste du texte');
+
+  const anchors = [];
+  walkFakeNodes(nodes, (node) => {
+    if (node && node.nodeType === 1 && node.tagName === 'a') anchors.push(node);
+  });
+  assert.deepEqual(
+    anchors.map((anchor) => anchor.attributes.href),
+    [
+      'http://example.org/insecure',
+      'https://example.org/a?b=1&c=2',
+      'https://example.com/x',
+    ],
+    'seuls http:// et https:// deviennent des ancres (javascript: et data: refuses)',
+  );
+  for (const anchor of anchors) {
+    assert.match(anchor.attributes.href, /^https?:\/\//);
+    assert.equal(anchor.attributes.rel, 'noopener noreferrer');
+    assert.equal(anchor.attributes.target, '_blank');
+  }
+
+  const rich = md.renderMarkdown(
+    makeFakeDocument(),
+    [
+      '## Sous-titre',
+      '',
+      '- un',
+      '- deux',
+      '',
+      '1. premier',
+      '2. second',
+      '',
+      '**gras** et *ital* et `code inline`',
+      '',
+      '```js',
+      'const x = 1;',
+      '```',
+      '',
+      '> une citation',
+      '',
+      '---',
+    ].join('\n'),
+  );
+  const richTags = collectFakeTags(rich);
+  for (const tag of ['h2', 'ul', 'ol', 'li', 'strong', 'em', 'code', 'pre', 'blockquote', 'hr']) {
+    assert.ok(richTags.includes(tag), `balise attendue: ${tag}`);
+  }
+  let preText = '';
+  walkFakeNodes(rich, (node) => {
+    if (node && node.nodeType === 1 && node.tagName === 'code') preText += node.textContent;
+  });
+  assert.ok(preText.includes('const x = 1;'));
+});
+
+test('Markdown maison : profondeur de recursion bornee pour les citations imbriquees', () => {
+  const source = fs.readFileSync(
+    new URL('../opencode_vscode/family-portal/markdown.js', import.meta.url),
+    'utf8',
+  );
+  const context = vm.createContext({});
+  vm.runInContext(source, context, { filename: 'markdown.js' });
+  const md = context.AtelierMarkdown;
+  const deepQuote = `${'> '.repeat(5000)}profond`;
+  let parsed;
+  assert.doesNotThrow(() => {
+    parsed = md.parseMarkdown(deepQuote);
+  }, 'une citation tres profonde ne doit pas deborder la pile');
+  assert.ok(Array.isArray(parsed) && parsed.length > 0);
+  const nodes = md.renderMarkdown(makeFakeDocument(), deepQuote);
+  let maxQuoteDepth = 0;
+  const visit = (list, depth) => {
+    for (const node of list) {
+      let nextDepth = depth;
+      if (node && node.nodeType === 1 && node.tagName === 'blockquote') {
+        nextDepth = depth + 1;
+        if (nextDepth > maxQuoteDepth) maxQuoteDepth = nextDepth;
+      }
+      if (node && Array.isArray(node.children)) visit(node.children, nextDepth);
+    }
+  };
+  visit(nodes, 0);
+  assert.ok(maxQuoteDepth >= 1, 'la citation reste rendue');
+  assert.ok(maxQuoteDepth <= 8, `profondeur maximale depassee: ${maxQuoteDepth}`);
+  assert.ok(collectFakeText(nodes).includes('profond'), 'le texte profond est conserve');
+});
+
+test('UI phase 1 : correctifs de revue (horodatage direct, rendu robuste, focus, defilement, awaitingReply, URL, modale)', () => {
+  const appSource = fs.readFileSync(
+    new URL('../opencode_vscode/family-portal/app.js', import.meta.url),
+    'utf8',
+  );
+  // 1. Horodatage uniquement sur evenement live (POST ou assistant pendant
+  //    l'attente) ; aucune dependance a l'hydratation ni a un compteur.
+  assert.ok(!appSource.includes('messageStamps[stampKey]'));
+  assert.ok(!appSource.includes('historyHydrated'));
+  assert.ok(!appSource.includes('maxSeenMessages'));
+  assert.ok(!appSource.includes('awaitingBaseAssistantCount'));
+  assert.ok(!appSource.includes('countAssistantMessages'));
+  assert.match(appSource, /var AWAITING_MAX_MS = 660000;/);
+  assert.match(appSource, /pendingSent = \{\s*text: sentText,\s*stamp: sentStamp,/);
+  assert.match(appSource, /if \(stamp\) \{\s*var timeEl = document\.createElement\('time'\);/);
+  const renderStart = appSource.indexOf('function renderMessages(');
+  const renderEnd = appSource.indexOf('\n    function charLength(', renderStart);
+  const renderBody = appSource.slice(renderStart, renderEnd);
+  assert.ok(!renderBody.includes('prev.text === text'), 'le stamp live survit a un changement de texte');
+  assert.match(renderBody, /var sameRole = Boolean\(prior && prior\.role === role\);/);
+  assert.match(renderBody, /var priorLive = Boolean\(sameRole && prior\.live\);/);
+  assert.match(
+    renderBody,
+    /if \(sameRole && \(prior\.live \|\| prior\.text === text\) && prior\.stamp\) \{[\s\S]*?stamp = prior\.stamp;/,
+  );
+  assert.match(
+    renderBody,
+    /role === 'assistant' &&\s*allowAssistantStamp &&\s*!priorLive &&\s*\(beyondBase \|\| !seen\)/,
+  );
+  assert.match(renderBody, /liveAssistant = true;/);
+  assert.match(renderBody, /pendingSent\.threadId === selectedThreadId/);
+  assert.match(renderBody, /pendingSent\.generation === viewGeneration/);
+  assert.match(renderBody, /Array\.isArray\(awaitingContext\.base\)/);
+  assert.match(renderBody, /var newFloor = Math\.min\(previous\.length, baseLength\);/);
+  assert.match(renderBody, /for \(var p = list\.length - 1; p >= newFloor; p -= 1\)/);
+  assert.match(renderBody, /!\(messageStamps\[p\] && messageStamps\[p\]\.stamp\)/);
+  assert.match(renderBody, /if \(pendingIndex !== -1\) pendingSent = null;/);
+  assert.match(renderBody, /var nextStamps = messageStamps\.slice\(\);/);
+  assert.match(
+    renderBody,
+    /nextStamps\[s\] = \{\s*role: nextPrevious\[s\]\.role,\s*stamp: stamps\[s\] \|\| null,\s*text: nextPrevious\[s\]\.text,\s*live: Boolean\(stamps\[s\]\),\s*\};/,
+  );
+  assert.match(renderBody, /if \(copy !== null && copy === lastMessages\) return \{ liveAssistant: false \};/);
+  assert.match(renderBody, /return \{ liveAssistant: liveAssistant \};/);
+  assert.equal(
+    (renderBody.match(/new Date\(\)/g) || []).length,
+    1,
+    'renderMessages ne cree une heure que pour un assistant live',
+  );
+  assert.ok(!/if \(pendingSent\) \{[\s\S]*?pendingSent = null;\s*\}/.test(renderBody), 'pas de purge hasardeuse');
+  // 2. Parseur protege par try/catch et memoisation apres rendu complet.
+  assert.match(
+    appSource,
+    /try \{\s*var nodes = markdown\.renderMarkdown\(document, raw\);[\s\S]*?\} catch \(err\) \{[\s\S]*?textEl\.textContent = raw;/,
+  );
+  assert.ok(renderBody.indexOf('lastMessages = copy;') > renderBody.indexOf('if (stick) scrollToBottom();'));
+  // 3. Liste de pieces jointes reconstruite seulement si sa signature change.
+  assert.match(appSource, /signature === attachSignature/);
+  assert.match(appSource, /querySelectorAll\('\.attach-remove'\)/);
+  // 4. Defilement automatique seulement si l'utilisateur etait pres du bas.
+  assert.ok(!renderBody.includes('previousCount'));
+  assert.match(renderBody, /if \(stick\) scrollToBottom\(\);/);
+  // 5. awaitingReply borne : signaux terminaux + delai plafond + 409.
+  assert.ok(appSource.includes('awaitingSawBusy'));
+  assert.match(appSource, /function awaitingExpired\(\)/);
+  assert.match(appSource, /Date\.now\(\) - awaitingContext\.startedAt >= AWAITING_MAX_MS/);
+  const clearStart = appSource.indexOf('function clearAwaitingReply()');
+  const clearEnd = appSource.indexOf('\n    function awaitingExpired(', clearStart);
+  assert.match(
+    appSource.slice(clearStart, clearEnd),
+    /pendingSent = null;/,
+    'clearAwaitingReply purge pendingSent',
+  );
+  // Course poll/POST : base capturee au submit et traitee a l'armement.
+  assert.match(appSource, /var submitBase = previousMessages\.slice\(\);/);
+  assert.match(appSource, /var submitThreadId = selectedThreadId;/);
+  assert.match(appSource, /var submitGeneration = viewGeneration;/);
+  assert.match(
+    appSource,
+    /submitThreadId === activeThreadId && submitGeneration === sendViewGeneration\s*\?\s*submitBase\s*:\s*\[\]/,
+  );
+  assert.match(appSource, /startedAt: sentStamp\.getTime\(\),\s*base: sendBase,/);
+  assert.match(appSource, /generation: sendViewGeneration,\s*base: sendBase,/);
+  assert.match(
+    appSource,
+    /if \(previousMessages\.length > sendBase\.length\) \{\s*lastMessages = null;\s*var raced = renderMessages\(previousMessages, 'Aucun message\.', true\);\s*if \(raced\.liveAssistant\) clearAwaitingReply\(\);/,
+  );
+  assert.match(appSource, /viewGeneration \+= 1;/);
+  assert.match(appSource, /sendViewGeneration = viewGeneration;/);
+  assert.match(
+    appSource,
+    /selectedThreadId !== activeThreadId \|\| viewGeneration !== sendViewGeneration/,
+  );
+  const resetStart = appSource.indexOf('function resetThreadView()');
+  const resetEnd = appSource.indexOf('\n    function renderState(', resetStart);
+  assert.match(appSource.slice(resetStart, resetEnd), /viewGeneration \+= 1;/, 'resetThreadView incremente la generation de vue');
+  assert.match(appSource.slice(resetStart, resetEnd), /clearAwaitingReply\(\);/);
+  assert.match(appSource.slice(resetStart, resetEnd), /renderMessages\(\[\], 'Aucun message\.'\);/);
+  const resetRefreshStart = appSource.indexOf('function refreshThreads()');
+  const resetRefreshEnd = appSource.indexOf('\n    function schedule(', resetRefreshStart);
+  assert.match(
+    appSource.slice(resetRefreshStart, resetRefreshEnd),
+    /resetThreadView\(\);\s*restartPoll\(\);/,
+    'refreshThreads relance le polling apres reset',
+  );
+  const renderStateStart = appSource.indexOf('function renderState(data)');
+  const renderStateBody = appSource.slice(
+    renderStateStart,
+    appSource.indexOf('\n    function refreshThreads(', renderStateStart),
+  );
+  assert.ok(
+    !/var wasBusy[^;]*;\s*awaitingReply = false;/.test(renderStateBody),
+    'renderState ne remet plus awaitingReply a false sans preuve serveur',
+  );
+  assert.ok(
+    !/function renderState\(data\) \{\s*(?:var [^\n]*\n\s*)*clearAwaitingReply\(\)/.test(appSource),
+    'aucun clearAwaitingReply inconditionnel en tete de renderState',
+  );
+  assert.ok(renderStateBody.indexOf('clearAwaitingReply()') > renderStateBody.indexOf('if (renderResult.liveAssistant)'));
+  assert.match(renderStateBody, /awaitingExpired\(\);/);
+  assert.match(renderStateBody, /var renderResult = renderMessages\(/);
+  assert.match(renderStateBody, /awaitingReply,\s*\);/);
+  assert.match(renderStateBody, /if \(renderResult\.liveAssistant\) \{\s*clearAwaitingReply\(\);/);
+  assert.match(renderStateBody, /else if \(data\.lastError\) \{\s*clearAwaitingReply\(\);/);
+  assert.match(
+    renderStateBody,
+    /awaitingSawBusy && !busy && !accountBusy && !data\.recovering/,
+    'awaitingReply reste arme tant que recovering est vrai',
+  );
+  const pollStart = appSource.indexOf('function poll()');
+  const pollEnd = appSource.indexOf('\n    function restartPoll(', pollStart);
+  assert.match(appSource.slice(pollStart, pollEnd), /awaitingExpired\(\)/, 'le plafond est verifie a chaque poll');
+  const submitStart = appSource.indexOf('var sendViewGeneration = -1;');
+  const submitEnd = appSource.indexOf('\n    var hashThread = locationThreadId();', submitStart);
+  assert.match(
+    appSource.slice(submitStart, submitEnd),
+    /\.catch\(function \(err\) \{\s*if \(\s*err &&\s*err\.status === 409 &&\s*selectedThreadId === activeThreadId &&\s*viewGeneration === sendViewGeneration\s*\) \{\s*clearAwaitingReply\(\);/,
+    'le 409 est traite dans le catch du POST avec fil et generation',
+  );
+  // 6. setLocationThread retire le parametre thread perime de la query et
+  //    locationThreadId n'interprete plus ?thread= (seul le hash compte).
+  assert.match(appSource, /params\.delete\('thread'\)/);
+  assert.ok(!appSource.includes('window.location.pathname + window.location.search'));
+  const locationStart = appSource.indexOf('function locationThreadId()');
+  const locationEnd = appSource.indexOf('\n    function setLocationThread(', locationStart);
+  const locationBody = appSource.slice(locationStart, locationEnd);
+  assert.ok(!locationBody.includes("params.get('thread')"));
+  assert.match(locationBody, /window\.location\.hash/);
+  // 7. Modale : focus initial sur Annuler, piege de focus, focus rendu au declencheur.
+  assert.match(appSource, /confirmCancel\.focus\(\)/);
+  assert.ok(!appSource.includes('confirmOk.focus()'));
+  assert.match(appSource, /trapConfirmFocus\(event\)/);
+  assert.match(appSource, /confirmTrigger = document\.activeElement/);
+  assert.match(appSource, /trigger\.focus\(\)/);
+});
+
+test('UI phase 1 : /app moderne, themes, Markdown statique, CSP et manifest synchronises', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+
+    const app = await admin.get('/app');
+    assert.equal(app.status, 200);
+    assert.equal(app.headers.get('content-security-policy'), CSP);
+    assert.match(app.text, /<meta name="theme-color" content="#2563eb">/);
+    assert.match(app.text, /<meta name="color-scheme" content="light dark">/);
+    for (const option of ['light', 'dark', 'system']) {
+      assert.ok(app.text.includes(`data-theme-option="${option}"`), `theme ${option}`);
+    }
+    for (const option of ['blue', 'violet', 'amber']) {
+      assert.ok(app.text.includes(`data-accent-option="${option}"`), `accent ${option}`);
+    }
+    const markdownIndex = app.text.indexOf('<script src="/static/markdown.js" defer></script>');
+    const appIndex = app.text.indexOf('<script src="/static/app.js" defer></script>');
+    assert.ok(markdownIndex > 0, 'markdown.js charge');
+    assert.ok(appIndex > markdownIndex, 'markdown.js charge avant app.js');
+    for (const id of [
+      'drawer-toggle',
+      'threads-panel',
+      'thread-title',
+      'messages',
+      'typing',
+      'chat-form',
+      'attach-input',
+      'attach-list',
+      'rename-form',
+      'toasts',
+      'confirm-dialog',
+    ]) {
+      assert.ok(app.text.includes(`id="${id}"`), `element ${id}`);
+    }
+    assert.ok(!/<script(?![^>]*\bsrc=)[^>]*>/i.test(app.text), 'aucun script inline');
+    assert.ok(!/\son[a-z]+\s*=\s*["']/i.test(app.text), 'aucun attribut evenement inline');
+
+    const markdownRes = await admin.get('/static/markdown.js');
+    assert.equal(markdownRes.status, 200);
+    assert.match(markdownRes.headers.get('content-type'), /javascript/);
+    assert.equal(markdownRes.headers.get('x-content-type-options'), 'nosniff');
+
+    const appJs = await admin.get('/static/app.js');
+    assert.equal(appJs.status, 200);
+    assert.ok(!appJs.text.includes('innerHTML'), 'aucun innerHTML dans app.js');
+    assert.ok(
+      !/(?:^|[^A-Za-z0-9_$])(?:window\s*\.\s*)?confirm\s*\(/m.test(appJs.text),
+      'aucun appel confirm() (nu ou window.confirm) dans app.js',
+    );
+    assert.ok(
+      !/(?:^|[^A-Za-z0-9_$])(?:window\s*\.\s*)?prompt\s*\(/m.test(appJs.text),
+      'aucun appel prompt() (nu ou window.prompt) dans app.js',
+    );
+    assert.ok(appJs.text.includes('renderMarkdown'));
+    assert.ok(appJs.text.includes('textContent'));
+    assert.ok(appJs.text.includes('updateTyping'));
+    assert.ok(app.text.includes("L'atelier travaille…"));
+
+    const pwaJs = await admin.get('/static/pwa.js');
+    assert.equal(pwaJs.status, 200);
+    assert.ok(pwaJs.text.includes('localStorage'));
+    assert.ok(pwaJs.text.includes('theme-color'));
+    assert.ok(pwaJs.text.includes('data-theme'));
+
+    const css = await admin.get('/static/app.css');
+    assert.equal(css.status, 200);
+    assert.ok(css.text.includes('[data-theme="dark"]'));
+    assert.ok(css.text.includes('[data-accent="violet"]'));
+    assert.ok(css.text.includes('[data-accent="amber"]'));
+    assert.ok(!/https?:\/\//.test(css.text), 'aucune ressource externe dans app.css');
+    assert.ok(!/@import\b/.test(css.text), 'aucun @import dans app.css');
+
+    const manifestRes = await admin.get('/manifest.webmanifest');
+    const manifest = JSON.parse(manifestRes.text);
+    assert.equal(manifest.theme_color, '#2563eb', 'theme_color synchronise avec le meta');
+    assert.equal(manifest.display, 'standalone');
+
+    const sw = await admin.get('/sw.js');
+    assert.ok(sw.text.includes('/static/markdown.js'));
+    assert.match(sw.text, /const CACHE_NAME = 'atelier-static-v\d+'/);
+
+    for (const pagePath of ['/app/files', '/admin', '/admin/files']) {
+      const page = await admin.get(pagePath);
+      assert.equal(page.status, 200, pagePath);
+      assert.ok(page.text.includes('data-theme-option="dark"'), `themes sur ${pagePath}`);
+      assert.ok(page.text.includes('data-accent-option="violet"'), `accents sur ${pagePath}`);
+    }
   } finally {
     await harness.close();
   }

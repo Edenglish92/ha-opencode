@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.14.0
+
+- **Portail famille — refonte visuelle (phase 1)** : interface de chat inspirée
+  de l'application OpenCode — colonne « Mes discussions » (titre, date, fil
+  actif, renommer/supprimer, « Nouvelle discussion ») et tiroir sur mobile,
+  bulles utilisateur/atelier distinctes (rôle affiché ; horodatage seulement
+  pour les messages observés en direct — message user envoyé via `pendingSent`
+  avec sa base d'envoi, réponse assistant à sa première apparition pendant
+  l'attente ; l'historique rechargé n'a pas d'heure connue ; défilement
+  automatique seulement si l'utilisateur était déjà près du bas), bouton
+  « Copier » par réponse et sur les blocs de code, rendu Markdown maison
+  construit en DOM (`opencode_vscode/family-portal/markdown.js`, titres,
+  listes, gras/italique, code inline et blocs, citations, séparateurs, retours
+  à la ligne, liens `http(s)` seulement en `rel="noopener noreferrer"`, jamais
+  `innerHTML`), indicateur « L'atelier travaille… » (seulement pendant un tour
+  actif ou une réponse attendue, avec plafond d'attente `AWAITING_MAX_MS =
+  660000` ms — 600 s de timeout de tour serveur + marge — qui libère
+  l'indicateur et la saisie), composer collant auto-extensible
+  (Entrée = envoyer, Maj+Entrée = nouvelle ligne), pièces jointes intégrées,
+  renommage dans l'en-tête, modale de confirmation de suppression, toasts et
+  suggestions d'état vide ; thèmes clair/sombre/système et palettes d'accent
+  bleu/violet/ambre mémorisés sur l'appareil (`localStorage`, `theme-color`
+  synchronisé, polices système, icônes SVG inline pour les contrôles du chat
+  et glyphes emoji pour la galerie, aucune ressource externe) ; pages admin et
+  galerie harmonisées ; CSP inchangée (`script-src 'self'`, aucun script
+  inline), `markdown.js` ajouté aux statiques et au service worker
+  (`atelier-static-v3`) ; tests d'échappement hostile Markdown et assertions
+  UI. ADR: 0061.
+- **Portail famille — hydratation des messages `user` OpenCode 2.6.4** :
+  `extractOpencodeMessages` lit le champ plat `text` d'un message
+  `{type:"user", text:"…"}` quand `content`/`parts` ne donnent aucun texte ;
+  un fil rechargé affiche de nouveau les messages `user` dans l'ordre et la
+  détection `NO_REPLY_WARNING` fonctionne pour un tour sans réponse ; tests
+  ajoutés sur les formes réelles 2.6.4 (user texte plat + assistant
+  `content`/`parts`). ADR: 0060, ADR: 0057.
+- **`memory-writer` — `ROTATION-SECRETS.md` dans l'allowlist** : la fiche de
+  rotation des secrets peut être commitée par `memory-writer` et passe le
+  contrôle documentaire comme `EXPLOITATION.md` ; le reste de l'allowlist et
+  des chemins refusés est inchangé. ADR: 0059.
+
 ## 0.13.3
 
 - **Agent `atelier` — budget d'étapes et consignes anti-gaspillage** : `steps`

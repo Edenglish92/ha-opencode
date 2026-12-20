@@ -94,3 +94,6 @@ Four digits, assigned at creation, never reused. No file is deleted.
 | [0056](0056-portal-thread-titles.md) | Family portal: OpenCode thread titles and manual rename with `titleManual` | accepted | 2026-12-19 |
 | [0057](0057-portal-history-timeout.md) | Family portal: thread history reloaded from OpenCode and non-destructive turn timeout | accepted | 2026-12-19 |
 | [0058](0058-atelier-step-budget-no-reply-warning.md) | Atelier : budget d'étapes et avertissement de tour sans réponse | accepted | 2026-12-19 |
+| [0059](0059-rotation-secrets-in-allowlist.md) | The memory writer may also commit the secrets rotation sheet | accepted | 2026-12-19 |
+| [0060](0060-portal-history-user-text.md) | Family portal: OpenCode 2.6.4 flat-text `user` message in history extraction | accepted | 2026-12-19 |
+| [0061](0061-atelier-portal-redesign.md) | Family portal: visual redesign of the Atelier portal | accepted | 2026-12-19 |

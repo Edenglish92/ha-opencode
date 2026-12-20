@@ -22,10 +22,11 @@
 # un gitlink, son contenu n'entre pas dans le commit et `git add` sort en 0) ; le
 # message dont la premiere ligne commence par `docs(memory):` cite un § dans son
 # corps (a partir de la deuxieme ligne) ; l'index est vide avant le staging et ne
-# contient, apres, que l'allowlist (quatre fichiers — PLAN-ADDON.md,
-# MEMORY/INDEX.md, MEMORY/QUESTIONS.md, EXPLOITATION.md — et le repertoire
-# MEMORY/eval) ; le diff n'est pas vide ; sur le diff stagé, quand il touche
-# MEMORY/INDEX.md, EXPLOITATION.md ou une section d'autorite de PLAN-ADDON.md
+# contient, apres, que l'allowlist (cinq fichiers — PLAN-ADDON.md,
+# MEMORY/INDEX.md, MEMORY/QUESTIONS.md, EXPLOITATION.md, ROTATION-SECRETS.md —
+# et le repertoire MEMORY/eval) ; le diff n'est pas vide ; sur le diff stagé,
+# quand il touche MEMORY/INDEX.md, EXPLOITATION.md, ROTATION-SECRETS.md ou une
+# section d'autorite de PLAN-ADDON.md
 # (§2 ou §3), la gate documentaire (agent
 # `docs-checker`, marqueur DOC_CHECK, recu sous .git/doccheck) rend PASS ; un
 # refus de la gate n'ecrit aucun commit et ne laisse rien de stagé : les chemins
@@ -50,9 +51,11 @@
 # depot, restent hors de portee du script.
 #
 # Decision : ADR-0034 (docs/adr/0034-memory-commit-writer.md), etendue par
-# ADR-0038 (docs/adr/0038-doc-gate.md) pour la gate documentaire et par
+# ADR-0038 (docs/adr/0038-doc-gate.md) pour la gate documentaire, par
 # ADR-0041 (docs/adr/0041-unstage-on-gate-refusal.md) pour la desindexation sur
-# refus.
+# refus, par ADR-0042 (docs/adr/0042-exploitation-in-allowlist.md) pour
+# EXPLOITATION.md et par ADR-0059
+# (docs/adr/0059-rotation-secrets-in-allowlist.md) pour ROTATION-SECRETS.md.
 set -euo pipefail
 umask 077
 # `#!/usr/bin/env bash` + un PATH herite sont le vecteur : on fige
@@ -97,10 +100,11 @@ GIT_SAFE=(git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.pager=
 REPO=/share/opencode
 GATE=/etc/review-gate.sh
 EXPECTED_BRANCH=master
-# Allowlist fixee : quatre fichiers et un repertoire — le plan, l'index, les
-# questions et la feuille d'exploitation, plus `MEMORY/eval`. Tout autre chemin
-# est refuse, y compris MEMORY/journal/**, secrets.yaml et .storage.
-ALLOWLIST=(PLAN-ADDON.md MEMORY/INDEX.md MEMORY/QUESTIONS.md MEMORY/eval EXPLOITATION.md)
+# Allowlist fixee : cinq fichiers et un repertoire — le plan, l'index, les
+# questions, la feuille d'exploitation et la feuille de rotation des secrets,
+# plus `MEMORY/eval`. Tout autre chemin est refuse, y compris MEMORY/journal/**,
+# secrets.yaml et .storage.
+ALLOWLIST=(PLAN-ADDON.md MEMORY/INDEX.md MEMORY/QUESTIONS.md MEMORY/eval EXPLOITATION.md ROTATION-SECRETS.md)
 
 usage() {
   cat >&2 <<'EOF'
@@ -244,10 +248,11 @@ check_index_clean() {
 }
 
 # Chemins de l'allowlist presents dans le depot. Un chemin absent est ignore
-# (MEMORY/QUESTIONS.md et EXPLOITATION.md peuvent ne pas exister) ; aucun chemin
-# existant apres filtrage = rien a commiter. Chaque entree existante est
-# verifiee : ni lien symbolique (l'entree elle-meme, et pas un parent qui la
-# detournerait), un fichier pour les quatre fichiers et un repertoire pour
+# (MEMORY/QUESTIONS.md, EXPLOITATION.md et ROTATION-SECRETS.md peuvent ne pas
+# exister) ; aucun chemin existant apres filtrage = rien a commiter. Chaque
+# entree existante est verifiee : ni lien symbolique (l'entree elle-meme, et pas
+# un parent qui la detournerait), un fichier pour les cinq fichiers et un
+# repertoire pour
 # MEMORY/eval, un chemin
 # canonique qui reste sous REPO_REAL, et aucun depot imbrique sous MEMORY/eval
 # (gitlink).
@@ -372,8 +377,10 @@ check_index_allowed() {
 # Un commit qui change ce qui fait autorite ne s'ecrit pas sans verdict. Le
 # perimetre est calcule sur le diff STAGE (index) : `MEMORY/INDEX.md` modifie gate
 # toujours ; `EXPLOITATION.md` gate toujours (ses affirmations sont des
-# commandes) ; `PLAN-ADDON.md` gate seulement si un hunk touche §2 ou §3 ; un
-# commit limite a `MEMORY/eval/**` ou `MEMORY/QUESTIONS.md` n'est pas gate.
+# commandes) ; `ROTATION-SECRETS.md` gate toujours (inventaire et procedures de
+# rotation, ADR-0059) ; `PLAN-ADDON.md` gate seulement si un hunk touche §2 ou
+# §3 ; un commit limite a `MEMORY/eval/**` ou `MEMORY/QUESTIONS.md` n'est pas
+# gate.
 # Tout cas non analysable (lecture impossible, section introuvable, hunk non
 # lisible) gate aussi : echec ferme, jamais un silence.
 #
@@ -468,6 +475,9 @@ doc_gate_required() {
       # La feuille d'exploitation porte des commandes, donc des affirmations de
       # comportement : elle est jugee, comme le plan et l'index.
       EXPLOITATION.md) other=1 ;;
+      # La feuille de rotation des secrets porte l'inventaire et les procedures
+      # de rotation : elle est jugee, comme le plan et l'index (ADR-0059).
+      ROTATION-SECRETS.md) other=1 ;;
       *) other=1 ;;
     esac
   done < "$list"

@@ -11,7 +11,7 @@ portal on port `4097` (browser access HTTPS only, through the Cloudflare route).
   plus member accounts created from `/admin` (in practice `lea`, `tom`,
   `maman`). Passwords are hashed with scrypt; TOTP is mandatory at first login
   and comes with 10 one-time backup codes
-  (`opencode_vscode/family-portal.mjs:1548-1591,3241-3276,326-376`).
+  (`opencode_vscode/family-portal.mjs:1624-1667,3317-3352,327-377`).
 - **Several discussions per person** — each account keeps persisted discussion
   threads (up to 20), each with its own OpenCode session (created immediately by
   `POST /api/me/threads`, or on the first prompt for a legacy/default thread
@@ -25,18 +25,18 @@ portal on port `4097` (browser access HTTPS only, through the Cloudflare route).
   Reformulez ou simplifiez la demande. » instead of staying silent, recovery
   and warning hydration are bounded (session probe, `warningSettled`,
   `recoveryMaxProbes`), and a new session resets the thread state
-  (`opencode_vscode/family-portal.mjs:565-605,1421-1424,2445-2472,2595-2767,2923-2993,3680-3683,3708-3755,4288-4346`).
+  (`opencode_vscode/family-portal.mjs:569-609,1497-1500,2521-2548,2671-2843,2999-3069,3756-3759,3784-3831,4364-4422`).
 - **Attachments** — `/app` can join up to 3 images (`.png`, `.jpg`, `.jpeg`,
   `.webp`, `.gif`) or text documents (`.txt`, `.md`, `.csv`) per message; each
   file is validated (extension + magic bytes/UTF-8, 5 Mio max, account quota
   100 `upload-*` files or 100 Mio, one upload in flight) and stored under
   `upload-<16 hex>.<ext>` in `/data/atelier/<compte>`
-  (`opencode_vscode/family-portal.mjs:66-70,230-318,2062-2108,2110-2146,3867-3983`).
+  (`opencode_vscode/family-portal.mjs:66-70,231-319,2138-2184,2186-2222,3943-4059`).
 - **Per-person gallery** — `/app/files` lists the account's `.pptx`, `.png`,
   `.svg`, `.html`, `.jpg`, `.jpeg`, `.webp` and `.gif` files (uploaded raster
   images included; `.txt/.md/.csv` attachments stay outside the gallery); the
   admin sees every account's files
-  (`opencode_vscode/family-portal.mjs:115-125,1933-1941,2206-2309`).
+  (`opencode_vscode/family-portal.mjs:116-126,2009-2017,2282-2385`).
 - **Creation and filtered web** — the agent calls only two argument-free
   wrappers: `/etc/atelier-create.sh` (laid-out PPTX, charts, images, structured
   HTML and local PNG previews) and `/etc/atelier-web.sh` (HTTPS fetch and search
@@ -46,9 +46,17 @@ portal on port `4097` (browser access HTTPS only, through the Cloudflare route).
   (`opencode_vscode/config/atelier-agent.json:4,184-189`,
   `opencode_vscode/atelier-create.sh:359-374`, `opencode_vscode/atelier-web.sh:117-132`,
   `opencode_vscode/atelier-web.mjs:45,754`).
+- **Chat interface and themes** — `/app` is a mobile-first chat interface
+  (sidebar on desktop, drawer on mobile) with Markdown replies rendered in DOM
+  by the local parser (`markdown.js`, no `innerHTML`), per-reply and code-block
+  « Copier » buttons, a sticky auto-growing composer, in-page confirmation and
+  toasts, and light/dark/system themes with blue/violet/amber accents stored on
+  the device (`localStorage`, `theme-color` synchronized); admin and gallery
+  pages share the same visual language (`docs/adr/0061-atelier-portal-redesign.md`).
 - **Installable PWA** — manifest, icons and a static-only service worker
   (`opencode_vscode/family-portal/manifest.webmanifest`,
-  `opencode_vscode/family-portal/sw.js`).
+  `opencode_vscode/family-portal/sw.js`; `markdown.js` is network-first with
+  the other static assets).
 
 ## Install
 
@@ -62,7 +70,7 @@ portal on port `4097` (browser access HTTPS only, through the Cloudflare route).
 4. Start the app, open the **HTTPS** Cloudflare route you created for the
    container on port `4097`, e.g. `https://famille.orcel.org` (browser access
    is HTTPS only: cookies are `Secure`, `secureCookies: true` at
-   `opencode_vscode/family-portal.mjs:4871`; direct HTTP is not supported),
+   `opencode_vscode/family-portal.mjs:4947`; direct HTTP is not supported),
    log in as `admin`, enrol TOTP and store the 10 backup codes, then create the
    member accounts (password ≥ 12 characters).
 5. Members log in, enrol TOTP once and land on `/app`.
