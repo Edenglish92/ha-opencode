@@ -5,6 +5,11 @@
 - Release: — (operating rule, no image of its own)
 - Supersedes: — · Superseded by: —
 
+Amendment (ADR-0073): after the merge the workflow waits for the dispatched
+`Lint` run to succeed, then dispatches `Build` on `main` with the same `sha`;
+a `Lint` run started by `workflow_dispatch` with `GITHUB_TOKEN` does not emit
+`workflow_run`.
+
 ## Context
 
 The `main` ruleset requires seven status checks — Home Assistant add-on linter,

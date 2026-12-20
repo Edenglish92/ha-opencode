@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.14.10
+
+- **Robot merges dispatch Build after a green Lint** (ADR-0073): the monthly
+  refresh and the weekly OpenCode refresh now wait for the new `Lint` run they
+  dispatched on `main` (id different from the previous one for that `sha`,
+  `head_sha` checked; `maintenance.yml:606-631`,
+  `opencode-refresh.yml:326-351`) to succeed
+  (`.github/workflows/maintenance.yml:634-643`,
+  `.github/workflows/opencode-refresh.yml:354-363`), then dispatch `Build`
+  explicitly with the same `sha` (`maintenance.yml:649`,
+  `opencode-refresh.yml:369`) and fail if no new run appears
+  (`maintenance.yml:652-666`, `opencode-refresh.yml:372-386`). A `Lint` run
+  started by `workflow_dispatch` with `GITHUB_TOKEN` emits no `workflow_run`,
+  so the 0.14.9 merge (commit `5ac94b8`, Lint #202 green) created no `Build`.
+  `Build` keeps its `workflow_run` trigger for pushes and human merges and its
+  green-`Lint` gate (`build.yml:66-71`). ADR: 0073.
+- Release chain documented in `README.md:292` and
+  `opencode_vscode/DOCS.md:579`.
+
 ## 0.14.9
 
 - Monthly refresh: base image pinned to the digest resolved at build, apt packages reinstalled, library pins refreshed, rebuilt. ADR: 0016, 0070.
