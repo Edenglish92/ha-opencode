@@ -17,6 +17,9 @@ import { fileURLToPath } from 'node:url';
 import {
   createPortal,
   totpCode,
+  deriveActivityFromMessages,
+  DEFAULT_ACTIVITY_TIMEOUT_MS,
+  DEFAULT_ACTIVITY_CACHE_MS,
   DEFAULT_TASK_TIMEOUT_MS,
   DEFAULT_HISTORY_TIMEOUT_MS,
   DEFAULT_HISTORY_REFRESH_MS,
@@ -6047,28 +6050,51 @@ test('rafraichissement : fil localement occupe renvoie l etat sans hydrater', as
     await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
     harness.fake.messageData = [];
     const thread = (await createThread(lea)).data.thread;
-    harness.fake.promptHandler = async () => ({ delay: 300, status: 200, body: {} });
+    harness.fake.promptHandler = async () => ({ status: 200, body: {} });
     let releaseWait;
     harness.fake.waitGate = new Promise((resolve) => {
       releaseWait = resolve;
     });
     assert.equal((await sendThreadMessage(lea, thread.id, 'En cours')).status, 202);
-    const countOpenCodeReads = () =>
+    // Attendre que le POST /prompt soit accepte et que le long-poll /wait soit
+    // engage (le fil est alors occupe avec promptAccepted=true).
+    await waitForCondition(
+      () =>
+        harness.fake.requests.some(
+          (r) => r.method === 'POST' && /\/wait$/.test(r.path),
+        ),
+      3000,
+    );
+    const countHydrationReads = () =>
       harness.fake.requests.filter(
         (r) =>
           r.method === 'GET' &&
-          (/\/message$/.test(r.path) || /^\/api\/session\/ses_test_\d+$/.test(r.path)),
+          ((/\/message$/.test(r.path) && !/[?&]limit=3(&|$)/.test(r.search || '')) ||
+            /^\/api\/session\/ses_test_\d+$/.test(r.path)),
       ).length;
-    const readsBefore = countOpenCodeReads();
+    const countActivityReads = () =>
+      harness.fake.requests.filter(
+        (r) =>
+          r.method === 'GET' &&
+          /\/message$/.test(r.path) &&
+          /[?&]limit=3(&|$)/.test(r.search || ''),
+      ).length;
+    const readsBefore = countHydrationReads();
+    const activityBefore = countActivityReads();
     const refreshed = await refreshThread(lea, thread.id);
     assert.equal(refreshed.status, 200);
     assert.equal(refreshed.data.busy, true);
     assert.equal(refreshed.data.messages.length, 1);
     assert.equal(refreshed.data.messages[0].text, 'En cours');
     assert.equal(
-      countOpenCodeReads(),
+      countHydrationReads(),
       readsBefore,
-      'aucune sonde ni lecture OpenCode pendant un fil occupe',
+      'aucune sonde ni lecture historique pendant un fil occupe',
+    );
+    assert.equal(
+      countActivityReads(),
+      activityBefore + 1,
+      'seule la lecture activite bornee est effectuee pendant le tour',
     );
     releaseWait();
     harness.fake.waitGate = null;
@@ -6326,14 +6352,14 @@ test('UI 0.14.2 (statique) : contrastes WCAG, regles 44 px mobiles, focus, theme
       ]),
     ]);
   }
-  for (const accent of ['violet', 'amber']) {
+  for (const accent of ['blue', 'violet', 'amber']) {
     combos.push([
       `system-dark/${accent}`,
       resolveVars(rules, [
         ':root',
         ...accentSelectors[accent],
         ':root:not([data-theme])',
-        `:root:not([data-theme])[data-accent="${accent}"]`,
+        ...(accent === 'blue' ? [] : [`:root:not([data-theme])[data-accent="${accent}"]`]),
       ]),
     ]);
   }
@@ -6428,7 +6454,19 @@ test('UI 0.14.2 (statique) : contrastes WCAG, regles 44 px mobiles, focus, theme
 
   // Layout chat en flex : plus de hauteur calc(100dvh - ...) et safe-area en haut.
   assert.ok(!/\.chat-shell\s*\{[^}]*calc\(100d?vh\s*-/.test(cssText), 'chat-shell sans hauteur calc');
-  assert.ok(!/calc\(100d?vh\s*-/.test(cssText), 'aucune hauteur calc(100dvh - ...) restante');
+  const withoutMobileThemePanel = cssText.replace(
+    /@media \(max-width: 600px\) \{[\s\S]*?\n\}\n/,
+    '',
+  );
+  assert.ok(
+    !/calc\(100d?vh\s*-/.test(withoutMobileThemePanel),
+    'aucune hauteur calc(100dvh - ...) hors max-height du panneau menu mobile',
+  );
+  assert.match(
+    cssText,
+    /@media \(max-width: 600px\) \{[\s\S]*?\.theme-panel\s*\{[^}]*max-height:\s*calc\(100dvh -/,
+    'max-height du panneau menu mobile bornee',
+  );
   assert.ok(cssText.includes('env(safe-area-inset-top)'), 'marge safe-area en haut');
   assert.ok(cssText.includes('env(safe-area-inset-bottom)'), 'safe-area bas conservee');
 
@@ -6449,7 +6487,7 @@ test('UI 0.14.2 (statique) : contrastes WCAG, regles 44 px mobiles, focus, theme
   const pwaJs = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'pwa.js'), 'utf8');
   assert.ok(pwaJs.includes('AtelierThemeCore'));
   const swJs = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'sw.js'), 'utf8');
-  assert.match(swJs, /const CACHE_NAME = 'atelier-static-v4'/);
+  assert.match(swJs, /const CACHE_NAME = 'atelier-static-v5'/);
   assert.ok(swJs.includes('/static/theme.js'));
 });
 
@@ -6526,7 +6564,10 @@ test('UI 0.14.2 phase 2 (statique) : tiroir inerte, modale, toasts, hors-ligne, 
   assert.match(appSource, /toast\.addEventListener\('focusout', function \(event\) \{/);
   assert.match(appSource, /function pauseToast\(toast\) \{[\s\S]*?window\.clearTimeout\(state\.timer\);/);
   assert.match(appSource, /function resumeToast\(toast\) \{[\s\S]*?state\.timer = window\.setTimeout\(/);
-  assert.match(cssText, /\.toasts\s*\{[^}]*bottom:\s*calc\(7rem \+ env\(safe-area-inset-bottom\)\)/);
+  assert.match(
+    cssText,
+    /\.toasts\s*\{[^}]*bottom:\s*calc\(var\(--composer-h, 7rem\) \+ 4\.25rem\)/,
+  );
   assert.match(cssText, /\.toast-close\s*\{/);
   assertMobileTapTargets(cssText, ['.toast-close']);
 
@@ -6885,4 +6926,1825 @@ test('UI 0.14.2 phase 3 (statique) : classes CSS, menu anon, galerie, markdown e
   assert.match(pwaSource, /function closeThemeMenu\(details\) \{[\s\S]*?details\.open = false;[\s\S]*?restoreThemeMenuFocus\(details\);/);
   assert.match(pwaSource, /event\.key !== 'Escape'[\s\S]*?event\.preventDefault\(\);[\s\S]*?closeThemeMenu\(details\);/);
   assert.match(pwaSource, /details\.theme-menu/);
+});
+
+// ---------------------------------------------------------------------------
+// 24. Activite lisible d'un tour en cours (0.14.3)
+// ---------------------------------------------------------------------------
+
+function activityToolPart(name, status, input) {
+  return { type: 'tool', name, state: { status, input } };
+}
+
+function activityCreateAssistant(type, title, opts = {}) {
+  const request = { type, ...(title === undefined ? {} : { title }) };
+  return {
+    role: opts.roleField ? 'assistant' : undefined,
+    type: opts.roleField ? undefined : 'assistant',
+    content: [
+      activityToolPart(opts.requestTool || 'edit', 'completed', {
+        [opts.pathKey || 'path']: '/data/atelier/lea/.atelier-request.json',
+        [opts.bodyKey || 'newString']: opts.invalidJson
+          ? '{ pas du json'
+          : JSON.stringify(request),
+      }),
+      activityToolPart('shell', opts.status || 'running', {
+        command: opts.command || '/etc/atelier-create.sh',
+      }),
+    ],
+  };
+}
+
+function activityWebAssistant(type, extra = {}, opts = {}) {
+  return {
+    type: 'assistant',
+    content: [
+      activityToolPart('write', 'completed', {
+        filePath: '/data/atelier/lea/.atelier-web-request.json',
+        content: opts.invalidJson ? 'not-json' : JSON.stringify({ type, ...extra }),
+      }),
+      activityToolPart('shell', opts.status || 'running', {
+        command: '/etc/atelier-web.sh',
+      }),
+    ],
+  };
+}
+
+test('activite : extraction cree pptx/chart/image/html/preview et replis surs', () => {
+  assert.equal(
+    deriveActivityFromMessages({ data: [activityCreateAssistant('pptx', 'Voyage à Lyon')] }),
+    'Création de la présentation : Voyage à Lyon',
+  );
+  assert.equal(
+    deriveActivityFromMessages([activityCreateAssistant('chart', 'Ventes 2026')]),
+    'Création du graphique : Ventes 2026',
+  );
+  assert.equal(
+    deriveActivityFromMessages({ data: [activityCreateAssistant('image', undefined)] }),
+    "Création de l'image",
+  );
+  assert.equal(
+    deriveActivityFromMessages({
+      data: [activityCreateAssistant('html', "Page d'accueil")],
+    }),
+    "Création de la page HTML : Page d'accueil",
+  );
+  assert.equal(
+    deriveActivityFromMessages({ data: [activityCreateAssistant('preview', undefined)] }),
+    "Génération de l'aperçu",
+  );
+  // Le schema differe selon l'outil : write + filePath + content, role explicite.
+  assert.equal(
+    deriveActivityFromMessages({
+      data: [
+        activityCreateAssistant('pptx', 'Rapport', {
+          requestTool: 'write',
+          pathKey: 'filePath',
+          bodyKey: 'content',
+          roleField: true,
+        }),
+      ],
+    }),
+    'Création de la présentation : Rapport',
+  );
+
+  // Replis : type inconnu, JSON illisible, aucune part edit/write anterieure.
+  assert.equal(
+    deriveActivityFromMessages({ data: [activityCreateAssistant('pdf', 'Doc')] }),
+    'Création du document…',
+  );
+  assert.equal(
+    deriveActivityFromMessages({
+      data: [activityCreateAssistant('pptx', 'X', { invalidJson: true })],
+    }),
+    'Création du document…',
+  );
+  assert.equal(
+    deriveActivityFromMessages({
+      data: [
+        {
+          type: 'assistant',
+          content: [activityToolPart('shell', 'running', { command: '/etc/atelier-create.sh' })],
+        },
+      ],
+    }),
+    'Création du document…',
+  );
+
+  // Detail assaini (controles retires, espaces normalises) et tronque a ~60.
+  const dirty = deriveActivityFromMessages({
+    data: [activityCreateAssistant('pptx', '  Titre\u0000 avec\tcontrôle\u0007  ')],
+  });
+  assert.equal(dirty, 'Création de la présentation : Titre avec contrôle');
+  assert.ok(!/[\u0000-\u001f\u007f-\u009f]/.test(dirty));
+  const longTitle = 'A'.repeat(120);
+  const truncated = deriveActivityFromMessages({
+    data: [activityCreateAssistant('pptx', longTitle)],
+  });
+  const detail = truncated.slice('Création de la présentation : '.length);
+  assert.equal(Array.from(detail).length, 60);
+  assert.ok(detail.endsWith('…'));
+  assert.equal(Array.from(detail).filter((ch) => ch === 'A').length, 59);
+
+  // Seule la derniere part tool active compte ; completed/error ignorees.
+  assert.equal(
+    deriveActivityFromMessages({
+      data: [
+        {
+          type: 'assistant',
+          content: [
+            activityCreateAssistant('pptx', 'Ancien').content[0],
+            activityCreateAssistant('pptx', 'Ancien').content[1],
+            activityToolPart('shell', 'completed', { command: '/etc/atelier-create.sh' }),
+            activityToolPart('read', 'pending', {
+              path: '/data/atelier/lea/upload-123.png',
+            }),
+          ],
+        },
+      ],
+    }),
+    "Lecture d'une pièce jointe…",
+  );
+  assert.equal(
+    deriveActivityFromMessages({
+      data: [
+        {
+          type: 'assistant',
+          content: [activityToolPart('shell', 'streaming', { command: '' })],
+        },
+      ],
+    }),
+    "Préparation de l'action…",
+  );
+});
+
+test('activite : web search/fetch, lectures, ecritures, glob et outils inconnus', () => {
+  assert.equal(
+    deriveActivityFromMessages({
+      data: [activityWebAssistant('search', { query: '  météo\tLyon\u0007  ' })],
+    }),
+    'Recherche sur le web : météo Lyon',
+  );
+  const longQuery = deriveActivityFromMessages({
+    data: [activityWebAssistant('search', { query: 'requête ' + 'x'.repeat(90) })],
+  });
+  const queryDetail = longQuery.slice('Recherche sur le web : '.length);
+  assert.equal(Array.from(queryDetail).length, 60);
+  assert.ok(queryDetail.endsWith('…'));
+  assert.equal(
+    deriveActivityFromMessages({
+      data: [activityWebAssistant('fetch', { url: 'https://example.org/prive?token=t' })],
+    }),
+    "Lecture d'une page web",
+  );
+  assert.equal(
+    deriveActivityFromMessages({
+      data: [activityWebAssistant('search', {})],
+    }),
+    'Recherche sur le web',
+  );
+  assert.equal(
+    deriveActivityFromMessages({
+      data: [activityWebAssistant('autre', { query: 'x' })],
+    }),
+    'Recherche sur le web…',
+  );
+  assert.equal(
+    deriveActivityFromMessages({
+      data: [activityWebAssistant('search', {}, { invalidJson: true })],
+    }),
+    'Recherche sur le web…',
+  );
+  // La requete web inattendue ou l URL ne fuit jamais dans l activite.
+  const webFetch = deriveActivityFromMessages({
+    data: [activityWebAssistant('fetch', { url: 'https://example.org/prive?token=t' })],
+  });
+  assert.ok(!webFetch.includes('example.org'));
+  assert.ok(!webFetch.includes('token'));
+
+  // Streaming sans input : libelle generique par outil, jamais la commande.
+  const shellSecret = deriveActivityFromMessages({
+    data: [
+      {
+        type: 'assistant',
+        content: [
+          activityToolPart('shell', 'streaming', {
+            command: '/usr/bin/curl https://exemple.test --token SECRET123',
+          }),
+        ],
+      },
+    ],
+  });
+  assert.equal(shellSecret, "Préparation de l'action…");
+  assert.ok(!shellSecret.includes('SECRET123'));
+  assert.ok(!shellSecret.includes('curl'));
+
+  const cases = [
+    [activityToolPart('read', 'streaming', {}), "Lecture d'un fichier…"],
+    [
+      activityToolPart('read', 'running', { path: '/data/atelier/lea/upload-piece.png' }),
+      "Lecture d'une pièce jointe…",
+    ],
+    [
+      activityToolPart('read', 'running', { filePath: 'C:\\data\\upload-doc.txt' }),
+      "Lecture d'une pièce jointe…",
+    ],
+    [activityToolPart('read', 'running', { path: '/prive/secret.txt' }), "Lecture d'un fichier…"],
+    [activityToolPart('edit', 'streaming', {}), "Écriture d'un fichier…"],
+    [activityToolPart('write', 'running', { path: '/tmp/notes.md' }), "Écriture d'un fichier…"],
+    [
+      activityToolPart('edit', 'running', {
+        path: '/data/atelier/lea/.atelier-request.json',
+        newString: JSON.stringify({ type: 'chart', title: 'Camembert' }),
+      }),
+      'Création du graphique : Camembert',
+    ],
+    [
+      activityToolPart('write', 'running', {
+        filePath: '/data/atelier/lea/.atelier-request.json',
+        content: JSON.stringify({ type: 'inconnu' }),
+      }),
+      'Préparation de la création…',
+    ],
+    [
+      activityToolPart('edit', 'running', {
+        path: '/data/atelier/lea/.atelier-request.json',
+        newString: '{ illisible',
+      }),
+      'Préparation de la création…',
+    ],
+    [
+      activityToolPart('edit', 'running', {
+        path: '/data/atelier/lea/.atelier-web-request.json',
+        newString: JSON.stringify({ type: 'search', query: 'Recette tarte' }),
+      }),
+      'Recherche sur le web : Recette tarte',
+    ],
+    [
+      activityToolPart('write', 'running', {
+        filePath: '/data/atelier/lea/.atelier-web-request.json',
+        content: JSON.stringify({ type: 'fetch', url: 'https://example.org/a' }),
+      }),
+      "Lecture d'une page web",
+    ],
+    [
+      activityToolPart('write', 'running', {
+        filePath: '/data/atelier/lea/.atelier-web-request.json',
+        content: JSON.stringify({ type: 'inconnu' }),
+      }),
+      'Préparation de la recherche…',
+    ],
+    [
+      activityToolPart('edit', 'running', {
+        path: '/data/atelier/lea/.atelier-web-request.json',
+        newString: 'pas json',
+      }),
+      'Préparation de la recherche…',
+    ],
+    [activityToolPart('glob', 'running', { pattern: '**/*.pptx' }), 'Recherche dans les fichiers…'],
+    [activityToolPart('autre_outil', 'running', { x: 1 }), 'Traitement en cours…'],
+  ];
+  for (const [part, expected] of cases) {
+    const activity = deriveActivityFromMessages({
+      data: [{ type: 'assistant', content: [part] }],
+    });
+    assert.equal(activity, expected, `outil ${part.name} (${part.state.status})`);
+    assert.ok(!activity.includes('/data/atelier'), 'aucun chemin brut');
+    assert.ok(!activity.includes('/etc/'), 'aucune commande brute');
+  }
+});
+
+test('activite : reasoning, texte, tour fini (idle) et absence d assistant', () => {
+  const assistant = (...parts) => ({ data: [{ type: 'assistant', content: parts }] });
+  assert.equal(deriveActivityFromMessages(assistant({ type: 'reasoning', text: 'x' })), 'Analyse et rédaction…');
+  assert.equal(
+    deriveActivityFromMessages(assistant({ type: 'reasoning', text: 'x' }, { type: 'text', text: 'y' })),
+    'Rédaction de la réponse…',
+  );
+  assert.equal(
+    deriveActivityFromMessages(assistant({ type: 'text', text: 'y' }, { type: 'reasoning', text: 'x' })),
+    'Analyse et rédaction…',
+  );
+  assert.equal(
+    deriveActivityFromMessages(
+      assistant(
+        { type: 'reasoning', text: 'x' },
+        activityToolPart('shell', 'completed', { command: '/etc/atelier-create.sh' }),
+      ),
+    ),
+    'Analyse et rédaction…',
+  );
+  assert.equal(
+    deriveActivityFromMessages(
+      assistant(activityToolPart('shell', 'completed', { command: '/etc/atelier-create.sh' })),
+    ),
+    null,
+    'outil termine sans texte : aucune activite annoncee',
+  );
+  assert.equal(deriveActivityFromMessages({ data: [{ type: 'assistant', content: [] }] }), null);
+  assert.equal(deriveActivityFromMessages({ data: [] }), null);
+  assert.equal(deriveActivityFromMessages(null), null);
+  // Message assistant au format {info:{role}, parts:[...]}.
+  assert.equal(
+    deriveActivityFromMessages({
+      data: [{ info: { role: 'assistant' }, parts: [{ type: 'reasoning', text: 'x' }] }],
+    }),
+    'Analyse et rédaction…',
+    'info.role + parts reasoning',
+  );
+  assert.equal(
+    deriveActivityFromMessages({
+      data: [
+        {
+          info: { role: 'assistant' },
+          parts: [activityToolPart('glob', 'running', { pattern: '**/*.md' })],
+        },
+      ],
+    }),
+    'Recherche dans les fichiers…',
+    'info.role + parts outil actif',
+  );
+  // Un message user plus recent que l assistant empeche de reutiliser
+  // l ancienne reponse comme statut du nouveau tour.
+  assert.equal(
+    deriveActivityFromMessages({
+      data: [
+        { type: 'user', text: 'Nouvelle question' },
+        { type: 'assistant', content: [{ type: 'reasoning', text: 'ancienne' }] },
+      ],
+    }),
+    null,
+    'user en tete avant assistant',
+  );
+  assert.equal(
+    deriveActivityFromMessages({
+      data: [
+        { info: { role: 'user' }, parts: [{ type: 'text', text: 'Question' }] },
+        { info: { role: 'assistant' }, parts: [{ type: 'reasoning', text: 'ancienne' }] },
+      ],
+    }),
+    null,
+    'info.role user en tete avant assistant',
+  );
+  assert.equal(
+    deriveActivityFromMessages({
+      data: [
+        { type: 'assistant', content: [{ type: 'reasoning', text: 'en cours' }] },
+        { type: 'user', text: 'Question precedente' },
+      ],
+    }),
+    'Analyse et rédaction…',
+    'assistant plus recent que l ancien message user',
+  );
+  assert.equal(
+    deriveActivityFromMessages({ data: [{ type: 'user', text: 'Bonjour' }] }),
+    null,
+    'aucun assistant',
+  );
+  assert.equal(
+    deriveActivityFromMessages({
+      data: [
+        { type: 'idle' },
+        { type: 'assistant', content: [{ type: 'text', text: 'Termine' }] },
+      ],
+    }),
+    null,
+    'tour fini (idle)',
+  );
+  assert.equal(deriveActivityFromMessages({ data: [{ type: 'idle' }] }), null);
+  assert.equal(
+    deriveActivityFromMessages({
+      messages: [{ type: 'assistant', content: [{ type: 'reasoning', text: 'x' }] }],
+    }),
+    'Analyse et rédaction…',
+    'enveloppe {messages:[...]} acceptee',
+  );
+  // Assistant plus ancien que les 5 premiers messages : ignore.
+  // Les 5 premiers messages n ont ni assistant ni user (sinon la regle user
+  // en tete expliquerait deja le null) : seule la borne de lecture joue.
+  assert.equal(
+    deriveActivityFromMessages({
+      data: [
+        { type: 'event', n: 1 },
+        { type: 'event', n: 2 },
+        { type: 'event', n: 3 },
+        { type: 'event', n: 4 },
+        { type: 'event', n: 5 },
+        { type: 'assistant', content: [{ type: 'reasoning', text: 'sixieme' }] },
+      ],
+    }),
+    null,
+    'assistant au 6e message ignore par la borne des 5 premiers',
+  );
+});
+
+test('activite : /api/me/state et /threads/<id>/state exposent activity seulement pendant un tour', async () => {
+  const harness = await startPortal({ portal: { taskTimeoutMs: 5000 } });
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+
+    const presentationData = [
+      {
+        type: 'assistant',
+        content: [
+          { type: 'reasoning', text: 'Je prepare la demande' },
+          activityToolPart('edit', 'completed', {
+            path: '/data/atelier/lea/.atelier-request.json',
+            newString: JSON.stringify({ type: 'pptx', title: 'Sortie scolaire' }),
+          }),
+          activityToolPart('shell', 'running', { command: '/etc/atelier-create.sh' }),
+        ],
+      },
+    ];
+    harness.fake.messageData = presentationData;
+    const thread = (await createThread(lea)).data.thread;
+    const sid = readAccounts(harness).accounts.lea.threads[0].opencodeSessionId;
+    const countActivityFetches = () =>
+      harness.fake.requests.filter(
+        (r) =>
+          r.method === 'GET' &&
+          /\/message$/.test(r.path) &&
+          /[?&]order=desc(&|$)/.test(r.search) &&
+          /[?&]limit=3(&|$)/.test(r.search),
+      ).length;
+
+    // Hors tour, meme avec des parts d outil actives cote OpenCode : null.
+    const idleState = await lea.get('/api/me/state');
+    assert.equal(idleState.status, 200);
+    assert.equal(idleState.data.busy, false);
+    assert.equal(idleState.data.activity, null);
+    const idleThread = await getThreadState(lea, thread.id);
+    assert.equal(idleThread.status, 200);
+    assert.equal(idleThread.data.busy, false);
+    assert.equal(idleThread.data.activity, null);
+    assert.equal(countActivityFetches(), 0, 'aucune lecture activite hors tour');
+
+    let releaseWait;
+    harness.fake.waitGate = new Promise((resolve) => {
+      releaseWait = resolve;
+    });
+    const sent = await sendThreadMessage(lea, thread.id, 'Fais une presentation sur la sortie');
+    assert.equal(sent.status, 202);
+
+    const beforeBusy = countActivityFetches();
+    const busyState = await lea.get('/api/me/state');
+    assert.equal(busyState.status, 200);
+    assert.equal(busyState.data.busy, true);
+    assert.equal(busyState.data.activity, 'Création de la présentation : Sortie scolaire');
+    assert.ok(!busyState.data.activity.includes('/etc/atelier-create.sh'));
+    assert.ok(!busyState.data.activity.includes('.atelier-request.json'));
+    assert.equal(busyState.data.lastError, null, 'activity ne touche pas lastError');
+    assert.equal(busyState.data.recovering, false, 'activity ne touche pas recovering');
+    assert.deepEqual(
+      busyState.data.messages,
+      [{ role: 'user', text: 'Fais une presentation sur la sortie' }],
+      'activity ne touche pas messages',
+    );
+    assert.ok(countActivityFetches() >= beforeBusy + 1, 'lecture activite pendant le tour');
+    const activityRequest = harness.fake.requests.find(
+      (r) =>
+        r.method === 'GET' &&
+        /\/message$/.test(r.path) &&
+        /[?&]limit=3(&|$)/.test(r.search),
+    );
+    assert.ok(activityRequest, 'GET /message limit=3 effectue');
+    assert.equal(activityRequest.path, `/api/session/${sid}/message`);
+    assert.equal(activityRequest.search, '?order=desc&limit=3');
+    const afterFirstBusy = countActivityFetches();
+
+    const threadBusy = await getThreadState(lea, thread.id);
+    assert.equal(threadBusy.status, 200);
+    assert.equal(threadBusy.data.busy, true);
+    assert.equal(threadBusy.data.activity, 'Création de la présentation : Sortie scolaire');
+    assert.equal(threadBusy.data.lastError, null);
+    assert.equal(threadBusy.data.recovering, false);
+    assert.equal(
+      countActivityFetches(),
+      afterFirstBusy,
+      'cache court par session : pas de nouvelle lecture immediate',
+    );
+
+    // Le rafraichissement manuel pendant un tour rend l'activite reelle
+    // (meme calcul que /state), sans repasser a null.
+    const refreshed = await refreshThread(lea, thread.id);
+    assert.equal(refreshed.status, 200);
+    assert.equal(refreshed.data.busy, true);
+    assert.ok(Object.prototype.hasOwnProperty.call(refreshed.data, 'activity'));
+    assert.equal(refreshed.data.activity, 'Création de la présentation : Sortie scolaire');
+    assert.ok(
+      countActivityFetches() <= afterFirstBusy + 1,
+      'refresh : au plus une lecture activite bornee',
+    );
+
+    releaseWait();
+    harness.fake.waitGate = null;
+    const done = await waitForThreadState(lea, thread.id, (state) => !state.busy, 5000);
+    assert.equal(done.busy, false);
+    assert.equal(done.activity, null, 'tour termine : activity null');
+    const idleAgain = await lea.get('/api/me/state');
+    assert.equal(idleAgain.status, 200);
+    assert.equal(idleAgain.data.busy, false);
+    assert.equal(idleAgain.data.activity, null);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('activite : timeout reellement borne sur /api/me/state et /threads/<id>/state (reponse differee -> activity null)', async () => {
+  const portalText = fs.readFileSync(
+    new URL('../opencode_vscode/family-portal.mjs', import.meta.url),
+    'utf8',
+  );
+  assert.equal(DEFAULT_ACTIVITY_TIMEOUT_MS, 2000);
+  assert.equal(DEFAULT_ACTIVITY_CACHE_MS, 2000);
+  assert.ok(!portalText.includes('const ACTIVITY_TIMEOUT_MS'), 'constante morte retiree');
+  assert.match(
+    portalText,
+    /isPositiveInt\(\s*options\.activityTimeoutMs,\s*DEFAULT_ACTIVITY_TIMEOUT_MS,?\s*\)/,
+  );
+
+  async function runSlowCase(endpoint) {
+    const harness = await startPortal({
+      portal: { taskTimeoutMs: 5000, activityTimeoutMs: 120 },
+    });
+    try {
+      const admin = makeClient(harness.baseUrl);
+      await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+      assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+      const lea = makeClient(harness.baseUrl);
+      await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+      const thread = (await createThread(lea)).data.thread;
+      const slowActivity = [
+        { type: 'assistant', content: [{ type: 'reasoning', text: 'reponse lente' }] },
+      ];
+      // Le faux serveur ne repond qu au-dela de la borne de 120 ms.
+      harness.fake.messageHandler = async (sessionId, record) => {
+        if (record && /[?&]limit=3(&|$)/.test(record.search || '')) {
+          return { delay: 400, status: 200, body: { data: slowActivity } };
+        }
+        return null;
+      };
+      let releaseWait;
+      harness.fake.waitGate = new Promise((resolve) => {
+        releaseWait = resolve;
+      });
+      assert.equal((await sendThreadMessage(lea, thread.id, 'Travail lent')).status, 202);
+      const t0 = Date.now();
+      const res =
+        endpoint === 'state'
+          ? await lea.get('/api/me/state')
+          : await getThreadState(lea, thread.id);
+      const elapsed = Date.now() - t0;
+      assert.equal(res.status, 200);
+      assert.equal(res.data.busy, true);
+      assert.equal(
+        res.data.activity,
+        null,
+        `reponse differee au-dela de 120 ms : activity null (${endpoint})`,
+      );
+      assert.ok(
+        elapsed < 350,
+        `${endpoint} borne par activityTimeoutMs (${elapsed} ms pour une reponse a 400 ms)`,
+      );
+      assert.equal(res.data.lastError, null);
+      assert.equal(res.data.recovering, false);
+      releaseWait();
+      harness.fake.waitGate = null;
+      await waitForThreadState(lea, thread.id, (item) => !item.busy, 5000);
+      // Laisse la reponse differee du faux serveur se terminer proprement.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    } finally {
+      await harness.close();
+    }
+  }
+
+  await runSlowCase('state');
+  await runSlowCase('thread');
+});
+
+test('activite : lectures en vol dedupliquees par session et cache 2 s', async () => {
+  const portalText = fs.readFileSync(
+    new URL('../opencode_vscode/family-portal.mjs', import.meta.url),
+    'utf8',
+  );
+  assert.equal(DEFAULT_ACTIVITY_CACHE_MS, 2000);
+  assert.match(
+    portalText,
+    /isPositiveInt\(\s*options\.activityCacheMs,\s*ACTIVITY_CACHE_TTL_MS,?\s*\)/,
+  );
+  const harness = await startPortal({ portal: { taskTimeoutMs: 5000 } });
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const thread = (await createThread(lea)).data.thread;
+    harness.fake.messageData = [
+      { type: 'assistant', content: [{ type: 'reasoning', text: 'en cours' }] },
+    ];
+    harness.fake.messageHandler = async (sessionId, record) => {
+      if (record && /[?&]limit=3(&|$)/.test(record.search || '')) {
+        await new Promise((resolve) => setTimeout(resolve, 180));
+        return null;
+      }
+      return null;
+    };
+    let releaseWait;
+    harness.fake.waitGate = new Promise((resolve) => {
+      releaseWait = resolve;
+    });
+    assert.equal((await sendThreadMessage(lea, thread.id, 'Tour en cours')).status, 202);
+    const countActivityFetches = () =>
+      harness.fake.requests.filter(
+        (r) =>
+          r.method === 'GET' &&
+          /\/message$/.test(r.path) &&
+          /[?&]limit=3(&|$)/.test(r.search || ''),
+      ).length;
+
+    const [fromState, fromThread] = await Promise.all([
+      lea.get('/api/me/state'),
+      getThreadState(lea, thread.id),
+    ]);
+    assert.equal(fromState.data.activity, 'Analyse et rédaction…');
+    assert.equal(fromThread.data.activity, 'Analyse et rédaction…');
+    assert.equal(
+      countActivityFetches(),
+      1,
+      'deux requetes concurrentes partagent la meme lecture en vol',
+    );
+
+    const cached = await lea.get('/api/me/state');
+    assert.equal(cached.data.activity, 'Analyse et rédaction…');
+    assert.equal(countActivityFetches(), 1, 'cache par session : aucune nouvelle lecture');
+    releaseWait();
+    harness.fake.waitGate = null;
+    await waitForThreadState(lea, thread.id, (item) => !item.busy, 5000);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+  } finally {
+    await harness.close();
+  }
+});
+
+test('activite : cache activityCacheMs injecte expire et relance une lecture', async () => {
+  const portalText = fs.readFileSync(
+    new URL('../opencode_vscode/family-portal.mjs', import.meta.url),
+    'utf8',
+  );
+  assert.equal(DEFAULT_ACTIVITY_CACHE_MS, 2000);
+  assert.match(
+    portalText,
+    /isPositiveInt\(\s*options\.activityCacheMs,\s*ACTIVITY_CACHE_TTL_MS,?\s*\)/,
+  );
+  const harness = await startPortal({ portal: { taskTimeoutMs: 5000, activityCacheMs: 80 } });
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const thread = (await createThread(lea)).data.thread;
+    harness.fake.messageData = [
+      { type: 'assistant', content: [{ type: 'reasoning', text: 'en cours' }] },
+    ];
+    let releaseWait;
+    harness.fake.waitGate = new Promise((resolve) => {
+      releaseWait = resolve;
+    });
+    assert.equal((await sendThreadMessage(lea, thread.id, 'Tour long')).status, 202);
+    const countActivityFetches = () =>
+      harness.fake.requests.filter(
+        (r) =>
+          r.method === 'GET' &&
+          /\/message$/.test(r.path) &&
+          /[?&]limit=3(&|$)/.test(r.search || ''),
+      ).length;
+
+    const first = await waitForThreadState(
+      lea,
+      thread.id,
+      (state) => state.busy === true && state.activity === 'Analyse et rédaction…',
+      4000,
+    );
+    assert.equal(first.activity, 'Analyse et rédaction…');
+    const afterFirst = countActivityFetches();
+    assert.equal(afterFirst, 1, 'premiere lecture activite');
+
+    const hit = await lea.get('/api/me/state');
+    assert.equal(hit.data.activity, 'Analyse et rédaction…');
+    assert.equal(countActivityFetches(), afterFirst, 'hit de cache avant expiration');
+
+    await new Promise((resolve) => setTimeout(resolve, 130));
+    const expired = await lea.get('/api/me/state');
+    assert.equal(expired.data.activity, 'Analyse et rédaction…');
+    assert.equal(
+      countActivityFetches(),
+      afterFirst + 1,
+      'nouvelle lecture apres expiration de activityCacheMs',
+    );
+    releaseWait();
+    harness.fake.waitGate = null;
+    await waitForThreadState(lea, thread.id, (state) => !state.busy, 5000);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('activite : promptAccepted masque l ancien statut avant acceptation, echec non bloquant puis activite reelle', async () => {
+  const portalText = fs.readFileSync(
+    new URL('../opencode_vscode/family-portal.mjs', import.meta.url),
+    'utf8',
+  );
+  assert.match(portalText, /state\.promptAccepted = false;/);
+  assert.match(portalText, /state\.promptAccepted = true;/);
+  assert.match(portalText, /state\.promptAccepted === true/);
+  const harness = await startPortal({ portal: { taskTimeoutMs: 5000 } });
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const thread = (await createThread(lea)).data.thread;
+    harness.fake.messageData = [
+      { type: 'assistant', content: [{ type: 'reasoning', text: 'ancien tour' }] },
+    ];
+
+    // 1) Echec avant acceptation du prompt : le drapeau ne bloque pas la suite.
+    harness.fake.promptHandler = async () => ({ status: 500, body: { error: 'boom' } });
+    assert.equal((await sendThreadMessage(lea, thread.id, 'Echec prompt')).status, 202);
+    const failed = await waitForThreadState(
+      lea,
+      thread.id,
+      (state) => !state.busy && !state.accountBusy,
+      4000,
+    );
+    assert.equal(failed.busy, false);
+    assert.equal(failed.activity, null);
+    assert.ok(failed.lastError, 'erreur du prompt avant acceptation visible');
+
+    // 2) Tour bloque avant acceptation du POST /prompt : l ancien assistant
+    // existe cote OpenCode mais ne doit pas etre expose comme activite.
+    let releasePrompt = null;
+    harness.fake.promptHandler = async () => {
+      await new Promise((resolve) => {
+        releasePrompt = resolve;
+      });
+      return { status: 200, body: {} };
+    };
+    let releaseWait;
+    harness.fake.waitGate = new Promise((resolve) => {
+      releaseWait = resolve;
+    });
+    const countActivityFetches = () =>
+      harness.fake.requests.filter(
+        (r) =>
+          r.method === 'GET' &&
+          /\/message$/.test(r.path) &&
+          /[?&]limit=3(&|$)/.test(r.search || ''),
+      ).length;
+    const before = countActivityFetches();
+    assert.equal((await sendThreadMessage(lea, thread.id, 'Tour a accepter')).status, 202);
+    await waitForCondition(() => typeof releasePrompt === 'function', 2000);
+    const pending = await lea.get('/api/me/state');
+    assert.equal(pending.data.busy, true);
+    assert.equal(
+      pending.data.activity,
+      null,
+      'promptAccepted=false : ancien assistant masque',
+    );
+    assert.equal(
+      countActivityFetches(),
+      before,
+      'aucune lecture activite avant acceptation du prompt',
+    );
+
+    // 3) Acceptation : le libelle apparait des le poll suivant.
+    releasePrompt();
+    const accepted = await waitForThreadState(
+      lea,
+      thread.id,
+      (state) => state.busy === true && state.activity === 'Analyse et rédaction…',
+      4000,
+    );
+    assert.equal(accepted.activity, 'Analyse et rédaction…');
+    assert.ok(countActivityFetches() > before, 'lecture activite apres acceptation');
+    releaseWait();
+    harness.fake.waitGate = null;
+    await waitForThreadState(lea, thread.id, (state) => !state.busy, 5000);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('UI activite : #typing-label, #status et libelle de travail suivent data.activity', () => {
+  const portalSource = fs.readFileSync(
+    new URL('../opencode_vscode/family-portal.mjs', import.meta.url),
+    'utf8',
+  );
+  const appSource = fs.readFileSync(
+    new URL('../opencode_vscode/family-portal/app.js', import.meta.url),
+    'utf8',
+  );
+  const cssText = fs.readFileSync(
+    new URL('../opencode_vscode/family-portal/app.css', import.meta.url),
+    'utf8',
+  );
+  // #typing n est plus une zone live : #status (role=status) annonce seul.
+  assert.match(
+    portalSource,
+    /<div id="typing" class="typing" aria-hidden="true" hidden><span class="spinner" aria-hidden="true"><\/span><span id="typing-label">L'atelier travaille…<\/span><\/div>/,
+  );
+  assert.ok(!/id="typing"[^>]*role="status"/.test(portalSource), 'pas de role status sur #typing');
+  assert.match(appSource, /var typingLabelEl = document\.getElementById\('typing-label'\);/);
+  assert.match(appSource, /var lastActivity = null;/);
+  assert.ok(!appSource.includes('innerHTML'));
+  assert.match(cssText, /#typing-label\s*\{/);
+
+  const renderStateStart = appSource.indexOf('function renderState(data)');
+  const renderStateBody = appSource.slice(
+    renderStateStart,
+    appSource.indexOf('\n    function refreshThreads(', renderStateStart),
+  );
+  assert.match(
+    renderStateBody,
+    /var activity =\s*typeof data\.activity === 'string' && data\.activity\.trim\(\) \? data\.activity : null;\s*lastActivity = activity;/,
+  );
+  assert.match(
+    renderStateBody,
+    /if \(busy\) nextStatus = activity \|\| "L'agent travaille encore…";/,
+  );
+  assert.match(renderStateBody, /setText\(statusEl, nextStatus\);/);
+  const noThreadStart = appSource.indexOf('function renderNoThreadState()');
+  const noThreadEnd = appSource.indexOf('\n    function updateThreadTitle(', noThreadStart);
+  assert.match(appSource.slice(noThreadStart, noThreadEnd), /lastActivity = null;/);
+  const resetStart = appSource.indexOf('function resetThreadView()');
+  const resetEnd = appSource.indexOf('\n    function renderState(', resetStart);
+  assert.match(appSource.slice(resetStart, resetEnd), /lastActivity = null;/);
+
+  const setTextStart = appSource.indexOf('function setText(node, value)');
+  const setTextEnd = appSource.indexOf('\n    function setInert(', setTextStart);
+  const setTextSource = appSource.slice(setTextStart, setTextEnd);
+  const updateTypingStart = appSource.indexOf('function updateTyping()');
+  const updateTypingEnd = appSource.indexOf('\n    function autoGrow(', updateTypingStart);
+  const updateTypingSource = appSource.slice(updateTypingStart, updateTypingEnd);
+  assert.match(
+    updateTypingSource,
+    /if \(typingLabelEl\) setText\(typingLabelEl, lastActivity \|\| "L'atelier travaille…"\);/,
+  );
+  assert.match(
+    updateTypingSource,
+    /typingEl\.hidden = !\(lastBusy === true \|\| awaitingReply === true\);/,
+  );
+
+  const context = vm.createContext({});
+  vm.runInContext(
+    [
+      'var typingEl = { hidden: true };',
+      "var typingLabelEl = { textContent: '' };",
+      'var lastBusy = false;',
+      'var awaitingReply = false;',
+      'var lastActivity = null;',
+      setTextSource,
+      updateTypingSource,
+      'updateTyping();',
+      'var first = { hidden: typingEl.hidden, label: typingLabelEl.textContent };',
+      'lastBusy = true;',
+      "lastActivity = \"Création de la présentation : Sortie scolaire\";",
+      'updateTyping();',
+      'var second = { hidden: typingEl.hidden, label: typingLabelEl.textContent };',
+      'lastBusy = false;',
+      'lastActivity = null;',
+      'updateTyping();',
+      'var third = { hidden: typingEl.hidden, label: typingLabelEl.textContent };',
+      'this.__activityUi = { first: first, second: second, third: third };',
+    ].join('\n'),
+    context,
+  );
+  const result = context.__activityUi;
+  assert.equal(result.first.hidden, true);
+  assert.equal(result.first.label, "L'atelier travaille…");
+  assert.equal(result.second.hidden, false);
+  assert.equal(result.second.label, 'Création de la présentation : Sortie scolaire');
+  assert.equal(result.third.hidden, true);
+  assert.equal(result.third.label, "L'atelier travaille…");
+});
+
+// ---------------------------------------------------------------------------
+// 25. Styles de design (0.14.3) : classic/flat/3d/glass/paper
+// ---------------------------------------------------------------------------
+
+const DESIGN_STYLES = ['classic', 'flat', '3d', 'glass', 'paper'];
+
+function makeThemeVmTest(stored = {}, matchesDark = false) {
+  const storage = new Map(Object.entries(stored));
+  const attrs = {};
+  const dataset = {};
+  let styleValue = '';
+  Object.defineProperty(dataset, 'style', {
+    get() {
+      return styleValue;
+    },
+    set(value) {
+      styleValue = String(value);
+      attrs['data-style'] = styleValue;
+    },
+  });
+  const root = {
+    dataset,
+    style: {},
+    setAttribute(name, value) {
+      attrs[String(name)] = String(value);
+    },
+    getAttribute(name) {
+      return Object.prototype.hasOwnProperty.call(attrs, name) ? attrs[name] : null;
+    },
+  };
+  const meta = {
+    content: '#2563eb',
+    setAttribute(name, value) {
+      if (name === 'content') this.content = String(value);
+    },
+    getAttribute(name) {
+      return name === 'content' ? this.content : null;
+    },
+  };
+  const document = {
+    documentElement: root,
+    querySelector(selector) {
+      return selector === 'meta[name="theme-color"]' ? meta : null;
+    },
+  };
+  const localStorage = {
+    getItem(key) {
+      return storage.has(key) ? storage.get(key) : null;
+    },
+    setItem(key, value) {
+      storage.set(String(key), String(value));
+    },
+  };
+  const mediaQuery = {
+    matches: matchesDark,
+    addEventListener() {},
+    addListener() {},
+  };
+  const window = {
+    localStorage,
+    matchMedia() {
+      return mediaQuery;
+    },
+  };
+  const context = vm.createContext({ window, document });
+  return { context, storage, root, attrs, meta };
+}
+
+test('Design : theme.js valide atelier-style, applique data-style avant le CSS et expose AtelierThemeCore', () => {
+  const source = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'theme.js'), 'utf8');
+
+  for (const style of DESIGN_STYLES) {
+    const harness = makeThemeVmTest({ 'atelier-style': style });
+    vm.runInContext(source, harness.context, { filename: 'theme.js' });
+    assert.equal(harness.root.dataset.style, style, `data-style pour ${style}`);
+    assert.equal(harness.attrs['data-style'], style, `attribut data-style pour ${style}`);
+    const core = harness.context.window.AtelierThemeCore;
+    assert.ok(core, 'AtelierThemeCore expose');
+    assert.equal(core.STYLE_KEY, 'atelier-style');
+    assert.equal(core.STYLE_DEFAULT, 'classic');
+    assert.equal(core.normalizeStyle(style), style);
+    assert.equal(core.currentStyle(), style);
+    assert.equal(core.courant(), style);
+    assert.equal(core.styles, core.STYLE_VALUES);
+  }
+
+  // Valeur absente, invalide ou heritee d Object.prototype : repli classique.
+  for (const stored of [{}, { 'atelier-style': 'neon' }, { 'atelier-style': 'toString' }, { 'atelier-style': '' }]) {
+    const harness = makeThemeVmTest(stored);
+    vm.runInContext(source, harness.context, { filename: 'theme.js' });
+    const core = harness.context.window.AtelierThemeCore;
+    assert.equal(harness.root.dataset.style, 'classic');
+    assert.equal(core.normalizeStyle('inconnu'), 'classic');
+    assert.equal(core.normalizeStyle(undefined), 'classic');
+    assert.equal(core.normalizeStyle('toString'), 'classic');
+    assert.equal(core.currentStyle(), 'classic');
+  }
+
+  const harness = makeThemeVmTest();
+  vm.runInContext(source, harness.context, { filename: 'theme.js' });
+  const core = harness.context.window.AtelierThemeCore;
+  assert.deepEqual(Object.keys(core.STYLE_VALUES).sort(), [...DESIGN_STYLES].sort());
+  assert.equal(typeof core.applyStyle, 'function');
+  assert.equal(typeof core.setStyle, 'function');
+  assert.equal(typeof core.apply, 'function');
+  assert.equal(typeof core.set, 'function');
+  assert.equal(typeof core.courant, 'function');
+
+  // setStyle valide et persiste ; une valeur invalide est ignoree sans ecrasement.
+  assert.equal(core.setStyle('glass'), 'glass');
+  assert.equal(harness.root.dataset.style, 'glass');
+  assert.equal(harness.storage.get('atelier-style'), 'glass');
+  assert.equal(core.currentStyle(), 'glass');
+  assert.equal(core.setStyle('neon'), null);
+  assert.equal(harness.root.dataset.style, 'glass');
+  assert.equal(harness.storage.get('atelier-style'), 'glass');
+  assert.equal(core.set('paper'), 'paper');
+  assert.equal(harness.root.dataset.style, 'paper');
+  assert.equal(harness.storage.get('atelier-style'), 'paper');
+  assert.equal(core.apply('flat'), 'flat');
+  assert.equal(harness.root.dataset.style, 'flat');
+  assert.equal(harness.storage.get('atelier-style'), 'paper', 'apply ne persiste pas');
+});
+
+test('Design : pwa.js câble les boutons data-style-option, aria-pressed et clic', () => {
+  const themeSource = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'theme.js'), 'utf8');
+  const pwaSource = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'pwa.js'), 'utf8');
+  assert.ok(pwaSource.includes('data-style-option'));
+  assert.ok(pwaSource.includes('STYLE_KEY'));
+
+  function makeButton(attr, value, details) {
+    const attrs = { [attr]: value, 'aria-pressed': 'false' };
+    const listeners = {};
+    return {
+      attrs,
+      addEventListener(type, fn) {
+        listeners[type] = fn;
+      },
+      getAttribute(name) {
+        return Object.prototype.hasOwnProperty.call(attrs, name) ? attrs[name] : null;
+      },
+      setAttribute(name, value) {
+        attrs[String(name)] = String(value);
+      },
+      closest(selector) {
+        return selector === 'details' ? details : null;
+      },
+      click() {
+        if (listeners.click) listeners.click({ currentTarget: this });
+      },
+    };
+  }
+
+  const summary = { focus() {} };
+  const details = {
+    open: true,
+    addEventListener() {},
+    querySelector(selector) {
+      return selector === 'summary' ? summary : null;
+    },
+  };
+  const themeButtons = ['light', 'dark', 'system'].map((value) =>
+    makeButton('data-theme-option', value, details),
+  );
+  const accentButtons = ['blue', 'violet', 'amber'].map((value) =>
+    makeButton('data-accent-option', value, details),
+  );
+  const styleButtons = [...DESIGN_STYLES, 'neon'].map((value) =>
+    makeButton('data-style-option', value, details),
+  );
+  const document = {
+    readyState: 'complete',
+    activeElement: null,
+    body: {},
+    documentElement: null,
+    querySelector() {
+      return null;
+    },
+    querySelectorAll(selector) {
+      if (selector === '[data-theme-option]') return themeButtons;
+      if (selector === '[data-accent-option]') return accentButtons;
+      if (selector === '[data-style-option]') return styleButtons;
+      if (selector === 'details.theme-menu') return [details];
+      return [];
+    },
+    addEventListener() {},
+  };
+  document.activeElement = document.body;
+
+  const storage = new Map();
+  const root = {
+    dataset: {},
+    style: {},
+    setAttribute() {},
+    getAttribute() {
+      return null;
+    },
+  };
+  document.documentElement = root;
+  const localStorage = {
+    getItem(key) {
+      return storage.has(key) ? storage.get(key) : null;
+    },
+    setItem(key, value) {
+      storage.set(String(key), String(value));
+    },
+  };
+  const mediaQuery = { matches: false, addEventListener() {}, addListener() {} };
+  const window = {
+    localStorage,
+    matchMedia() {
+      return mediaQuery;
+    },
+    isSecureContext: false,
+    addEventListener() {},
+  };
+  const context = vm.createContext({
+    window,
+    document,
+    navigator: {},
+    console,
+  });
+  vm.runInContext(themeSource, context, { filename: 'theme.js' });
+  vm.runInContext(pwaSource, context, { filename: 'pwa.js' });
+
+  const buttonFor = (value) =>
+    styleButtons.find((button) => button.attrs['data-style-option'] === value);
+  assert.equal(root.dataset.style, 'classic');
+  assert.equal(buttonFor('classic').attrs['aria-pressed'], 'true');
+  for (const style of ['flat', '3d', 'glass', 'paper', 'neon']) {
+    assert.equal(buttonFor(style).attrs['aria-pressed'], 'false', `aria-pressed ${style}`);
+  }
+
+  buttonFor('glass').click();
+  assert.equal(root.dataset.style, 'glass');
+  assert.equal(storage.get('atelier-style'), 'glass');
+  assert.equal(buttonFor('glass').attrs['aria-pressed'], 'true');
+  assert.equal(buttonFor('classic').attrs['aria-pressed'], 'false');
+  assert.equal(window.AtelierTheme.getStyle(), 'glass');
+
+  buttonFor('3d').click();
+  assert.equal(root.dataset.style, '3d');
+  assert.equal(storage.get('atelier-style'), '3d');
+  assert.equal(buttonFor('3d').attrs['aria-pressed'], 'true');
+  assert.equal(buttonFor('glass').attrs['aria-pressed'], 'false');
+
+  // Valeur hors liste (defense en profondeur) : aucun changement d etat.
+  buttonFor('neon').click();
+  assert.equal(root.dataset.style, '3d');
+  assert.equal(storage.get('atelier-style'), '3d');
+  assert.equal(buttonFor('neon').attrs['aria-pressed'], 'false');
+});
+
+test('Design : menu Theme contient les 5 styles sur /app et les pages anonymes', async () => {
+  const harness = await startPortal();
+  try {
+    const anon = makeClient(harness.baseUrl);
+    const login = await anon.get('/login');
+    assert.equal(login.status, 200);
+    assert.ok(login.text.includes('<p class="theme-label">Design</p>'));
+    assert.ok(login.text.includes('aria-label="Design"'));
+    for (const [style, label] of [
+      ['classic', 'Classique'],
+      ['flat', 'Flat'],
+      ['3d', '3D'],
+      ['glass', 'Verre'],
+      ['paper', 'Papier'],
+    ]) {
+      assert.ok(
+        login.text.includes(
+          `<button type="button" data-style-option="${style}" aria-pressed="false">${label}</button>`,
+        ),
+        `/login : style ${style}`,
+      );
+    }
+
+    // Pages pre-MFA (setup puis TOTP) : meme menu Design partout.
+    const pending = makeClient(harness.baseUrl);
+    const pendingLogin = await loginPassword(pending, 'admin', ADMIN_PASSWORD);
+    assert.equal(pendingLogin.status, 303);
+    assert.equal(pendingLogin.headers.get('location'), '/setup/totp');
+    const setupPage = await pending.get('/setup/totp');
+    assert.equal(setupPage.status, 200);
+    assert.ok(setupPage.text.includes('<p class="theme-label">Design</p>'), 'Design sur /setup/totp');
+    for (const style of DESIGN_STYLES) {
+      assert.ok(
+        setupPage.text.includes(`data-style-option="${style}" aria-pressed="false"`),
+        `/setup/totp : bouton ${style}`,
+      );
+    }
+
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    const totpClient = makeClient(harness.baseUrl);
+    const totpLogin = await loginPassword(totpClient, 'admin', ADMIN_PASSWORD);
+    assert.equal(totpLogin.status, 303);
+    assert.equal(totpLogin.headers.get('location'), '/auth/totp');
+    const totpPage = await totpClient.get('/auth/totp');
+    assert.equal(totpPage.status, 200);
+    assert.ok(totpPage.text.includes('<p class="theme-label">Design</p>'), 'Design sur /auth/totp');
+    for (const style of DESIGN_STYLES) {
+      assert.ok(
+        totpPage.text.includes(`data-style-option="${style}" aria-pressed="false"`),
+        `/auth/totp : bouton ${style}`,
+      );
+    }
+
+    for (const pagePath of ['/app', '/app/files', '/admin', '/admin/files']) {
+      const page = await admin.get(pagePath);
+      assert.equal(page.status, 200, pagePath);
+      assert.ok(page.text.includes('<p class="theme-label">Design</p>'), `Design sur ${pagePath}`);
+      assert.ok(page.text.includes('aria-label="Design"'), `groupe Design sur ${pagePath}`);
+      for (const style of DESIGN_STYLES) {
+        assert.ok(
+          page.text.includes(`data-style-option="${style}" aria-pressed="false"`),
+          `${pagePath} : bouton ${style}`,
+        );
+      }
+    }
+  } finally {
+    await harness.close();
+  }
+});
+
+function extractDesignDeclarations(cssText, style) {
+  const clean = cssText.replace(/\/\*[\s\S]*?\*\//g, '');
+  const re = new RegExp(`:root\\[data-style="${style}"\\][^{]*\\{([^}]*)\\}`, 'g');
+  const parts = [];
+  let match;
+  while ((match = re.exec(clean)) !== null) parts.push(match[1]);
+  return parts.join('\n');
+}
+
+test('Design CSS : flat/3d/glass/paper, composants, variables texte intactes, mouvement reduit et SW v5', () => {
+  const cssText = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'app.css'), 'utf8');
+  const swJs = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'sw.js'), 'utf8');
+  assert.ok(swJs.includes("const CACHE_NAME = 'atelier-static-v5'"));
+
+  const components = [
+    '.bar',
+    '.chat-shell',
+    '.composer-box',
+    '.msg-bubble',
+    '.modal-panel',
+    '.toasts .toast',
+    '.card',
+    '.file',
+    '.admin-thread-messages',
+    'button',
+  ];
+  for (const style of ['flat', '3d', 'glass', 'paper']) {
+    assert.ok(cssText.includes(`:root[data-style="${style}"]`), `bloc ${style}`);
+    for (const component of components) {
+      assert.ok(
+        cssText.includes(`:root[data-style="${style}"] ${component}`),
+        `${style} couvre ${component}`,
+      );
+    }
+  }
+
+  // Aucun style ne redefinit une variable de couleur de texte.
+  const styleRules = [
+    ...cssText.matchAll(/:root\[data-style="(?:flat|3d|glass|paper)"\][^{]*\{([^}]*)\}/g),
+  ];
+  assert.ok(styleRules.length > 0);
+  const allStyleDeclarations = styleRules.map((match) => match[1]).join('\n');
+  assert.ok(
+    !/--(?:fg|fg-soft|accent|accent-hover|accent-soft|on-accent|muted|error|error-soft|user-fg|on-danger|on-success)\s*:/.test(
+      allStyleDeclarations,
+    ),
+    'aucune variable de couleur de texte redefinie par un style',
+  );
+
+  // flat : faibles rayons, bordures franches, aucune ombre ni degrade.
+  const flatDecls = extractDesignDeclarations(cssText, 'flat');
+  assert.match(flatDecls, /border-radius:\s*2px/);
+  assert.match(flatDecls, /border-color:\s*var\(--border-strong\)/);
+  assert.match(flatDecls, /box-shadow:\s*none/);
+  assert.match(flatDecls, /background-image:\s*none/);
+  const flatShadows = flatDecls.match(/box-shadow\s*:[^;]+/g) || [];
+  assert.ok(flatShadows.length > 0);
+  assert.ok(
+    flatShadows.every((declaration) => /none/.test(declaration)),
+    'flat n herite d aucune ombre decorative',
+  );
+
+  // 3d : ombres multiples, degrades legers, transition courte, active enfonce.
+  const relief3d = extractDesignDeclarations(cssText, '3d');
+  assert.match(relief3d, /--relief-shadow:\s*[\s\S]*?rgba/);
+  assert.match(relief3d, /--relief-shadow-pressed:/);
+  assert.match(relief3d, /--relief-gradient:\s*linear-gradient\(/);
+  assert.match(relief3d, /--relief-duration:\s*0\.12s/);
+  assert.match(relief3d, /box-shadow:\s*var\(--relief-shadow\)/);
+  assert.match(relief3d, /background-image:\s*var\(--relief-gradient\)/);
+  assert.match(relief3d, /transition:[^;]*var\(--relief-duration\)/);
+  assert.match(
+    cssText,
+    /:root\[data-style="3d"\] button:active:not\(:disabled\)[\s\S]*?\{[\s\S]*?transform:\s*translateY\(1px\);\s*box-shadow:\s*var\(--relief-shadow-pressed\);/,
+  );
+  assert.ok(cssText.includes(':root[data-style="3d"][data-theme="dark"]'));
+
+  // glass : surfaces translucides, backdrop-filter + -webkit-, fond decoratif,
+  // repli opaque @supports not.
+  const glassDecls = extractDesignDeclarations(cssText, 'glass');
+  assert.match(glassDecls, /--glass-bg:\s*rgba\(/);
+  assert.match(glassDecls, /--glass-bg-strong:\s*rgba\(/);
+  assert.match(glassDecls, /--glass-bg-opaque:\s*#[0-9a-f]{6}/i);
+  assert.match(glassDecls, /--glass-deco-a:\s*#[0-9a-f]{6}/i);
+  assert.match(glassDecls, /--glass-deco-b:\s*#[0-9a-f]{6}/i);
+  assert.match(glassDecls, /-webkit-backdrop-filter:\s*blur\(/);
+  assert.match(glassDecls, /backdrop-filter:\s*blur\([^;]*saturate\(/);
+  assert.match(glassDecls, /radial-gradient\(/);
+  const supportsIndex = cssText.indexOf('@supports not (backdrop-filter: blur(1px))');
+  assert.ok(supportsIndex > 0, 'bloc @supports not backdrop-filter present');
+  const fallbackBlock = cssText.slice(supportsIndex, cssText.indexOf('\n}\n\n:root[data-style="paper"]', supportsIndex));
+  assert.match(fallbackBlock, /background:\s*var\(--glass-bg-opaque\)/);
+  assert.match(fallbackBlock, /backdrop-filter:\s*none/);
+  assert.match(cssText, /:root\[data-style="glass"\]\[data-theme="dark"\]/);
+
+  // paper : tons chauds en degrades CSS, coins peu arrondis, ombre douce,
+  // titres serif systeme, aucune image externe.
+  const paperDecls = extractDesignDeclarations(cssText, 'paper');
+  assert.match(paperDecls, /--paper-wash:\s*linear-gradient\(/);
+  assert.match(paperDecls, /--paper-shadow:\s*0 1px 2px/);
+  assert.match(paperDecls, /--paper-serif:\s*Georgia,\s*"Times New Roman",\s*Times,\s*serif/);
+  assert.match(paperDecls, /font-family:\s*var\(--paper-serif\)/);
+  assert.match(paperDecls, /border-radius:\s*4px/);
+  assert.match(paperDecls, /box-shadow:\s*var\(--paper-shadow\)/);
+  assert.ok(!/url\s*\(/i.test(paperDecls), 'paper sans image externe');
+  assert.ok(!/https?:\/\//i.test(paperDecls), 'paper sans URL');
+  assert.ok(cssText.includes(':root[data-style="paper"][data-theme="dark"]'));
+
+  // Mouvement reduit et cibles 44 px toujours presents apres les styles.
+  const reduceBlock = cssText.slice(cssText.indexOf('@media (prefers-reduced-motion: reduce)'));
+  assert.match(reduceBlock, /transition-duration:\s*0\.01ms\s*!important/);
+  assert.match(reduceBlock, /animation-duration:\s*0\.01ms\s*!important/);
+  assert.ok(cssText.indexOf(':root[data-style="3d"]') < cssText.indexOf('@media (prefers-reduced-motion: reduce)'));
+  assertMobileTapTargets(cssText, ['.theme-options button', 'button', '.scroll-bottom', '.send-btn']);
+});
+
+function parseCssColorForTest(value) {
+  const text = String(value).trim();
+  const hexMatch = /^#([0-9a-f]{6})$/i.exec(text);
+  if (hexMatch) {
+    return {
+      rgb: [
+        parseInt(hexMatch[1].slice(0, 2), 16),
+        parseInt(hexMatch[1].slice(2, 4), 16),
+        parseInt(hexMatch[1].slice(4, 6), 16),
+      ],
+      a: 1,
+    };
+  }
+  const rgbaMatch = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([0-9.]+))?\s*\)$/.exec(
+    text,
+  );
+  assert.ok(rgbaMatch, `couleur analysable: ${value}`);
+  return {
+    rgb: [Number(rgbaMatch[1]), Number(rgbaMatch[2]), Number(rgbaMatch[3])],
+    a: rgbaMatch[4] === undefined ? 1 : Number(rgbaMatch[4]),
+  };
+}
+
+function compositeOverHex(foreground, background) {
+  const fg = parseCssColorForTest(foreground);
+  const bg = parseCssColorForTest(background);
+  assert.equal(bg.a, 1, `fond de base opaque attendu: ${background}`);
+  const rgb = fg.rgb.map((channel, index) =>
+    Math.round(channel * fg.a + bg.rgb[index] * (1 - fg.a)),
+  );
+  return `#${rgb.map((channel) => channel.toString(16).padStart(2, '0')).join('')}`;
+}
+
+test('Design WCAG : surfaces glass composees sur --bg et degrades de base, 2 themes x 3 accents >= 4,5:1', () => {
+  const cssText = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'app.css'), 'utf8');
+  const rules = parseRootVars(cssText);
+  assert.ok(rules.has(':root[data-style="glass"]'));
+  assert.ok(rules.has(':root[data-style="glass"][data-theme="dark"]'));
+
+  for (const theme of ['light', 'dark']) {
+    for (const accent of ['blue', 'violet', 'amber']) {
+      const selectors = [':root'];
+      if (accent !== 'blue') selectors.push(`:root[data-accent="${accent}"]`);
+      if (theme === 'dark') {
+        selectors.push(':root[data-theme="dark"]');
+        if (accent !== 'blue') {
+          selectors.push(`:root[data-theme="dark"][data-accent="${accent}"]`);
+        }
+      }
+      selectors.push(':root[data-style="glass"]');
+      if (theme === 'dark') selectors.push(':root[data-style="glass"][data-theme="dark"]');
+      const vars = resolveVars(rules, selectors);
+
+      const baseSurfaces = ['--bg', '--glass-deco-a', '--glass-deco-b'];
+      const glassSurfaces = ['--glass-bg', '--glass-bg-strong', '--glass-bg-opaque'];
+      const textVars = ['--fg', '--fg-soft', '--muted', '--error', '--accent', '--user-fg'];
+
+      for (const base of baseSurfaces) {
+        for (const surface of glassSurfaces) {
+          const effective = compositeOverHex(vars[surface], vars[base]);
+          for (const textVar of textVars) {
+            const ratio = contrastRatio(vars[textVar], effective);
+            assert.ok(
+              ratio >= 4.5,
+              `${theme}/${accent} ${textVar} sur ${surface} compose sur ${base} = ${ratio.toFixed(2)} (< 4.5)`,
+            );
+          }
+        }
+      }
+    }
+  }
+});
+
+test('UI 0.14.3 (correctifs) : --bar-h/--composer-h mesures, toasts au-dessus de Revenir en bas, menu mobile', () => {
+  const cssText = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'app.css'), 'utf8');
+  const appSource = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'app.js'), 'utf8');
+  const rules = parseRootVars(cssText);
+
+  // Replis CSS raisonnables avant mesure / sans JS.
+  const rootVars = rules.get(':root');
+  assert.equal(rootVars['--bar-h'], '3.5rem');
+  assert.equal(rootVars['--composer-h'], '7rem');
+
+  // #toasts : juste au-dessus du bouton Revenir en bas, jamais sur l'en-tete.
+  const toastsRuleMatch = /\.toasts\s*\{([^}]*)\}/.exec(cssText);
+  assert.ok(toastsRuleMatch, 'regle .toasts presente');
+  const toastsRule = toastsRuleMatch[1];
+  assert.match(toastsRule, /position:\s*fixed/);
+  assert.match(toastsRule, /top:\s*auto/);
+  assert.ok(!/top:\s*calc/.test(toastsRule), 'plus de placement en haut sous la barre');
+  assert.match(
+    toastsRule,
+    /bottom:\s*calc\(var\(--composer-h, 7rem\) \+ 4\.25rem\);/,
+  );
+  assert.ok(
+    !/env\(safe-area-inset/.test(toastsRule),
+    'aucun double comptage de l encoche dans .toasts',
+  );
+  assert.match(toastsRule, /right:\s*1rem/);
+  assert.match(toastsRule, /left:\s*auto/);
+  assert.match(toastsRule, /max-width:\s*min\(420px, calc\(100vw - 2rem\)\)/);
+  assert.ok(!/bottom:\s*calc\(7rem/.test(toastsRule), 'plus de bottom fixe a 7rem');
+  assert.ok(!/translateX\(-50%\)/.test(toastsRule), 'plus de centrage horizontal fixe');
+  // 4.25rem place le bas des toasts au-dessus du bouton de 44 px (0.75 + 2.75rem).
+  assert.ok(4.25 > 0.75 + 44 / 16, 'reserve toasts superieure au bouton Revenir en bas');
+
+  // #scroll-bottom : juste au-dessus du composer (et typing/error cumules).
+  const scrollRuleMatch = /\.scroll-bottom\s*\{([^}]*)\}/.exec(cssText);
+  assert.ok(scrollRuleMatch, 'regle .scroll-bottom presente');
+  const scrollRule = scrollRuleMatch[1];
+  assert.match(
+    scrollRule,
+    /bottom:\s*calc\(var\(--composer-h, 7rem\) \+ 0\.75rem\);/,
+  );
+  assert.ok(
+    !/env\(safe-area-inset/.test(scrollRule),
+    'aucun double comptage de l encoche dans .scroll-bottom',
+  );
+  assert.match(scrollRule, /right:\s*1rem/);
+  assert.ok(!/bottom:\s*calc\(5\.5rem/.test(scrollRule), 'plus de bottom fixe a 5.5rem');
+
+  // app.js : mesure du composer via ResizeObserver + resize, --composer-h seul.
+  assert.match(appSource, /function initLayoutMetrics\(\)/);
+  assert.match(appSource, /new ResizeObserver\(/);
+  assert.match(appSource, /window\.addEventListener\('resize', measure\)/);
+  assert.ok(
+    !appSource.includes("setProperty('--bar-h'"),
+    'app.js n observe plus la barre : pwa.js la mesure sur toutes les pages',
+  );
+  assert.match(appSource, /root\.style\.setProperty\('--composer-h', composerH \+ 'px'\)/);
+  assert.match(
+    appSource,
+    /visibleHeight\(formEl\) \+ visibleHeight\(typingEl\) \+ visibleHeight\(errorEl\)/,
+  );
+  assert.match(appSource, /function visibleHeight\(node\) \{\s*if \(!node \|\| node\.hidden\) return 0;/);
+  assert.match(appSource, /initLayoutMetrics\(\);\s*initChat\(\);\s*initGallery\(\);/);
+
+  // pwa.js : mesure universelle de la barre (toutes pages via layout()).
+  const pwaSource = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'pwa.js'), 'utf8');
+  assert.match(pwaSource, /function initBarMetrics\(\)/);
+  assert.match(pwaSource, /document\.querySelector\('\.bar'\)/);
+  assert.match(pwaSource, /new ResizeObserver\(measureBar\)/);
+  assert.match(pwaSource, /window\.addEventListener\('resize', measureBar\)/);
+  assert.match(pwaSource, /root\.style\.setProperty\('--bar-h', barH \+ 'px'\)/);
+  assert.match(pwaSource, /DOMContentLoaded/);
+  assert.match(pwaSource, /initBarMetrics\(\);/);
+
+  // Comportement app.js : les hauteurs visibles sont additionnees et republiees.
+  const metricsStart = appSource.indexOf('var layoutMeasure = null;');
+  const metricsEnd = appSource.indexOf('\n  function initGallery()', metricsStart);
+  assert.ok(metricsStart > 0 && metricsEnd > metricsStart);
+  const metricsSource = appSource.slice(metricsStart, metricsEnd);
+  const cssProps = {};
+  const root = {
+    style: {
+      setProperty(name, value) {
+        cssProps[name] = String(value);
+      },
+    },
+  };
+  const formNode = { hidden: false, offsetHeight: 130 };
+  const typingNode = { hidden: true, offsetHeight: 28 };
+  const errorNode = { hidden: false, offsetHeight: 18 };
+  const windowListeners = {};
+  const observedNodes = [];
+  let resizeObserverCallback = null;
+  function FakeResizeObserver(callback) {
+    resizeObserverCallback = callback;
+    this.observe = (node) => observedNodes.push(node);
+  }
+  const metricsContext = vm.createContext({
+    document: {
+      documentElement: root,
+      getElementById(id) {
+        if (id === 'chat-form') return formNode;
+        if (id === 'typing') return typingNode;
+        if (id === 'error') return errorNode;
+        return null;
+      },
+    },
+    window: {
+      addEventListener(type, fn) {
+        windowListeners[type] = fn;
+      },
+    },
+    ResizeObserver: FakeResizeObserver,
+  });
+  vm.runInContext(
+    `${metricsSource}\ninitLayoutMetrics();\nthis.__measure = layoutMeasure;`,
+    metricsContext,
+  );
+  assert.equal(cssProps['--composer-h'], '148px', 'form 130 + error 18 (typing masque)');
+  assert.equal(cssProps['--bar-h'], undefined, 'bar-h non pose par app.js');
+  assert.deepEqual(observedNodes, [formNode, typingNode, errorNode]);
+  assert.equal(typeof windowListeners.resize, 'function', 'ecoute resize posee');
+  assert.equal(typeof metricsContext.__measure, 'function');
+
+  // Typing visible puis erreur masquee : la somme suit l etat reel.
+  typingNode.hidden = false;
+  resizeObserverCallback();
+  assert.equal(cssProps['--composer-h'], '176px', 'form 130 + typing 28 + error 18');
+  errorNode.hidden = true;
+  windowListeners.resize();
+  assert.equal(cssProps['--composer-h'], '158px', 'form 130 + typing 28');
+
+  // Comportement pwa.js : --bar-h mesuree et mise a jour.
+  const barSourceStart = pwaSource.indexOf('function initBarMetrics()');
+  const barSourceEnd = pwaSource.indexOf('\n\n  initBarMetrics();', barSourceStart);
+  assert.ok(barSourceStart > 0 && barSourceEnd > barSourceStart);
+  const barSource = pwaSource.slice(barSourceStart, barSourceEnd);
+  const barProps = {};
+  const barRoot = {
+    style: {
+      setProperty(name, value) {
+        barProps[name] = String(value);
+      },
+    },
+  };
+  const barNode = { offsetHeight: 64 };
+  const barWindowListeners = {};
+  const observedBarNodes = [];
+  let barResizeCallback = null;
+  function BarResizeObserver(callback) {
+    barResizeCallback = callback;
+    this.observe = (node) => observedBarNodes.push(node);
+  }
+  const barContext = vm.createContext({
+    document: {
+      documentElement: barRoot,
+      readyState: 'complete',
+      querySelector(selector) {
+        return selector === '.bar' ? barNode : null;
+      },
+      addEventListener() {},
+    },
+    window: {
+      addEventListener(type, fn) {
+        barWindowListeners[type] = fn;
+      },
+    },
+    ResizeObserver: BarResizeObserver,
+  });
+  vm.runInContext(`${barSource}\ninitBarMetrics();`, barContext);
+  assert.equal(barProps['--bar-h'], '64px');
+  assert.deepEqual(observedBarNodes, [barNode]);
+  barNode.offsetHeight = 70;
+  barResizeCallback();
+  assert.equal(barProps['--bar-h'], '70px');
+  barNode.offsetHeight = 66;
+  barWindowListeners.resize();
+  assert.equal(barProps['--bar-h'], '66px');
+
+  // Menu Theme : panneau fixe sous la barre sous 600 px, aligne a droite au bureau.
+  assert.match(cssText, /\.theme-panel\s*\{[^}]*position:\s*absolute;[^}]*right:\s*0;/);
+  const mobilePanelIndex = cssText.indexOf('@media (max-width: 600px)');
+  assert.ok(mobilePanelIndex > 0, 'media mobile menu theme present');
+  const mobilePanelBlock = cssText.slice(
+    mobilePanelIndex,
+    cssText.indexOf('\n}\n', mobilePanelIndex),
+  );
+  assert.match(mobilePanelBlock, /\.theme-panel\s*\{/);
+  assert.match(mobilePanelBlock, /position:\s*fixed/);
+  assert.match(mobilePanelBlock, /left:\s*0\.5rem/);
+  assert.match(mobilePanelBlock, /right:\s*0\.5rem/);
+  assert.match(
+    mobilePanelBlock,
+    /top:\s*calc\(var\(--bar-h, 3\.5rem\) \+ 0\.5rem\);/,
+  );
+  assert.match(mobilePanelBlock, /width:\s*auto/);
+  assert.match(mobilePanelBlock, /max-width:\s*none/);
+  assert.match(
+    mobilePanelBlock,
+    /max-height:\s*calc\(100dvh - var\(--bar-h, 3\.5rem\) - 1rem\);/,
+  );
+  assert.match(mobilePanelBlock, /overflow-y:\s*auto/);
+  assert.ok(
+    !/env\(safe-area-inset/.test(mobilePanelBlock),
+    'aucun double comptage de l encoche dans le panneau menu mobile',
+  );
+
+  // Groupe Design en grille reguliere 3 colonnes ; Theme/Palette inchanges.
+  assert.match(
+    cssText,
+    /\.theme-options\[aria-label="Design"\]\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\);/,
+  );
+  assert.match(cssText, /\.theme-options\s*\{[^}]*display:\s*flex;[^}]*flex-wrap:\s*wrap;/);
+  // Statut long : tronque proprement dans l en-tete sans deborder.
+  const headerRule = /\.chat-header\s*\{([^}]*)\}/.exec(cssText);
+  assert.ok(headerRule, 'regle .chat-header presente');
+  assert.match(headerRule[1], /min-width:\s*0;/);
+  const statusRule = /\.chat-header \.status\s*\{([^}]*)\}/.exec(cssText);
+  assert.ok(statusRule, 'regle .chat-header .status presente');
+  assert.match(statusRule[1], /white-space:\s*nowrap;/);
+  assert.match(statusRule[1], /overflow:\s*hidden;/);
+  assert.match(statusRule[1], /text-overflow:\s*ellipsis;/);
+  assert.match(statusRule[1], /min-width:\s*0;/);
+  assert.match(statusRule[1], /flex:\s*0 1 auto;/);
+
+  // Les regles des styles design ne touchent pas ces positions.
+  assert.ok(!/data-style="[^"]+"\][^{]*\.toasts[^{]*\{[^}]*(?:top|bottom|left|right):/.test(cssText));
+});
+
+test('Design systeme sombre : styles alignes sur le dark explicite, contraste glass et .bar sans bloc conteneur', () => {
+  const cssText = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'app.css'), 'utf8');
+  const rules = parseRootVars(cssText);
+  for (const style of ['flat', '3d', 'glass', 'paper']) {
+    assert.ok(
+      rules.has(`:root:not([data-theme])[data-style="${style}"]`),
+      `style ${style} en theme systeme sombre`,
+    );
+  }
+
+  const styleVarNames = {
+    '3d': ['--relief-shadow', '--relief-shadow-pressed', '--relief-gradient', '--relief-duration'],
+    glass: [
+      '--glass-bg',
+      '--glass-bg-strong',
+      '--glass-bg-opaque',
+      '--glass-border',
+      '--glass-highlight',
+      '--glass-shadow',
+      '--glass-deco-a',
+      '--glass-deco-b',
+    ],
+    paper: ['--paper-wash', '--paper-shadow', '--paper-serif'],
+  };
+  const paletteNames = [
+    '--bg',
+    '--bg-elev',
+    '--card',
+    '--fg',
+    '--fg-soft',
+    '--muted',
+    '--accent',
+    '--accent-hover',
+    '--accent-soft',
+    '--on-accent',
+    '--user-bubble',
+    '--user-fg',
+    '--error',
+    '--error-soft',
+  ];
+  function resolveStyleVars(theme, accent, style) {
+    const selectors = [':root'];
+    if (accent !== 'blue') selectors.push(`:root[data-accent="${accent}"]`);
+    if (theme === 'dark') {
+      selectors.push(':root[data-theme="dark"]');
+      if (accent !== 'blue') selectors.push(`:root[data-theme="dark"][data-accent="${accent}"]`);
+    } else {
+      selectors.push(':root:not([data-theme])');
+      if (accent !== 'blue') {
+        selectors.push(`:root:not([data-theme])[data-accent="${accent}"]`);
+      }
+    }
+    selectors.push(`:root[data-style="${style}"]`);
+    if (theme === 'dark') selectors.push(`:root[data-style="${style}"][data-theme="dark"]`);
+    else selectors.push(`:root:not([data-theme])[data-style="${style}"]`);
+    return resolveVars(rules, selectors);
+  }
+
+  for (const accent of ['blue', 'violet', 'amber']) {
+    const darkPalette = resolveStyleVars('dark', accent, 'classic');
+    const systemDarkPalette = resolveStyleVars('system-dark', accent, 'classic');
+    for (const key of paletteNames) {
+      assert.equal(
+        systemDarkPalette[key],
+        darkPalette[key],
+        `${key} identique en system-dark/${accent} et dark/${accent}`,
+      );
+    }
+    const normalizeVar = (value) => String(value ?? '').replace(/\s+/g, ' ').trim();
+    for (const style of ['3d', 'glass', 'paper']) {
+      const darkVars = resolveStyleVars('dark', accent, style);
+      const systemDarkVars = resolveStyleVars('system-dark', accent, style);
+      for (const key of styleVarNames[style]) {
+        assert.equal(
+          normalizeVar(systemDarkVars[key]),
+          normalizeVar(darkVars[key]),
+          `${style} ${key} identique en system-dark/${accent} et dark/${accent}`,
+        );
+      }
+    }
+
+    // Surfaces glass composees en system-dark : contrastes AA.
+    const vars = resolveStyleVars('system-dark', accent, 'glass');
+    for (const base of ['--bg', '--glass-deco-a', '--glass-deco-b']) {
+      for (const surface of ['--glass-bg', '--glass-bg-strong', '--glass-bg-opaque']) {
+        const effective = compositeOverHex(vars[surface], vars[base]);
+        for (const textVar of ['--fg', '--fg-soft', '--muted', '--error', '--accent', '--user-fg']) {
+          const ratio = contrastRatio(vars[textVar], effective);
+          assert.ok(
+            ratio >= 4.5,
+            `system-dark/${accent} ${textVar} sur ${surface} compose sur ${base} = ${ratio.toFixed(2)} (< 4.5)`,
+          );
+        }
+      }
+    }
+  }
+
+  // Aucun bloc de style (y compris system-dark) ne redefinit de couleur texte.
+  const styleRules = [
+    ...cssText.matchAll(/:root[^{}]*\[data-style="(?:flat|3d|glass|paper)"\][^{]*\{([^}]*)\}/g),
+  ];
+  assert.ok(styleRules.length > 0);
+  const styleDeclarations = styleRules.map((match) => match[1]).join('\n');
+  assert.ok(
+    !/--(?:fg|fg-soft|accent|accent-hover|accent-soft|on-accent|muted|error|error-soft|user-fg|on-danger|on-success)\s*:/.test(
+      styleDeclarations,
+    ),
+    'aucune variable de couleur de texte redefinie par un style ou son override sombre',
+  );
+
+  // .bar ne doit creer ni bloc conteneur ni pile au-dessus du panneau mobile :
+  // pas de backdrop-filter/filter/transform/perspective/contain sur .bar.
+  const cleanCss = cssText.replace(/\/\*[\s\S]*?\*\//g, '');
+  const rulesList = [...cleanCss.matchAll(/([^{}]+)\{([^{}]*)\}/g)];
+  const propertyValues = (declarations, property, withWebkit = false) => {
+    const re = new RegExp(
+      `(?:^|;)\\s*${withWebkit ? '(?:-webkit-)?' : ''}${property}\\s*:\\s*([^;]+)`,
+      'g',
+    );
+    return [...declarations.matchAll(re)].map((match) => match[1].trim().toLowerCase());
+  };
+  for (const match of rulesList) {
+    const selector = match[1];
+    const declarations = match[2];
+    if (!/(?:^|[,\s])\.bar(?![-\w])/.test(selector)) continue;
+    for (const value of propertyValues(declarations, 'backdrop-filter', true)) {
+      assert.equal(
+        value,
+        'none',
+        `backdrop-filter non neutralise sur ${selector.trim().slice(0, 80)}`,
+      );
+    }
+    for (const value of propertyValues(declarations, 'filter', true)) {
+      assert.equal(value, 'none', `filter interdit sur ${selector.trim().slice(0, 80)}`);
+    }
+    for (const property of ['transform', 'perspective', 'contain', 'will-change']) {
+      for (const value of propertyValues(declarations, property)) {
+        assert.ok(
+          value === 'none' || value === 'auto',
+          `${property} interdit sur ${selector.trim().slice(0, 80)}`,
+        );
+      }
+    }
+  }
+  const glassBarRule = /:root\[data-style="glass"\] \.bar\s*\{([^}]*)\}/.exec(cssText);
+  assert.ok(glassBarRule, 'regle glass .bar dediee');
+  assert.match(glassBarRule[1], /background:\s*var\(--glass-bg\)/);
+  assert.ok(!/backdrop-filter/.test(glassBarRule[1]), 'pas de backdrop-filter sur glass .bar');
+
+  const baseBarRule = /(?:^|\n)\.bar\s*\{([^}]*)\}/.exec(cleanCss);
+  const toastsRule = /(?:^|\n)\.toasts\s*\{([^}]*)\}/.exec(cleanCss);
+  const themePanelRule = /(?:^|\n)\.theme-panel\s*\{([^}]*)\}/.exec(cleanCss);
+  assert.ok(baseBarRule && toastsRule && themePanelRule);
+  const zIndexOf = (declarations) => {
+    const m = /z-index\s*:\s*(\d+)/.exec(declarations);
+    assert.ok(m, 'z-index present');
+    return Number(m[1]);
+  };
+  const barZ = zIndexOf(baseBarRule[1]);
+  const toastsZ = zIndexOf(toastsRule[1]);
+  const panelZ = zIndexOf(themePanelRule[1]);
+  assert.ok(barZ > toastsZ, 'contexte .bar au-dessus des toasts');
+  assert.ok(panelZ > toastsZ, 'panneau theme au-dessus des toasts');
+
+  const htmlBodyRule = /(?:^|\n)html,\s*\nbody\s*\{([^}]*)\}/.exec(cleanCss);
+  assert.ok(htmlBodyRule, 'bloc html/body present');
+  assert.ok(
+    !/(?:^|;)\s*(?:transform|filter|perspective|contain|will-change)\s*:/.test(htmlBodyRule[1]),
+    'aucun ancetre html/body ne cree de bloc conteneur',
+  );
 });

@@ -93,12 +93,19 @@ configuration also carries the root key `username: "opencode"`
 The `opencode_assist` component sends `Accept: application/json` on its calls
 (`integrations/opencode_assist/api.py:166-173`,
 `integrations/opencode_assist/config_flow.py:48-53`), as does the family portal
-on its outgoing OpenCode requests (`opencode_vscode/family-portal.mjs:1957-1981`);
+on its outgoing OpenCode requests (`opencode_vscode/family-portal.mjs:2183-2207`);
 both are OpenCode 2.6.x requirements (ADR-0051). The family portal UI itself
 (documented in [opencode_vscode_famille/DOCS.md](../opencode_vscode_famille/DOCS.md))
-ships the 0.14.2 accessibility/layout polish: 44 px mobile targets, `theme.js`
+ships the 0.14.2 accessibility/layout polish (44 px mobile targets, `theme.js`
 loaded before `app.css`, visible focus, reduced motion and a single live
-announcer (ADR-0064).
+announcer; ADR-0064) and the 0.14.3 additions: a live activity status derived
+from OpenCode assistant parts and shown in `#status` / `#typing-label`
+(ADR-0065), five selectable design styles (`classic`, `flat`, `3d`, `glass`,
+`paper`) applied before the stylesheet through `data-style` with a Design menu
+on every page (ADR-0066), plus capture-driven layout fixes (`--bar-h` and
+`--composer-h` measurements, toasts kept above « Revenir en bas », viewport-
+contained mobile theme panel, truncated status text and service worker
+`atelier-static-v5`).
 
 ## Hardening
 

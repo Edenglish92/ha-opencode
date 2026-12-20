@@ -10,6 +10,7 @@
   if (core) {
     var theme = core.normalizeTheme(core.read(core.THEME_KEY));
     var accent = core.normalizeAccent(core.read(core.ACCENT_KEY));
+    var style = core.normalizeStyle(core.read(core.STYLE_KEY));
 
     var mediaQuery =
       typeof window.matchMedia === 'function'
@@ -37,6 +38,14 @@
           accentButton.getAttribute('data-accent-option') === accent ? 'true' : 'false',
         );
       }
+      var styleButtons = document.querySelectorAll('[data-style-option]');
+      for (var k = 0; k < styleButtons.length; k += 1) {
+        var styleButton = styleButtons[k];
+        styleButton.setAttribute(
+          'aria-pressed',
+          styleButton.getAttribute('data-style-option') === style ? 'true' : 'false',
+        );
+      }
     }
 
     function applyTheme() {
@@ -56,6 +65,14 @@
       accent = value;
       core.write(core.ACCENT_KEY, value);
       applyTheme();
+    }
+
+    function setStyle(value) {
+      if (core.normalizeStyle(value) !== value) return;
+      var applied = core.setStyle(value);
+      if (!applied) return;
+      style = applied;
+      syncControls();
     }
 
     function restoreThemeMenuFocus(details) {
@@ -98,6 +115,15 @@
           closeThemeMenu(details);
         });
       }
+      var styleButtons = document.querySelectorAll('[data-style-option]');
+      for (var s = 0; s < styleButtons.length; s += 1) {
+        styleButtons[s].addEventListener('click', function (event) {
+          var button = event.currentTarget;
+          setStyle(button.getAttribute('data-style-option'));
+          var details = button.closest ? button.closest('details') : null;
+          closeThemeMenu(details);
+        });
+      }
       var menus = document.querySelectorAll('details.theme-menu');
       for (var k = 0; k < menus.length; k += 1) {
         menus[k].addEventListener('keydown', function (event) {
@@ -135,11 +161,46 @@
       getAccent: function () {
         return accent;
       },
+      getStyle: function () {
+        return style;
+      },
       effectiveTheme: effectiveTheme,
       setTheme: setTheme,
       setAccent: setAccent,
+      setStyle: setStyle,
     };
   }
+
+  // Mesure universelle de la barre (toutes les pages chargent pwa.js via
+  // layout()), pour que le panneau theme mobile reste sous la barre meme sur
+  // /login, /setup/totp, /auth/totp et /admin*.
+  function initBarMetrics() {
+    var root = document.documentElement;
+    function measureBar() {
+      if (!root || !root.style || typeof root.style.setProperty !== 'function') return;
+      var barEl = document.querySelector('.bar');
+      var barH = barEl ? barEl.offsetHeight || 0 : 0;
+      root.style.setProperty('--bar-h', barH + 'px');
+    }
+    function bindBarMetrics() {
+      measureBar();
+      if (typeof ResizeObserver === 'function') {
+        var barEl = document.querySelector('.bar');
+        if (barEl) {
+          var observer = new ResizeObserver(measureBar);
+          observer.observe(barEl);
+        }
+      }
+      window.addEventListener('resize', measureBar);
+    }
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', bindBarMetrics);
+    } else {
+      bindBarMetrics();
+    }
+  }
+
+  initBarMetrics();
 
   if ('serviceWorker' in navigator && window.isSecureContext) {
     window.addEventListener('load', function () {

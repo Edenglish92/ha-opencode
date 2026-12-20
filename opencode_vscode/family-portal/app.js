@@ -197,6 +197,42 @@
     });
   }
 
+  var layoutMeasure = null;
+
+  function initLayoutMetrics() {
+    var root = document.documentElement;
+    if (!root || !root.style || typeof root.style.setProperty !== 'function') return;
+    var formEl = document.getElementById('chat-form');
+    var typingEl = document.getElementById('typing');
+    var errorEl = document.getElementById('error');
+
+    function visibleHeight(node) {
+      if (!node || node.hidden) return 0;
+      return node.offsetHeight || 0;
+    }
+
+    function measure() {
+      // Le bouton Revenir en bas passe au-dessus du composer, de l'indicateur
+      // de travail et de l'erreur visibles (hauteur cumulee reelle).
+      var composerH =
+        visibleHeight(formEl) + visibleHeight(typingEl) + visibleHeight(errorEl);
+      root.style.setProperty('--composer-h', composerH + 'px');
+    }
+
+    measure();
+    layoutMeasure = measure;
+    if (typeof ResizeObserver === 'function') {
+      var observer = new ResizeObserver(function () {
+        measure();
+      });
+      var observed = [formEl, typingEl, errorEl];
+      for (var i = 0; i < observed.length; i += 1) {
+        if (observed[i]) observer.observe(observed[i]);
+      }
+    }
+    window.addEventListener('resize', measure);
+  }
+
   function initGallery() {
     var gallery = document.getElementById('gallery');
     if (!gallery) return;
@@ -245,6 +281,7 @@
     var input = document.getElementById('text');
     var submitBtn = form ? form.querySelector('button[type="submit"]') : null;
     var typingEl = document.getElementById('typing');
+    var typingLabelEl = document.getElementById('typing-label');
     var toastsEl = document.getElementById('toasts');
     var meta = document.querySelector('meta[name="csrf-token"]');
     var csrf = chat.getAttribute('data-csrf') || (meta ? meta.getAttribute('content') : '') || '';
@@ -283,6 +320,7 @@
     var lastMessages = null;
     var lastBusy = null;
     var lastAccountBusy = null;
+    var lastActivity = null;
     var awaitingReply = false;
     var awaitingSawBusy = false;
     var awaitingContext = null;
@@ -907,8 +945,9 @@
     }
 
     function updateTyping() {
-      if (!typingEl) return;
-      typingEl.hidden = !(lastBusy === true || awaitingReply === true);
+      if (typingLabelEl) setText(typingLabelEl, lastActivity || "L'atelier travaille…");
+      if (typingEl) typingEl.hidden = !(lastBusy === true || awaitingReply === true);
+      if (typeof layoutMeasure === 'function') layoutMeasure();
     }
 
     function autoGrow() {
@@ -993,6 +1032,7 @@
       lastMessages = null;
       lastBusy = false;
       lastAccountBusy = false;
+      lastActivity = null;
       clearAwaitingReply();
       pendingSent = null;
       messageStamps = [];
@@ -1177,6 +1217,7 @@
       lastMessages = null;
       lastBusy = null;
       lastAccountBusy = null;
+      lastActivity = null;
       clearAwaitingReply();
       pendingSent = null;
       messageStamps = [];
@@ -1217,8 +1258,11 @@
       if (data.title && threadTitleEl && selectedThreadId === data.threadId) {
         threadTitleEl.textContent = String(data.title);
       }
+      var activity =
+        typeof data.activity === 'string' && data.activity.trim() ? data.activity : null;
+      lastActivity = activity;
       var nextStatus = 'Prêt.';
-      if (busy) nextStatus = "L'agent travaille encore…";
+      if (busy) nextStatus = activity || "L'agent travaille encore…";
       else if (accountBusy) nextStatus = 'Une réponse est déjà en cours dans une autre discussion.';
       else if (data.recovering || awaitingReply) nextStatus = "Réponse en attente de l'agent…";
       setText(statusEl, nextStatus);
@@ -1928,6 +1972,7 @@
       });
   }
 
+  initLayoutMetrics();
   initChat();
   initGallery();
 })();
