@@ -1,146 +1,145 @@
-// Theme (clair/sombre/systeme + accent) et enregistrement du service worker
-// PWA sur toutes les pages du portail (CSP script-src 'self').
+// Menu de theme (clair/sombre/systeme + accent), ecoute de
+// prefers-color-scheme et enregistrement du service worker. La logique de
+// theme partagee (lecture, validation, table de couleurs) vit dans theme.js,
+// charge dans le <head> avant app.css (CSP script-src 'self').
 (function () {
   'use strict';
 
-  var THEME_KEY = 'atelier-theme';
-  var ACCENT_KEY = 'atelier-accent';
-  var THEME_VALUES = { light: true, dark: true, system: true };
-  var ACCENT_VALUES = { blue: true, violet: true, amber: true };
-  var THEME_COLORS = {
-    light: { blue: '#2563eb', violet: '#6d28d9', amber: '#92400e' },
-    dark: { blue: '#1e3a8a', violet: '#4c1d95', amber: '#78350f' },
-  };
+  var core = window.AtelierThemeCore;
 
-  function read(key) {
-    try {
-      return window.localStorage.getItem(key) || '';
-    } catch (e) {
-      return '';
+  if (core) {
+    var theme = core.normalizeTheme(core.read(core.THEME_KEY));
+    var accent = core.normalizeAccent(core.read(core.ACCENT_KEY));
+
+    var mediaQuery =
+      typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-color-scheme: dark)')
+        : null;
+
+    function effectiveTheme() {
+      return core.resolveTheme(theme, mediaQuery && mediaQuery.matches);
     }
-  }
 
-  function write(key, value) {
-    try {
-      window.localStorage.setItem(key, value);
-    } catch (e) {
-      // Stockage indisponible (navigation privee) : le choix reste en memoire.
+    function syncControls() {
+      var themeButtons = document.querySelectorAll('[data-theme-option]');
+      for (var i = 0; i < themeButtons.length; i += 1) {
+        var themeButton = themeButtons[i];
+        themeButton.setAttribute(
+          'aria-pressed',
+          themeButton.getAttribute('data-theme-option') === theme ? 'true' : 'false',
+        );
+      }
+      var accentButtons = document.querySelectorAll('[data-accent-option]');
+      for (var j = 0; j < accentButtons.length; j += 1) {
+        var accentButton = accentButtons[j];
+        accentButton.setAttribute(
+          'aria-pressed',
+          accentButton.getAttribute('data-accent-option') === accent ? 'true' : 'false',
+        );
+      }
     }
-  }
 
-  var theme = read(THEME_KEY);
-  if (!THEME_VALUES[theme]) theme = 'system';
-  var accent = read(ACCENT_KEY);
-  if (!ACCENT_VALUES[accent]) accent = 'blue';
-
-  var mediaQuery =
-    typeof window.matchMedia === 'function'
-      ? window.matchMedia('(prefers-color-scheme: dark)')
-      : null;
-
-  function effectiveTheme() {
-    if (theme === 'dark' || theme === 'light') return theme;
-    return mediaQuery && mediaQuery.matches ? 'dark' : 'light';
-  }
-
-  function syncControls() {
-    var themeButtons = document.querySelectorAll('[data-theme-option]');
-    for (var i = 0; i < themeButtons.length; i += 1) {
-      var themeButton = themeButtons[i];
-      themeButton.setAttribute(
-        'aria-pressed',
-        themeButton.getAttribute('data-theme-option') === theme ? 'true' : 'false',
-      );
+    function applyTheme() {
+      core.applyTheme(theme, accent, mediaQuery && mediaQuery.matches);
+      syncControls();
     }
-    var accentButtons = document.querySelectorAll('[data-accent-option]');
-    for (var j = 0; j < accentButtons.length; j += 1) {
-      var accentButton = accentButtons[j];
-      accentButton.setAttribute(
-        'aria-pressed',
-        accentButton.getAttribute('data-accent-option') === accent ? 'true' : 'false',
-      );
-    }
-  }
 
-  function applyTheme() {
-    var root = document.documentElement;
-    if (!root) return;
-    var effective = effectiveTheme();
-    root.setAttribute('data-theme', effective);
-    root.setAttribute('data-accent', accent);
-    root.style.colorScheme = effective;
-    var meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) {
-      var color = THEME_COLORS[effective] && THEME_COLORS[effective][accent];
-      if (color) meta.setAttribute('content', color);
+    function setTheme(value) {
+      if (!core.THEME_VALUES[value]) return;
+      theme = value;
+      core.write(core.THEME_KEY, value);
+      applyTheme();
     }
-    syncControls();
-  }
 
-  function setTheme(value) {
-    if (!THEME_VALUES[value]) return;
-    theme = value;
-    write(THEME_KEY, value);
+    function setAccent(value) {
+      if (!core.ACCENT_VALUES[value]) return;
+      accent = value;
+      core.write(core.ACCENT_KEY, value);
+      applyTheme();
+    }
+
+    function restoreThemeMenuFocus(details) {
+      if (!details || details.open) return;
+      var active = document.activeElement;
+      var summary = details.querySelector('summary');
+      if (!summary) return;
+      if (active === summary) return;
+      if (active === document.body || (details.contains && active && details.contains(active))) {
+        try {
+          summary.focus();
+        } catch (e) {
+          // Restauration du focus non critique.
+        }
+      }
+    }
+
+    function closeThemeMenu(details) {
+      if (!details) return;
+      details.open = false;
+      restoreThemeMenuFocus(details);
+    }
+
+    function bindControls() {
+      var themeButtons = document.querySelectorAll('[data-theme-option]');
+      for (var i = 0; i < themeButtons.length; i += 1) {
+        themeButtons[i].addEventListener('click', function (event) {
+          var button = event.currentTarget;
+          setTheme(button.getAttribute('data-theme-option'));
+          var details = button.closest ? button.closest('details') : null;
+          closeThemeMenu(details);
+        });
+      }
+      var accentButtons = document.querySelectorAll('[data-accent-option]');
+      for (var j = 0; j < accentButtons.length; j += 1) {
+        accentButtons[j].addEventListener('click', function (event) {
+          var button = event.currentTarget;
+          setAccent(button.getAttribute('data-accent-option'));
+          var details = button.closest ? button.closest('details') : null;
+          closeThemeMenu(details);
+        });
+      }
+      var menus = document.querySelectorAll('details.theme-menu');
+      for (var k = 0; k < menus.length; k += 1) {
+        menus[k].addEventListener('keydown', function (event) {
+          if (event.key !== 'Escape') return;
+          var details = event.currentTarget;
+          if (!details.open) return;
+          event.preventDefault();
+          closeThemeMenu(details);
+        });
+      }
+      applyTheme();
+    }
+
     applyTheme();
-  }
-
-  function setAccent(value) {
-    if (!ACCENT_VALUES[value]) return;
-    accent = value;
-    write(ACCENT_KEY, value);
-    applyTheme();
-  }
-
-  function bindControls() {
-    var themeButtons = document.querySelectorAll('[data-theme-option]');
-    for (var i = 0; i < themeButtons.length; i += 1) {
-      themeButtons[i].addEventListener('click', function (event) {
-        var button = event.currentTarget;
-        setTheme(button.getAttribute('data-theme-option'));
-        var details = button.closest ? button.closest('details') : null;
-        if (details) details.open = false;
-      });
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', bindControls);
+    } else {
+      bindControls();
     }
-    var accentButtons = document.querySelectorAll('[data-accent-option]');
-    for (var j = 0; j < accentButtons.length; j += 1) {
-      accentButtons[j].addEventListener('click', function (event) {
-        var button = event.currentTarget;
-        setAccent(button.getAttribute('data-accent-option'));
-        var details = button.closest ? button.closest('details') : null;
-        if (details) details.open = false;
-      });
+    if (mediaQuery) {
+      var onChange = function () {
+        if (theme === 'system') applyTheme();
+      };
+      if (typeof mediaQuery.addEventListener === 'function') {
+        mediaQuery.addEventListener('change', onChange);
+      } else if (typeof mediaQuery.addListener === 'function') {
+        mediaQuery.addListener(onChange);
+      }
     }
-    applyTheme();
-  }
 
-  applyTheme();
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', bindControls);
-  } else {
-    bindControls();
-  }
-  if (mediaQuery) {
-    var onChange = function () {
-      if (theme === 'system') applyTheme();
+    window.AtelierTheme = {
+      getTheme: function () {
+        return theme;
+      },
+      getAccent: function () {
+        return accent;
+      },
+      effectiveTheme: effectiveTheme,
+      setTheme: setTheme,
+      setAccent: setAccent,
     };
-    if (typeof mediaQuery.addEventListener === 'function') {
-      mediaQuery.addEventListener('change', onChange);
-    } else if (typeof mediaQuery.addListener === 'function') {
-      mediaQuery.addListener(onChange);
-    }
   }
-
-  window.AtelierTheme = {
-    getTheme: function () {
-      return theme;
-    },
-    getAccent: function () {
-      return accent;
-    },
-    effectiveTheme: effectiveTheme,
-    setTheme: setTheme,
-    setAccent: setAccent,
-  };
 
   if ('serviceWorker' in navigator && window.isSecureContext) {
     window.addEventListener('load', function () {

@@ -99,3 +99,4 @@ Four digits, assigned at creation, never reused. No file is deleted.
 | [0061](0061-atelier-portal-redesign.md) | Family portal: visual redesign of the Atelier portal | accepted | 2026-12-19 |
 | [0062](0062-portal-wait-slices-timeout.md) | Family portal: sliced `/wait` long-poll and timeout classification | accepted | 2026-12-20 |
 | [0063](0063-portal-refresh-button.md) | Family portal: manual history refresh button and route | accepted | 2026-12-20 |
+| [0064](0064-portal-a11y-polish.md) | Family portal: accessibility, contrast and layout polish | accepted | 2026-12-20 |

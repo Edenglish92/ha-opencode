@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.14.2
+
+- **Portail famille — accessibilité et finitions (0.14.2)** : cibles
+  tactiles ≥ 44 px sur mobile (boutons, liens admin/galerie, `label.check`,
+  champs et menu thème), `--border-strong` remonté à ≥ 3:1 clair/sombre avec
+  test WCAG des six combinaisons thème × accent, focus visible du composer et
+  du label « Joindre » (`aria-label`), `prefers-reduced-motion` complet,
+  layout flex sans hauteur codée en dur avec `viewport-fit=cover` et
+  `env(safe-area-inset-*)`, accents sombres violet/ambre sans `data-theme` et
+  `theme.js` bloquant avant `app.css` (fin du flash, partagé avec `pwa.js`),
+  service worker `atelier-static-v4` incluant `theme.js`. Tiroir mobile
+  (`inert`, focus initial/piégé/restitué, fermeture au retour desktop) et
+  modale (`aria-describedby`, `inert`, verrou de scroll), toasts bornés à 3
+  avec pause et bouton « Fermer », états d'attente cohérents, hors-ligne
+  unique via `#status`, `#messages` en `role="log"` + `aria-live="off"` et
+  annonceur `#live-announcer` (réponses identiques ré-annoncées), repli copie
+  `execCommand` sur rejet du clipboard, admin/galerie cohérents (alt
+  « Aperçu de … », aperçus bornés, hiérarchie des boutons, menu thème sur
+  login/TOTP/setup, détail de fil daté et lisible), Markdown étendu (tableaux
+  pipe bornés à 8 colonnes, `~~del~~`, `data-lang`/`language-x` et place
+  réservée au bouton « Copier ») et bouton « Revenir en bas » respectant
+  `prefers-reduced-motion`. ADR: 0064.
+
 ## 0.14.1
 
 - **Portail famille — attente des tours longs par tranches** : le long-poll
