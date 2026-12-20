@@ -1,0 +1,150 @@
+# Trivy ignore file (ADR-0074), passed to `trivy image` by
+# .github/workflows/vuln-scan.yml with `--ignorefile ./.trivyignore.yaml`.
+#
+# Only usr/bin/tempio is exempted: a Go binary shipped by the Home Assistant
+# base image, not built in this repository. The fix must come from upstream;
+# remove these entries after rebuilding the base and re-scanning. Every other
+# finding stays blocking. The paths are relative to the image root, without a
+# leading slash. After 2027-03-31 the entries expire and Trivy reports the
+# findings again.
+vulnerabilities:
+  - id: CVE-2025-22869
+    paths:
+      - usr/bin/tempio
+    statement: usr/bin/tempio is a Go binary shipped by the Home Assistant base image, not built in this repository; the fix must come from upstream. Remove this entry after rebuilding the base and re-scanning (expires 2027-03-31).
+    expired_at: 2027-03-31
+  - id: CVE-2025-47913
+    paths:
+      - usr/bin/tempio
+    statement: usr/bin/tempio is a Go binary shipped by the Home Assistant base image, not built in this repository; the fix must come from upstream. Remove this entry after rebuilding the base and re-scanning (expires 2027-03-31).
+    expired_at: 2027-03-31
+  - id: CVE-2026-39828
+    paths:
+      - usr/bin/tempio
+    statement: usr/bin/tempio is a Go binary shipped by the Home Assistant base image, not built in this repository; the fix must come from upstream. Remove this entry after rebuilding the base and re-scanning (expires 2027-03-31).
+    expired_at: 2027-03-31
+  - id: CVE-2026-39829
+    paths:
+      - usr/bin/tempio
+    statement: usr/bin/tempio is a Go binary shipped by the Home Assistant base image, not built in this repository; the fix must come from upstream. Remove this entry after rebuilding the base and re-scanning (expires 2027-03-31).
+    expired_at: 2027-03-31
+  - id: CVE-2026-39830
+    paths:
+      - usr/bin/tempio
+    statement: usr/bin/tempio is a Go binary shipped by the Home Assistant base image, not built in this repository; the fix must come from upstream. Remove this entry after rebuilding the base and re-scanning (expires 2027-03-31).
+    expired_at: 2027-03-31
+  - id: CVE-2026-39831
+    paths:
+      - usr/bin/tempio
+    statement: usr/bin/tempio is a Go binary shipped by the Home Assistant base image, not built in this repository; the fix must come from upstream. Remove this entry after rebuilding the base and re-scanning (expires 2027-03-31).
+    expired_at: 2027-03-31
+  - id: CVE-2026-39832
+    paths:
+      - usr/bin/tempio
+    statement: usr/bin/tempio is a Go binary shipped by the Home Assistant base image, not built in this repository; the fix must come from upstream. Remove this entry after rebuilding the base and re-scanning (expires 2027-03-31).
+    expired_at: 2027-03-31
+  - id: CVE-2026-39835
+    paths:
+      - usr/bin/tempio
+    statement: usr/bin/tempio is a Go binary shipped by the Home Assistant base image, not built in this repository; the fix must come from upstream. Remove this entry after rebuilding the base and re-scanning (expires 2027-03-31).
+    expired_at: 2027-03-31
+  - id: CVE-2026-42508
+    paths:
+      - usr/bin/tempio
+    statement: usr/bin/tempio is a Go binary shipped by the Home Assistant base image, not built in this repository; the fix must come from upstream. Remove this entry after rebuilding the base and re-scanning (expires 2027-03-31).
+    expired_at: 2027-03-31
+  - id: CVE-2026-46597
+    paths:
+      - usr/bin/tempio
+    statement: usr/bin/tempio is a Go binary shipped by the Home Assistant base image, not built in this repository; the fix must come from upstream. Remove this entry after rebuilding the base and re-scanning (expires 2027-03-31).
+    expired_at: 2027-03-31
+  - id: CVE-2026-56854
+    paths:
+      - usr/bin/tempio
+    statement: usr/bin/tempio is a Go binary shipped by the Home Assistant base image, not built in this repository; the fix must come from upstream. Remove this entry after rebuilding the base and re-scanning (expires 2027-03-31).
+    expired_at: 2027-03-31
+  - id: CVE-2026-111943
+    paths:
+      - usr/bin/tempio
+    statement: usr/bin/tempio is a Go binary shipped by the Home Assistant base image, not built in this repository; the fix must come from upstream. Remove this entry after rebuilding the base and re-scanning (expires 2027-03-31).
+    expired_at: 2027-03-31
+  - id: CVE-2026-33818
+    paths:
+      - usr/bin/tempio
+    statement: usr/bin/tempio is a Go binary shipped by the Home Assistant base image, not built in this repository; the fix must come from upstream. Remove this entry after rebuilding the base and re-scanning (expires 2027-03-31).
+    expired_at: 2027-03-31
+  - id: CVE-2026-39821
+    paths:
+      - usr/bin/tempio
+    statement: usr/bin/tempio is a Go binary shipped by the Home Assistant base image, not built in this repository; the fix must come from upstream. Remove this entry after rebuilding the base and re-scanning (expires 2027-03-31).
+    expired_at: 2027-03-31
+  - id: CVE-2026-46600
+    paths:
+      - usr/bin/tempio
+    statement: usr/bin/tempio is a Go binary shipped by the Home Assistant base image, not built in this repository; the fix must come from upstream. Remove this entry after rebuilding the base and re-scanning (expires 2027-03-31).
+    expired_at: 2027-03-31
+  - id: CVE-2026-56853
+    paths:
+      - usr/bin/tempio
+    statement: usr/bin/tempio is a Go binary shipped by the Home Assistant base image, not built in this repository; the fix must come from upstream. Remove this entry after rebuilding the base and re-scanning (expires 2027-03-31).
+    expired_at: 2027-03-31
+  - id: CVE-2026-56858
+    paths:
+      - usr/bin/tempio
+    statement: usr/bin/tempio is a Go binary shipped by the Home Assistant base image, not built in this repository; the fix must come from upstream. Remove this entry after rebuilding the base and re-scanning (expires 2027-03-31).
+    expired_at: 2027-03-31
+  - id: CVE-2026-56859
+    paths:
+      - usr/bin/tempio
+    statement: usr/bin/tempio is a Go binary shipped by the Home Assistant base image, not built in this repository; the fix must come from upstream. Remove this entry after rebuilding the base and re-scanning (expires 2027-03-31).
+    expired_at: 2027-03-31
+  - id: CVE-2026-56860
+    paths:
+      - usr/bin/tempio
+    statement: usr/bin/tempio is a Go binary shipped by the Home Assistant base image, not built in this repository; the fix must come from upstream. Remove this entry after rebuilding the base and re-scanning (expires 2027-03-31).
+    expired_at: 2027-03-31
+  - id: CVE-2026-56862
+    paths:
+      - usr/bin/tempio
+    statement: usr/bin/tempio is a Go binary shipped by the Home Assistant base image, not built in this repository; the fix must come from upstream. Remove this entry after rebuilding the base and re-scanning (expires 2027-03-31).
+    expired_at: 2027-03-31
+  - id: CVE-2026-78667
+    paths:
+      - usr/bin/tempio
+    statement: usr/bin/tempio is a Go binary shipped by the Home Assistant base image, not built in this repository; the fix must come from upstream. Remove this entry after rebuilding the base and re-scanning (expires 2027-03-31).
+    expired_at: 2027-03-31
+  - id: CVE-2026-78669
+    paths:
+      - usr/bin/tempio
+    statement: usr/bin/tempio is a Go binary shipped by the Home Assistant base image, not built in this repository; the fix must come from upstream. Remove this entry after rebuilding the base and re-scanning (expires 2027-03-31).
+    expired_at: 2027-03-31
+  - id: CVE-2026-97031
+    paths:
+      - usr/bin/tempio
+    statement: usr/bin/tempio is a Go binary shipped by the Home Assistant base image, not built in this repository; the fix must come from upstream. Remove this entry after rebuilding the base and re-scanning (expires 2027-03-31).
+    expired_at: 2027-03-31
+  - id: CVE-2026-97044
+    paths:
+      - usr/bin/tempio
+    statement: usr/bin/tempio is a Go binary shipped by the Home Assistant base image, not built in this repository; the fix must come from upstream. Remove this entry after rebuilding the base and re-scanning (expires 2027-03-31).
+    expired_at: 2027-03-31
+  - id: CVE-2026-97047
+    paths:
+      - usr/bin/tempio
+    statement: usr/bin/tempio is a Go binary shipped by the Home Assistant base image, not built in this repository; the fix must come from upstream. Remove this entry after rebuilding the base and re-scanning (expires 2027-03-31).
+    expired_at: 2027-03-31
+  - id: CVE-2026-97048
+    paths:
+      - usr/bin/tempio
+    statement: usr/bin/tempio is a Go binary shipped by the Home Assistant base image, not built in this repository; the fix must come from upstream. Remove this entry after rebuilding the base and re-scanning (expires 2027-03-31).
+    expired_at: 2027-03-31
+  - id: CVE-2026-97049
+    paths:
+      - usr/bin/tempio
+    statement: usr/bin/tempio is a Go binary shipped by the Home Assistant base image, not built in this repository; the fix must come from upstream. Remove this entry after rebuilding the base and re-scanning (expires 2027-03-31).
+    expired_at: 2027-03-31
+  - id: CVE-2026-97053
+    paths:
+      - usr/bin/tempio
+    statement: usr/bin/tempio is a Go binary shipped by the Home Assistant base image, not built in this repository; the fix must come from upstream. Remove this entry after rebuilding the base and re-scanning (expires 2027-03-31).
+    expired_at: 2027-03-31

@@ -718,7 +718,7 @@ Accepted request `type` (`atelier-create.sh:13-18,127-133,398-405`,
   `atelier-create.mjs:43-52,169-196,216-354`). Rendered with **PptxGenJS**
   (pinned in `opencode_vscode/package.json` and `package-lock.json`; ADR-0070)
   as a themed 16:9 deck with cover, accent bar, page numbers and adaptive sizes
-  (`opencode_vscode/Dockerfile:103-125`, `atelier-create.mjs:1591-2148`). A
+  (`opencode_vscode/Dockerfile:109-145`, `atelier-create.mjs:1591-2148`). A
   table that cannot fit fails with an explicit message
   (`atelier-create.mjs:1839-1870`).
 - **`chart`** — `bar`, `line`, `pie`, `doughnut`, `area` or `stacked-bar`

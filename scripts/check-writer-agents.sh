@@ -719,6 +719,60 @@ if [ "$fail" -eq 0 ]; then
     || err "Dockerfile: COPY package.json/package-lock.json absent"
   grep -Fq 'npm ci --prefix /opt/playwright' opencode_vscode/Dockerfile \
     || err "Dockerfile: npm ci absent"
+  # Blocs apt (ADR-0074) : DEBIAN_FRONTEND=noninteractive en tete des deux RUN
+  # apt, jamais en ENV global, et apt-get -y upgrade dans le premier.
+  if [ "$(grep -cF 'RUN export DEBIAN_FRONTEND=noninteractive' opencode_vscode/Dockerfile)" -ne 2 ]; then
+    err "Dockerfile: export DEBIAN_FRONTEND=noninteractive attendu sur les deux blocs RUN apt (ADR-0074)"
+  fi
+  if grep -Eq '^[[:space:]]*ENV[[:space:]].*DEBIAN_FRONTEND' opencode_vscode/Dockerfile; then
+    err "Dockerfile: DEBIAN_FRONTEND ne doit pas etre un ENV global"
+  fi
+  grep -Fq 'apt-get -y upgrade' opencode_vscode/Dockerfile \
+    || err "Dockerfile: apt-get upgrade du build absent (ADR-0074)"
+  # Bloc npm (ADR-0074) : awk reconstruit chaque instruction RUN (continuations
+  # jointes) ; le RUN qui porte npm ci doit aussi supprimer npm/npx, controler
+  # l'absence de npm et npx, et le faire apres npm ci.
+  npm_run="$(awk '
+    function emit() { if (cur != "") { print cur; cur="" } }
+    /^RUN[[:space:]]/ {
+      emit()
+      cur = $0
+      if (cur !~ /\\[[:space:]]*$/) emit()
+      next
+    }
+    cur != "" {
+      sub(/\\[[:space:]]*$/, "", cur)
+      cur = cur " " $0
+      if ($0 !~ /\\[[:space:]]*$/) emit()
+      next
+    }
+    { emit() }
+    END { emit() }
+  ' opencode_vscode/Dockerfile | grep -F 'npm ci --prefix /opt/playwright' | head -n 1 || true)"
+  if [ -z "$npm_run" ]; then
+    err "Dockerfile: aucun bloc RUN ne porte npm ci --prefix /opt/playwright"
+  else
+    case "$npm_run" in
+      *'rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx'*) ;;
+      *) err "Dockerfile: retrait de npm/npx absent du RUN qui porte npm ci (ADR-0074)" ;;
+    esac
+    case "$npm_run" in
+      *'command -v npm'*) ;;
+      *) err "Dockerfile: controle command -v npm absent du RUN qui porte npm ci (ADR-0074)" ;;
+    esac
+    case "$npm_run" in
+      *'command -v npx'*) ;;
+      *) err "Dockerfile: controle command -v npx absent du RUN qui porte npm ci (ADR-0074)" ;;
+    esac
+    if ! printf '%s\n' "$npm_run" | awk '
+      {
+        ci = index($0, "npm ci --prefix /opt/playwright")
+        rm = index($0, "rm -rf /usr/local/lib/node_modules/npm")
+        exit !(ci > 0 && rm > ci)
+      }'; then
+      err "Dockerfile: le retrait de npm doit suivre npm ci dans le meme RUN (ADR-0074)"
+    fi
+  fi
   [ -f opencode_vscode/package-lock.json ] || err "opencode_vscode/package-lock.json absent"
   jq -e '.dependencies.playwright | test("^[0-9]+\\.[0-9]+\\.[0-9]+$")' opencode_vscode/package.json >/dev/null \
     || err "package.json: playwright epingle x.y.z absent"

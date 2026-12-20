@@ -5,6 +5,12 @@
 - Release: 0.11.26
 - Supersedes: — · Superseded by: —
 
+Amendment (ADR-0074): `npm` and `npx` are removed from the runtime image after
+the build; the image still ships Node, Playwright/PptxGenJS and Chromium,
+installed with npm during the build (`opencode_vscode/Dockerfile:109-145`,
+removal at `:140`). Item 14's "Node 22 + npm" is therefore satisfied by
+build-time npm only.
+
 ## Context
 
 Two items of `PLAN-ADDON.md` §5 (installation repository) ask for local visual

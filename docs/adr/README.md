@@ -109,3 +109,4 @@ Four digits, assigned at creation, never reused. No file is deleted.
 | [0071](0071-scheduled-workflow-fallback.md) | Fallback for the scheduled GitHub workflows: dedicated dispatch wrapper, image fallback script, monthly guard | accepted | 2026-12-20 |
 | [0072](0072-image-size-override.md) | Pin `image-size` by an exact npm override to clear the Dependabot failure | accepted | 2026-12-20 |
 | [0073](0073-robot-merge-dispatches-build.md) | Robot merges wait for the dispatched Lint to succeed, then dispatch `Build` with the same `sha` | accepted | 2026-12-20 |
+| [0074](0074-vulnerability-triage-apt-npm-tempio.md) | Vulnerability triage: `apt-get upgrade` at build (amends ADR-0014), npm/npx removed from the runtime, Trivy exemptions limited to `usr/bin/tempio` until 2027-03-31 | accepted | 2026-12-20 |

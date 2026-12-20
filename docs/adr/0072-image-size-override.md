@@ -61,8 +61,8 @@ repository; the repository records only the override, the lock and the check.
   the override `image-size@2.4.0`, created a slide with text and a base64 PNG
   image, and wrote a 45549-byte `.pptx` without error. The Docker build
   verification also writes a slide with text and a base64 PNG image before
-  `/tmp/check-pptxgenjs.pptx` (`opencode_vscode/Dockerfile:112-128`, image line
-  `:121`), so a future `pptxgenjs` routing images through `image-size` would be
+  `/tmp/check-pptxgenjs.pptx` (`opencode_vscode/Dockerfile:126-139`, image line
+  `:135`), so a future `pptxgenjs` routing images through `image-size` would be
   exercised at build time.
 
 ## Consequences
@@ -75,7 +75,7 @@ repository; the repository records only the override, the lock and the check.
   published files; the dependency is installed (`image-size 2.4.0`) and unused.
 - `image-size@2.4.0` requires Node ≥ 22 (`opencode_vscode/package-lock.json:42-44`);
   the image ships `ARG NODE_VERSION=22.24.0`, which satisfies it
-  (`opencode_vscode/Dockerfile:78`).
+  (`opencode_vscode/Dockerfile:86`).
 - The monthly refresh copies `package.json` into its temporary directory,
   updates only `playwright` and `pptxgenjs` and regenerates the lock with
   `npm install --package-lock-only` (`.github/workflows/maintenance.yml:289-301`);

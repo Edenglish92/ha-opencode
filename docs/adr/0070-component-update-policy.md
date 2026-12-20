@@ -41,7 +41,7 @@ line 6), carries every scheduled move in one pull request:
   provenance. The `home-assistant/builder` action performs the build; nothing
   independently inspects the built image's base layer (recorded limitation);
 - **apt packages**: reinstalled from that base by the existing
-  `apt-get update && apt-get install` blocks (`opencode_vscode/Dockerfile:13-35`);
+  `apt-get update && apt-get install` blocks (`opencode_vscode/Dockerfile:19-31` and `:37-43`);
 - **library pins**: refreshed before the bump in the `Refresh library pins`
   step (`maintenance.yml:32-343`): Node within its current major only (the
   major is read from `ARG NODE_VERSION`, `maintenance.yml:52-119`), ShellCheck
@@ -64,7 +64,7 @@ line 6), carries every scheduled move in one pull request:
 Playwright and PptxGenJS are pinned exactly in
 `opencode_vscode/package.json` and installed from
 `opencode_vscode/package-lock.json` by `npm ci`
-(`opencode_vscode/Dockerfile:103,106`). The Dockerfile no longer carries
+(`opencode_vscode/Dockerfile:107` for the `COPY`, `:122` for `npm ci`). The Dockerfile no longer carries
 `PLAYWRIGHT_VERSION`/`PPTXGENJS_VERSION` arguments or an `npm install` on
 version variables. Chromium installation, the `/node_modules` symlink and the
 build verification are unchanged. `scripts/check-pins.sh`, called from the
@@ -92,12 +92,12 @@ without `^`/`~`, that the lockfile is `lockfileVersion` 3 with `resolved` and
 ### Weekly vulnerability scan
 
 `.github/workflows/vuln-scan.yml` runs every Thursday at `41 5 * * 4`
-(`vuln-scan.yml:12`) and on `workflow_dispatch`, with `contents: read`. It
+(`vuln-scan.yml:18`) and on `workflow_dispatch`, with `contents: read`. It
 installs a pinned Trivy (`v0.77.0`, archive SHA256 verified by `sha256sum -c`,
-`vuln-scan.yml:23-24,48-52`) and scans the two published architecture images
+`vuln-scan.yml:29-30,51-61`) and scans the two published architecture images
 `ghcr.io/edenglish92/amd64-opencode-vscode-tunnel:<version>` and
 `ghcr.io/edenglish92/aarch64-opencode-vscode-tunnel:<version>`
-(`vuln-scan.yml:70-139`) with `--image-src remote --ignore-unfixed --severity
+(`vuln-scan.yml:105-143`) with `--image-src remote --ignore-unfixed --severity
 HIGH,CRITICAL --exit-code 2 --no-progress`. Exit code 2 reports fixable HIGH or
 CRITICAL vulnerabilities; any other non-zero code is reported as a scan error;
 both make the job red, and nothing is fixed automatically. An image whose
@@ -180,6 +180,25 @@ library pins and cites both records) and leaves **ADR-0018** unchanged.
   been refreshed passes `force=true` (`maintenance.yml:13-18`, guard
   `maintenance.yml:449-475`); without it the monthly idempotence guard skips
   the bump, and a failed history read fails closed.
+
+## Amendment (ADR-0074)
+
+- Both apt blocks now export `DEBIAN_FRONTEND=noninteractive` at the top of
+  their `RUN` (`opencode_vscode/Dockerfile:19-31,37-43`), and the first runs
+  `apt-get -y upgrade` before installing packages, amending ADR-0014: base apt
+  packages receive the security fixes available in Debian bookworm at build
+  time. The attested SPDX SBOM (`build.yml:188-194`) records the installed
+  packages; the provenance predicate (`build.yml:196-234`) records only the
+  commit, version, architecture, base reference and base digest, no apt package
+  version. The monthly refresh bounds the drift.
+- Playwright and PptxGenJS are still installed by `npm ci` at build, then
+  `npm`/`npx` are removed from the runtime image
+  (`opencode_vscode/Dockerfile:109-145`, removal at `:140`); no runtime
+  component calls npm.
+- `vuln-scan.yml` passes `--ignorefile ./.trivyignore.yaml`
+  (`.github/workflows/vuln-scan.yml:125`), restricting exemptions to the 28
+  tempio Go findings of the Home Assistant base image until 2027-03-31; every
+  other finding stays blocking.
 
 ## Rollback
 
