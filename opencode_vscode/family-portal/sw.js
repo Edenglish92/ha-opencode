@@ -4,9 +4,10 @@
 // app.js/app.css/pwa.js sont network-first pour qu'une mise a jour front soit
 // prise en compte sans attendre un nouveau sw.js ; les icones restent
 // cache-first (repli hors ligne sur le cache pour tous).
-const CACHE_NAME = 'atelier-static-v2';
+const CACHE_NAME = 'atelier-static-v3';
 const NETWORK_FIRST_ASSETS = [
   '/static/app.css',
+  '/static/markdown.js',
   '/static/app.js',
   '/static/pwa.js',
 ];

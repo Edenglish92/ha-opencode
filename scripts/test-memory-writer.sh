@@ -12,15 +12,17 @@
 #     seulement dans le sujet est refuse), index deja sale, diff
 #     vide — chaque refus laisse le depot sans commit ;
 #   - allowlist : seuls PLAN-ADDON.md, MEMORY/INDEX.md, MEMORY/QUESTIONS.md,
-#     EXPLOITATION.md et MEMORY/eval entrent dans le commit ; MEMORY/journal/**,
-#     secrets.yaml et un fichier quelconque ne sont jamais indexes, meme presents
-#     dans le depot ;
+#     EXPLOITATION.md, ROTATION-SECRETS.md et MEMORY/eval entrent dans le
+#     commit ; MEMORY/journal/**, secrets.yaml et un fichier quelconque ne sont
+#     jamais indexes, meme presents dans le depot ;
 #     MEMORY/QUESTIONS.md absent est ignore ; un lien symbolique a la place d'une
 #     entree est refuse, et un depot imbrique sous MEMORY/eval aussi (gitlink :
 #     `git add` sort en 0 et son contenu n'entre pas dans le commit) ;
 #   - EXPLOITATION.md (ADR-0042) : modifiee seule, elle est commitee et la gate
 #     documentaire est appelee ; un fichier voisin du workspace
 #     (MATTER-THREAD-INSTALLATION.md) reste refuse ;
+#   - ROTATION-SECRETS.md (ADR-0059) : modifiee seule, elle est commitee et la
+#     gate documentaire est appelee ; MATTER-THREAD-INSTALLATION.md reste refuse ;
 #   - MEMORY/eval est exerce reellement : modification, creation et suppression
 #     (non stagee) entrent dans le commit ; un .gitignore qui masquerait un
 #     fichier ne peut pas produire un succes partiel silencieux ;
@@ -177,6 +179,7 @@ new_repo() {
     printf 'questions initiales\n' > "$dir/MEMORY/QUESTIONS.md"
   fi
   printf 'feuille initiale\n' > "$dir/EXPLOITATION.md"
+  printf 'rotation initiale\n' > "$dir/ROTATION-SECRETS.md"
   printf 'eval initiale\n' > "$dir/MEMORY/eval/case.md"
   git -C "$dir" add -A
   git -C "$dir" commit -qm init
@@ -485,9 +488,10 @@ fi
 
 # --- fichier voisin du workspace : hors allowlist --------------------------
 # MATTER-THREAD-INSTALLATION.md est un fichier de la racine du workspace, comme
-# dans /share/opencode, mais il ne fait pas partie de l'allowlist : ADR-0042 ne
-# l'etend qu'a EXPLOITATION.md et aux trois chemins d'ADR-0034. Seul ce fichier
-# modifie => aucun chemin de l'allowlist ne change, le wrapper refuse.
+# dans /share/opencode, mais il ne fait pas partie de l'allowlist : ADR-0042 et
+# ADR-0059 ne l'etendent qu'a EXPLOITATION.md et ROTATION-SECRETS.md, en plus
+# des trois chemins d'ADR-0034. Seul ce fichier modifie => aucun chemin de
+# l'allowlist ne change, le wrapper refuse.
 neighrepo="$tmpdir/repo-voisin-workspace"
 new_repo "$neighrepo"
 wrapper_for voisin-workspace "$neighrepo"
@@ -805,7 +809,7 @@ run_ok "dry-run: sortie 0" "$W" --message-file "$msg_ok" --dry-run
 # complete, pas un chemin fourni par l'appelant, avec la neutralisation GIT_SAFE
 # et le staging des suppressions (-A) et des fichiers ignores (-f).
 add_line="$(grep -m1 '^\[dry-run\] git ' "$tmpdir/out" || true)"
-add_expected='[dry-run] git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.pager=cat -c core.attributesFile=/dev/null --no-optional-locks --literal-pathspecs add -A -f -- PLAN-ADDON.md MEMORY/INDEX.md MEMORY/QUESTIONS.md MEMORY/eval EXPLOITATION.md'
+add_expected='[dry-run] git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.pager=cat -c core.attributesFile=/dev/null --no-optional-locks --literal-pathspecs add -A -f -- PLAN-ADDON.md MEMORY/INDEX.md MEMORY/QUESTIONS.md MEMORY/eval EXPLOITATION.md ROTATION-SECRETS.md'
 if [ "$add_line" = "$add_expected" ]; then
   ok "dry-run: git add (GIT_SAFE, literal-pathspecs, -A -f) sur l'allowlist fixee"
 else
@@ -1139,6 +1143,37 @@ if [ "$sheet_files" = "EXPLOITATION.md" ]; then
   ok "EXPLOITATION.md seule: le commit ne contient que la feuille"
 else
   ko "EXPLOITATION.md seule: contenu du commit inattendu: $(printf '%s' "$sheet_files" | tr '\n' ' ')"
+fi
+
+# --- ROTATION-SECRETS.md seule : allowlist et gate (ADR-0059) ---------------
+# La feuille de rotation des secrets est committable meme quand elle est le seul
+# fichier modifie, et la gate documentaire la juge : elle porte l'inventaire et
+# les procedures de rotation. Meme forme que le cas EXPLOITATION.md.
+rotrepo="$tmpdir/repo-gate-rotation"
+new_repo "$rotrepo"
+wrapper_for gate-rotation "$rotrepo"
+printf 'rotation modifiee pour la gate\n' >> "$rotrepo/ROTATION-SECRETS.md"
+reset_gate_log
+rot_base="$(commit_count "$rotrepo")"
+if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+  ok "ROTATION-SECRETS.md seule: le commit passe apres PASS"
+else
+  ko "ROTATION-SECRETS.md seule: echec inattendu"
+  sed 's/^/  /' "$tmpdir/err" >&2
+fi
+[ "$(gate_calls)" -eq 1 ] || ko "ROTATION-SECRETS.md seule: $(gate_calls) appel(s) de gate, un attendu"
+grep -qxF 'args: precommit master' "$GATE_LOG" || ko "ROTATION-SECRETS.md seule: arguments autres que 'precommit master'"
+gate_env_ok || true
+if [ "$(commit_count "$rotrepo")" = "$((rot_base + 1))" ]; then
+  ok "ROTATION-SECRETS.md seule: un commit cree"
+else
+  ko "ROTATION-SECRETS.md seule: aucun commit alors qu'il devait passer"
+fi
+rot_files="$(git -C "$rotrepo" show --name-only --format= HEAD)"
+if [ "$rot_files" = "ROTATION-SECRETS.md" ]; then
+  ok "ROTATION-SECRETS.md seule: le commit ne contient que la feuille"
+else
+  ko "ROTATION-SECRETS.md seule: contenu du commit inattendu: $(printf '%s' "$rot_files" | tr '\n' ' ')"
 fi
 
 # Deux hunks, un dans §2 et un dans §5 : la gate tourne (une seule suffit).

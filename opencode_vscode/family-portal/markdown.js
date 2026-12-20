@@ -1,0 +1,452 @@
+// Parseur Markdown minimal du portail Atelier (aucune dependance, aucune
+// ressource externe, CSP script-src 'self'). Le rendu construit uniquement
+// des noeuds DOM avec createElement/createTextNode/textContent : le texte du
+// modele n'est jamais interprete comme du HTML.
+(function (root) {
+  'use strict';
+
+  var ESCAPABLE = '\\`*_{}[]()#+-.!>~|';
+
+  function safeUrl(raw) {
+    var value = String(raw == null ? '' : raw).trim();
+    if (!/^https?:\/\//i.test(value)) return '';
+    // Refuse les caracteres de controle et les espaces bruts.
+    if (/[\u0000-\u001f\u007f\s]/.test(value)) return '';
+    return value;
+  }
+
+  var MAX_BLOCK_DEPTH = 8;
+  var MAX_INLINE_DEPTH = 8;
+
+  function parseInline(text, depth) {
+    var inlineDepth = typeof depth === 'number' ? depth : 0;
+    if (inlineDepth >= MAX_INLINE_DEPTH) {
+      return text ? [{ type: 'text', value: String(text) }] : [];
+    }
+    var nodes = [];
+    var buffer = '';
+    var i = 0;
+    var length = text.length;
+
+    function flush() {
+      if (buffer) {
+        nodes.push({ type: 'text', value: buffer });
+        buffer = '';
+      }
+    }
+
+    while (i < length) {
+      var ch = text.charAt(i);
+
+      // Echappement par antislash.
+      if (ch === '\\' && i + 1 < length && ESCAPABLE.indexOf(text.charAt(i + 1)) !== -1) {
+        buffer += text.charAt(i + 1);
+        i += 2;
+        continue;
+      }
+
+      // Code inline : `code`, ``code avec ` interne``.
+      if (ch === '`') {
+        var tickCount = 0;
+        while (i + tickCount < length && text.charAt(i + tickCount) === '`') tickCount += 1;
+        var fence = new Array(tickCount + 1).join('`');
+        var closeIndex = text.indexOf(fence, i + tickCount);
+        if (closeIndex !== -1) {
+          flush();
+          nodes.push({
+            type: 'code',
+            value: text.slice(i + tickCount, closeIndex).replace(/\n/g, ' '),
+          });
+          i = closeIndex + tickCount;
+          continue;
+        }
+        buffer += fence;
+        i += tickCount;
+        continue;
+      }
+
+      // Lien Markdown [texte](url) : http(s) uniquement.
+      if (ch === '[') {
+        var closeBracket = text.indexOf(']', i + 1);
+        if (closeBracket !== -1 && text.charAt(closeBracket + 1) === '(') {
+          var closeParen = text.indexOf(')', closeBracket + 2);
+          if (closeParen !== -1) {
+            var label = text.slice(i + 1, closeBracket);
+            var rawHref = text.slice(closeBracket + 2, closeParen).trim();
+            var href = safeUrl(rawHref);
+            if (href) {
+              flush();
+              nodes.push({
+                type: 'link',
+                href: href,
+                children: parseInline(label, inlineDepth + 1),
+              });
+              i = closeParen + 1;
+              continue;
+            }
+          }
+        }
+        buffer += ch;
+        i += 1;
+        continue;
+      }
+
+      // Autolien <https://...>.
+      if (ch === '<') {
+        var endAngle = text.indexOf('>', i + 1);
+        if (endAngle !== -1) {
+          var inside = text.slice(i + 1, endAngle).trim();
+          var autoHref = safeUrl(inside);
+          if (autoHref) {
+            flush();
+            nodes.push({
+              type: 'link',
+              href: autoHref,
+              children: [{ type: 'text', value: inside }],
+            });
+            i = endAngle + 1;
+            continue;
+          }
+        }
+        buffer += ch;
+        i += 1;
+        continue;
+      }
+
+      // Gras / italique **, __, *, _.
+      if (ch === '*' || ch === '_') {
+        var strong = text.charAt(i + 1) === ch;
+        var marker = strong ? ch + ch : ch;
+        var contentStart = i + marker.length;
+        var closeAt = -1;
+        var search = contentStart;
+        while (search < length) {
+          var found = text.indexOf(marker, search);
+          if (found === -1) break;
+          if (text.charAt(found - 1) === '\\') {
+            search = found + marker.length;
+            continue;
+          }
+          if (found > contentStart) {
+            closeAt = found;
+            break;
+          }
+          search = found + marker.length;
+        }
+        if (closeAt !== -1) {
+          flush();
+          var inner = text.slice(contentStart, closeAt);
+          nodes.push({
+            type: strong ? 'strong' : 'em',
+            children: parseInline(inner, inlineDepth + 1),
+          });
+          i = closeAt + marker.length;
+          continue;
+        }
+        buffer += marker;
+        i += marker.length;
+        continue;
+      }
+
+      // URL nue http(s) jusqu'a un separateur.
+      if (ch === 'h' && /^https?:\/\//i.test(text.slice(i, i + 8))) {
+        var urlEnd = i;
+        while (urlEnd < length && !/[\s<>"']/.test(text.charAt(urlEnd))) urlEnd += 1;
+        var candidate = text.slice(i, urlEnd);
+        var trailing = '';
+        while (/[.,;:!?)]$/.test(candidate)) {
+          trailing = candidate.charAt(candidate.length - 1) + trailing;
+          candidate = candidate.slice(0, -1);
+        }
+        var bareHref = safeUrl(candidate);
+        if (bareHref) {
+          flush();
+          nodes.push({
+            type: 'link',
+            href: bareHref,
+            children: [{ type: 'text', value: candidate }],
+          });
+          if (trailing) buffer += trailing;
+          i = urlEnd;
+          continue;
+        }
+      }
+
+      if (ch === '\n') {
+        flush();
+        nodes.push({ type: 'break' });
+        i += 1;
+        continue;
+      }
+
+      buffer += ch;
+      i += 1;
+    }
+    flush();
+    return nodes;
+  }
+
+  var FENCE_RE = /^ {0,3}(`{3,}|~{3,})\s*([A-Za-z0-9_+-]{0,20})\s*$/;
+  var HEADING_RE = /^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
+  var HR_RE = /^ {0,3}(?:(?:\*\s*){3,}|(?:-\s*){3,}|(?:_\s*){3,})$/;
+  var UL_RE = /^ {0,3}[-*+]\s+(.*)$/;
+  var OL_RE = /^ {0,3}(\d{1,9})[.)]\s+(.*)$/;
+  var QUOTE_RE = /^ {0,3}>\s?(.*)$/;
+
+  function isBlockStart(line) {
+    return (
+      FENCE_RE.test(line) ||
+      HEADING_RE.test(line) ||
+      HR_RE.test(line) ||
+      QUOTE_RE.test(line) ||
+      UL_RE.test(line) ||
+      OL_RE.test(line)
+    );
+  }
+
+  function parseBlocks(source, depth) {
+    var blockDepth = typeof depth === 'number' ? depth : 0;
+    var lines = String(source == null ? '' : source)
+      .replace(/\r\n?/g, '\n')
+      .split('\n');
+    var blocks = [];
+    var i = 0;
+
+    while (i < lines.length) {
+      var line = lines[i];
+
+      if (!line.trim()) {
+        i += 1;
+        continue;
+      }
+
+      var fenceMatch = FENCE_RE.exec(line);
+      if (fenceMatch) {
+        var fenceChar = fenceMatch[1].charAt(0);
+        var fenceLen = fenceMatch[1].length;
+        var lang = fenceMatch[2] || '';
+        var codeLines = [];
+        i += 1;
+        var closed = false;
+        while (i < lines.length) {
+          var closing = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(lines[i]);
+          if (
+            closing &&
+            closing[1].charAt(0) === fenceChar &&
+            closing[1].length >= fenceLen
+          ) {
+            closed = true;
+            i += 1;
+            break;
+          }
+          codeLines.push(lines[i]);
+          i += 1;
+        }
+        if (!closed && i === lines.length) {
+          // Bloc de code non ferme : tout le reste est du code.
+        }
+        blocks.push({
+          type: 'code',
+          lang: lang,
+          text: codeLines.join('\n'),
+        });
+        continue;
+      }
+
+      var headingMatch = HEADING_RE.exec(line);
+      if (headingMatch) {
+        blocks.push({
+          type: 'heading',
+          level: headingMatch[1].length,
+          inline: parseInline(headingMatch[2]),
+        });
+        i += 1;
+        continue;
+      }
+
+      if (HR_RE.test(line)) {
+        blocks.push({ type: 'hr' });
+        i += 1;
+        continue;
+      }
+
+      if (blockDepth < MAX_BLOCK_DEPTH && QUOTE_RE.test(line)) {
+        var quoteLines = [];
+        while (i < lines.length) {
+          var qm = QUOTE_RE.exec(lines[i]);
+          if (!qm) break;
+          quoteLines.push(qm[1]);
+          i += 1;
+        }
+        blocks.push({
+          type: 'blockquote',
+          blocks: parseBlocks(quoteLines.join('\n'), blockDepth + 1),
+        });
+        continue;
+      }
+
+      var ulMatch = UL_RE.exec(line);
+      var olMatch = UL_RE.test(line) ? null : OL_RE.exec(line);
+      if (ulMatch || olMatch) {
+        var ordered = Boolean(olMatch);
+        var start = ordered ? parseInt(olMatch[1], 10) : 1;
+        var items = [];
+        while (i < lines.length) {
+          var current = ordered ? OL_RE.exec(lines[i]) : UL_RE.exec(lines[i]);
+          if (current) {
+            items.push(ordered ? current[2] : current[1]);
+            i += 1;
+            // Lignes de continuation indentees.
+            while (
+              i < lines.length &&
+              /^\s{2,}\S/.test(lines[i]) &&
+              !isBlockStart(lines[i].replace(/^\s+/, ''))
+            ) {
+              items[items.length - 1] += '\n' + lines[i].trim();
+              i += 1;
+            }
+            continue;
+          }
+          if (!lines[i].trim()) {
+            // Une ligne vide termine la liste.
+            break;
+          }
+          // Un autre bloc termine la liste.
+          if (isBlockStart(lines[i])) break;
+          break;
+        }
+        blocks.push({
+          type: 'list',
+          ordered: ordered,
+          start: start,
+          items: items.map(function (itemText) {
+            return { inline: parseInline(itemText) };
+          }),
+        });
+        continue;
+      }
+
+      // Paragraphe : lignes jusqu'a une ligne vide ou un debut de bloc.
+      var quoteAtLimit = blockDepth >= MAX_BLOCK_DEPTH;
+      var paraLines = [];
+      while (
+        i < lines.length &&
+        lines[i].trim() &&
+        (!isBlockStart(lines[i]) || (quoteAtLimit && QUOTE_RE.test(lines[i])))
+      ) {
+        paraLines.push(lines[i]);
+        i += 1;
+      }
+      if (paraLines.length === 0) {
+        paraLines.push(lines[i]);
+        i += 1;
+      }
+      blocks.push({ type: 'paragraph', inline: parseInline(paraLines.join('\n')) });
+    }
+
+    return blocks;
+  }
+
+  function parseMarkdown(source) {
+    return parseBlocks(source);
+  }
+
+  function appendInline(doc, parent, nodes) {
+    nodes.forEach(function (node) {
+      if (!node) return;
+      if (node.type === 'text') {
+        parent.appendChild(doc.createTextNode(node.value));
+        return;
+      }
+      if (node.type === 'break') {
+        parent.appendChild(doc.createElement('br'));
+        return;
+      }
+      if (node.type === 'code') {
+        var code = doc.createElement('code');
+        code.className = 'inline-code';
+        code.textContent = node.value;
+        parent.appendChild(code);
+        return;
+      }
+      if (node.type === 'strong' || node.type === 'em') {
+        var el = doc.createElement(node.type === 'strong' ? 'strong' : 'em');
+        appendInline(doc, el, node.children || []);
+        parent.appendChild(el);
+        return;
+      }
+      if (node.type === 'link') {
+        var href = safeUrl(node.href);
+        if (!href) {
+          appendInline(doc, parent, node.children || []);
+          return;
+        }
+        var a = doc.createElement('a');
+        a.setAttribute('href', href);
+        a.setAttribute('target', '_blank');
+        a.setAttribute('rel', 'noopener noreferrer');
+        appendInline(doc, a, node.children || []);
+        parent.appendChild(a);
+      }
+    });
+  }
+
+  function renderBlock(doc, block) {
+    if (block.type === 'heading') {
+      var level = Math.max(1, Math.min(6, block.level || 1));
+      var heading = doc.createElement('h' + level);
+      appendInline(doc, heading, block.inline || []);
+      return heading;
+    }
+    if (block.type === 'code') {
+      var pre = doc.createElement('pre');
+      pre.className = 'code-block';
+      var code = doc.createElement('code');
+      if (block.lang) code.setAttribute('data-lang', block.lang);
+      code.textContent = block.text;
+      pre.appendChild(code);
+      return pre;
+    }
+    if (block.type === 'hr') {
+      return doc.createElement('hr');
+    }
+    if (block.type === 'blockquote') {
+      var quote = doc.createElement('blockquote');
+      (block.blocks || []).forEach(function (child) {
+        quote.appendChild(renderBlock(doc, child));
+      });
+      return quote;
+    }
+    if (block.type === 'list') {
+      var list = doc.createElement(block.ordered ? 'ol' : 'ul');
+      if (block.ordered && block.start && block.start !== 1) {
+        list.setAttribute('start', String(block.start));
+      }
+      (block.items || []).forEach(function (item) {
+        var li = doc.createElement('li');
+        appendInline(doc, li, item.inline || []);
+        list.appendChild(li);
+      });
+      return list;
+    }
+    var p = doc.createElement('p');
+    appendInline(doc, p, block.inline || []);
+    return p;
+  }
+
+  function renderMarkdown(doc, source) {
+    var target = doc || (typeof document !== 'undefined' ? document : null);
+    if (!target) throw new Error('document requis');
+    var nodes = [];
+    parseMarkdown(source).forEach(function (block) {
+      nodes.push(renderBlock(target, block));
+    });
+    return nodes;
+  }
+
+  root.AtelierMarkdown = {
+    parseMarkdown: parseMarkdown,
+    renderMarkdown: renderMarkdown,
+    safeUrl: safeUrl,
+  };
+})(typeof globalThis !== 'undefined' ? globalThis : this);
