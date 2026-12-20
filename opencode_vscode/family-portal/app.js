@@ -250,6 +250,7 @@
     var drawerClose = document.getElementById('drawer-close');
     var drawerBackdrop = document.getElementById('drawer-backdrop');
     var renameBtn = document.getElementById('rename-thread');
+    var refreshBtn = document.getElementById('refresh-btn');
     var renameForm = document.getElementById('rename-form');
     var renameInput = document.getElementById('rename-input');
     var renameCancel = document.getElementById('rename-cancel');
@@ -269,6 +270,7 @@
     var awaitingSawBusy = false;
     var awaitingContext = null;
     var polling = false;
+    var refreshing = false;
     var timer = null;
     var pollGeneration = 0;
     var viewGeneration = 0;
@@ -837,6 +839,7 @@
       if (errorEl) errorEl.textContent = '';
       if (threadTitleEl) threadTitleEl.textContent = 'Nouvelle discussion';
       if (renameBtn) renameBtn.disabled = true;
+      if (refreshBtn) refreshBtn.disabled = true;
       updateTyping();
       updateComposerState();
     }
@@ -846,6 +849,7 @@
       var thread = threadById(selectedThreadId);
       threadTitleEl.textContent = thread && thread.title ? thread.title : 'Nouvelle discussion';
       if (renameBtn) renameBtn.disabled = !selectedThreadId;
+      if (refreshBtn) refreshBtn.disabled = refreshing || !selectedThreadId;
       try {
         var title = thread && thread.title ? thread.title : 'Nouvelle discussion';
         document.title = title + ' — Atelier famille';
@@ -1290,6 +1294,55 @@
             }
           });
       });
+    }
+
+    function refreshThread() {
+      if (!refreshBtn || refreshing) return;
+      var threadId = selectedThreadId; var generation = viewGeneration;
+      if (!threadId) return;
+      refreshing = true;
+      refreshBtn.disabled = true;
+      refreshBtn.classList.add('is-refreshing');
+      requestJson(threadsUrl + '/' + encodeURIComponent(threadId) + '/refresh', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': csrf,
+          Accept: 'application/json',
+        },
+        body: '{}',
+      })
+        .then(function (data) {
+          if (threadId !== selectedThreadId || generation !== viewGeneration) return;
+          var becameIdle = renderState(data);
+          if (becameIdle) refreshThreads().catch(function () {});
+          if (data && data.historyUnavailable) {
+            showToast('Historique indisponible pour le moment.', 'error');
+          } else if (data && data.lastError) {
+            showToast(String(data.lastError), 'error');
+          } else { showToast('Discussion actualisée.', 'success'); }
+        })
+        .catch(function (err) {
+          if ((err && err.message === 'auth') || threadId !== selectedThreadId || generation !== viewGeneration) return;
+          showToast(
+            err && err.message
+              ? String(err.message)
+              : 'Impossible d’actualiser la discussion.',
+            'error',
+          );
+        })
+        .finally(function () {
+          refreshing = false;
+          if (refreshBtn) {
+            refreshBtn.classList.remove('is-refreshing');
+            refreshBtn.disabled = !selectedThreadId;
+          }
+        });
+    }
+
+    if (refreshBtn) {
+      refreshBtn.addEventListener('click', refreshThread);
     }
 
     if (newThreadBtn) {

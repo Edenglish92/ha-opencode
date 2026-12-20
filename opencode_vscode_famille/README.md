@@ -11,32 +11,34 @@ portal on port `4097` (browser access HTTPS only, through the Cloudflare route).
   plus member accounts created from `/admin` (in practice `lea`, `tom`,
   `maman`). Passwords are hashed with scrypt; TOTP is mandatory at first login
   and comes with 10 one-time backup codes
-  (`opencode_vscode/family-portal.mjs:1624-1667,3317-3352,327-377`).
+  (`opencode_vscode/family-portal.mjs:1639-1682,3397-3432,332-382`).
 - **Several discussions per person** — each account keeps persisted discussion
   threads (up to 20), each with its own OpenCode session (created immediately by
   `POST /api/me/threads`, or on the first prompt for a legacy/default thread
   without one) with agent `atelier` and directory `/data/atelier/<compte>`
-  imposed by the portal; one active turn per account (10 min budget, a timeout
-  keeps the session and resumes by reloading OpenCode history), thread history
-  reloaded from OpenCode when a thread is reopened, titles followed from
-  OpenCode with a manual rename when wanted, and the admin reads every
+  imposed by the portal; one active turn per account (10 min budget, `/wait`
+  sliced under undici's 300 s `headersTimeout`, a timeout keeps the session and
+  resumes by reloading OpenCode history), thread history reloaded from OpenCode
+  when a thread is reopened or on demand from the header « Rafraîchir » button
+  (`POST /api/me/threads/<id>/refresh`, no message posted), titles followed
+  from OpenCode with a manual rename when wanted, and the admin reads every
   account's threads; a turn ending without assistant text shows the warning
   « L'agent s'est arrêté sans répondre (limite d'étapes ou outil bloqué).
   Reformulez ou simplifiez la demande. » instead of staying silent, recovery
   and warning hydration are bounded (session probe, `warningSettled`,
   `recoveryMaxProbes`), and a new session resets the thread state
-  (`opencode_vscode/family-portal.mjs:569-609,1497-1500,2521-2548,2671-2843,2999-3069,3756-3759,3784-3831,4364-4422`).
+  (`opencode_vscode/family-portal.mjs:39-43,574-614,1512-1515,2545-2572,2697-2905,3061-3149,3836-3839,3864-3911,3913-3929,3945-3963,4469-4527,4809-4821`).
 - **Attachments** — `/app` can join up to 3 images (`.png`, `.jpg`, `.jpeg`,
   `.webp`, `.gif`) or text documents (`.txt`, `.md`, `.csv`) per message; each
   file is validated (extension + magic bytes/UTF-8, 5 Mio max, account quota
   100 `upload-*` files or 100 Mio, one upload in flight) and stored under
   `upload-<16 hex>.<ext>` in `/data/atelier/<compte>`
-  (`opencode_vscode/family-portal.mjs:66-70,231-319,2138-2184,2186-2222,3943-4059`).
+  (`opencode_vscode/family-portal.mjs:71-75,236-324,2162-2208,2210-2246,4048-4164`).
 - **Per-person gallery** — `/app/files` lists the account's `.pptx`, `.png`,
   `.svg`, `.html`, `.jpg`, `.jpeg`, `.webp` and `.gif` files (uploaded raster
   images included; `.txt/.md/.csv` attachments stay outside the gallery); the
   admin sees every account's files
-  (`opencode_vscode/family-portal.mjs:116-126,2009-2017,2282-2385`).
+  (`opencode_vscode/family-portal.mjs:121-131,2033-2041,2306-2409`).
 - **Creation and filtered web** — the agent calls only two argument-free
   wrappers: `/etc/atelier-create.sh` (laid-out PPTX, charts, images, structured
   HTML and local PNG previews) and `/etc/atelier-web.sh` (HTTPS fetch and search
@@ -49,10 +51,13 @@ portal on port `4097` (browser access HTTPS only, through the Cloudflare route).
 - **Chat interface and themes** — `/app` is a mobile-first chat interface
   (sidebar on desktop, drawer on mobile) with Markdown replies rendered in DOM
   by the local parser (`markdown.js`, no `innerHTML`), per-reply and code-block
-  « Copier » buttons, a sticky auto-growing composer, in-page confirmation and
-  toasts, and light/dark/system themes with blue/violet/amber accents stored on
-  the device (`localStorage`, `theme-color` synchronized); admin and gallery
-  pages share the same visual language (`docs/adr/0061-atelier-portal-redesign.md`).
+  « Copier » buttons, a header « Rafraîchir » button forcing a fresh history
+  read without posting a message, a sticky auto-growing composer, in-page
+  confirmation and toasts, and light/dark/system themes with blue/violet/amber
+  accents stored on the device (`localStorage`, `theme-color` synchronized);
+  admin and gallery pages share the same visual language
+  (`docs/adr/0061-atelier-portal-redesign.md`,
+  `docs/adr/0063-portal-refresh-button.md`).
 - **Installable PWA** — manifest, icons and a static-only service worker
   (`opencode_vscode/family-portal/manifest.webmanifest`,
   `opencode_vscode/family-portal/sw.js`; `markdown.js` is network-first with
@@ -70,7 +75,7 @@ portal on port `4097` (browser access HTTPS only, through the Cloudflare route).
 4. Start the app, open the **HTTPS** Cloudflare route you created for the
    container on port `4097`, e.g. `https://famille.orcel.org` (browser access
    is HTTPS only: cookies are `Secure`, `secureCookies: true` at
-   `opencode_vscode/family-portal.mjs:4947`; direct HTTP is not supported),
+   `opencode_vscode/family-portal.mjs:5065`; direct HTTP is not supported),
    log in as `admin`, enrol TOTP and store the 10 backup codes, then create the
    member accounts (password ≥ 12 characters).
 5. Members log in, enrol TOTP once and land on `/app`.
@@ -86,6 +91,8 @@ and are separated by directory under `/data/atelier` and by the portal, not by
 OS users (`docs/adr/0048-family-profile.md`, `docs/adr/0050-family-portal.md`,
 `docs/adr/0054-portal-threads.md`, `docs/adr/0055-portal-attachments.md`,
 `docs/adr/0056-portal-thread-titles.md`,
-`docs/adr/0057-portal-history-timeout.md`).
+`docs/adr/0057-portal-history-timeout.md`,
+`docs/adr/0062-portal-wait-slices-timeout.md`,
+`docs/adr/0063-portal-refresh-button.md`).
 The web filter is a domain/resolver filter, not a content filter
 (`docs/adr/0049-atelier-wrappers.md`).

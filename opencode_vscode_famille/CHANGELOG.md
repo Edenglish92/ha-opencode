@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.14.1
+
+- **Portail famille — attente des tours longs par tranches** : le long-poll
+  `POST /wait` est découpé en tranches `waitSliceMs` (défaut
+  `DEFAULT_WAIT_SLICE_MS = 120000` ms, plafond `MAX_WAIT_SLICE_MS = 240000`
+  ms) bouclées jusqu'à l'échéance du budget de tour (`taskTimeoutMs`, 600 s),
+  sans renvoyer `POST /prompt` ; un timeout de tranche avant l'échéance
+  continue l'attente, et un rejet `fetch` `TimeoutError` /
+  `HeadersTimeoutError` / `BodyTimeoutError` (direct ou dans `err.cause`) est
+  classé `timeout` et non `unavailable` (« injoignable »), comme un échec de
+  lecture `response.text()` portant ces noms. Le fil n'est plus classé
+  injoignable par le `headersTimeout` de 300 s d'undici. ADR: 0062.
+- **Portail famille — bouton « Rafraîchir »** : bouton dans l'en-tête de
+  `/app` (`#refresh-btn`) et route `POST /api/me/threads/<id>/refresh`
+  (session authentifiée, CSRF/Origin, fil du compte) qui force l'hydratation
+  depuis OpenCode sans poster de message : récupère une réponse produite
+  pendant une coupure, efface un `lastError` périmé, passe en `recovering` si
+  la session travaille encore et pose l'avertissement sans réponse si elle est
+  au repos. Toast « Discussion actualisée. », spinner sur l'icône, aucun
+  nouveau message posté. ADR: 0063.
+
 ## 0.14.0
 
 - **Portail famille — refonte visuelle (phase 1)** : interface de chat inspirée

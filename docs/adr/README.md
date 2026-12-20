@@ -97,3 +97,5 @@ Four digits, assigned at creation, never reused. No file is deleted.
 | [0059](0059-rotation-secrets-in-allowlist.md) | The memory writer may also commit the secrets rotation sheet | accepted | 2026-12-19 |
 | [0060](0060-portal-history-user-text.md) | Family portal: OpenCode 2.6.4 flat-text `user` message in history extraction | accepted | 2026-12-19 |
 | [0061](0061-atelier-portal-redesign.md) | Family portal: visual redesign of the Atelier portal | accepted | 2026-12-19 |
+| [0062](0062-portal-wait-slices-timeout.md) | Family portal: sliced `/wait` long-poll and timeout classification | accepted | 2026-12-20 |
+| [0063](0063-portal-refresh-button.md) | Family portal: manual history refresh button and route | accepted | 2026-12-20 |
