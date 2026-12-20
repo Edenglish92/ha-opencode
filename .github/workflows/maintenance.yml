@@ -1,10 +1,21 @@
 name: Monthly refresh
 
+# Scheduled refresh plus patch release (ADR-0016, ADR-0070). GitHub's scheduler
+# is best effort (Q-16): the OpenCode automations "github-mensuel" and
+# "github-scan" dispatch this workflow (or vuln-scan.yml) when a window has no
+# run (ADR-0071). A delayed schedule run is a no-op when this month already has
+# a "chore: monthly refresh" commit, unless workflow_dispatch passes force=true.
+
 on:
   schedule:
     # 1st of each month, 04:00 UTC
     - cron: "0 4 1 * *"
   workflow_dispatch:
+    inputs:
+      force:
+        description: "Force a second refresh in the same month (emergency)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -437,10 +448,31 @@ jobs:
 
       - name: Push the bump on a branch
         id: push
+        env:
+          FORCE: ${{ inputs.force }}
         run: |
           set -euo pipefail
           version="${{ steps.bump.outputs.next }}"
           branch="chore/monthly-refresh-${version}"
+
+          # Monthly idempotence guard (ADR-0071): a scheduled run delayed after
+          # the OpenCode fallback already refreshed this month must not bump a
+          # second time. workflow_dispatch with force=true overrides it for an
+          # emergency. The branch output stays unset, so every downstream step
+          # is skipped and nothing is pushed.
+          month_start="$(date -u +%Y-%m-01T00:00:00Z)"
+          refreshed=0
+          logs="$(git log --since="$month_start" --format=%s)" || {
+            echo "::error::Could not read the git history for the monthly refresh guard; refusing to bump."
+            exit 1
+          }
+          if grep -Eq '^chore: monthly refresh [0-9]' <<<"$logs"; then
+            refreshed=1
+          fi
+          if [ "${FORCE:-false}" != "true" ] && [ "$refreshed" -eq 1 ]; then
+            echo "Already refreshed this month: a 'chore: monthly refresh' commit exists since ${month_start}. Nothing pushed; use workflow_dispatch with force=true for an emergency refresh."
+            exit 0
+          fi
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

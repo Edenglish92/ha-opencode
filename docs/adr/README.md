@@ -106,3 +106,5 @@ Four digits, assigned at creation, never reused. No file is deleted.
 | [0068](0068-portal-gallery-viewer.md) | Family portal: integrated gallery viewer with sandboxed HTML preview | accepted | 2026-12-20 |
 | [0069](0069-portal-file-deletion-and-admin-filters.md) | Family portal: file deletion, selection and admin file filters | accepted | 2026-12-20 |
 | [0070](0070-component-update-policy.md) | Component update policy for the three apps | accepted | 2026-12-20 |
+| [0071](0071-scheduled-workflow-fallback.md) | Fallback for the scheduled GitHub workflows: dedicated dispatch wrapper, image fallback script, monthly guard | accepted | 2026-12-20 |
+| [0072](0072-image-size-override.md) | Pin `image-size` by an exact npm override to clear the Dependabot failure | accepted | 2026-12-20 |

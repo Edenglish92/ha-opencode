@@ -1,5 +1,5 @@
 name: OpenCode Atelier Famille
-version: "0.14.7"
+version: "0.14.8"
 slug: opencode_vscode_famille
 description: Atelier familial OpenCode, sans accès à Home Assistant ni à /config
 url: https://github.com/Edenglish92/ha-opencode/tree/main/opencode_vscode_famille

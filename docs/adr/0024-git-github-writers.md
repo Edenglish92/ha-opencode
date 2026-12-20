@@ -68,6 +68,16 @@ The `github-writer` `read` covers `/share/opencode/*` and `/tmp/opencode/*`
 because the comment/PR body path is free; `/etc`, `/proc`, `/config`, `/data`
 and the secrets are refused. This is not an isolation boundary.
 
+## Amendment (ADR-0071)
+
+ADR-0071 adds a **separate** wrapper `/etc/github-dispatch.sh`
+(`opencode_vscode/github-dispatch.sh:6,64-77`) for the scheduled-workflow
+fallback: `<owner/repo> <workflow> --ref main [--dry-run|--apply]`,
+`maintenance.yml` or `vuln-scan.yml` only, `main` only, no input, dry-run by
+default. `github-api.sh` keeps its `read`, `comment` and `pr` interface only,
+and the `github-writer` agent's prompt and permission (`/etc/github-api.sh *`)
+are unchanged: the agent never reaches the dispatch wrapper.
+
 ## Forbidden
 
 - `git-writer` builds no `--force`, `--amend`, `reset`, `clean`, `remote`,

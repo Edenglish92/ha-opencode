@@ -2,8 +2,10 @@ name: Vulnerability scan
 
 # Weekly scan of the published images (ADR-0070). It fails on a fixable HIGH or
 # CRITICAL vulnerability and never patches anything. The GitHub scheduler on
-# this repository is best effort (Q-16 of the workspace memory): dispatch it by
-# hand after a security advisory.
+# this repository is best effort (Q-16 of the workspace memory): the OpenCode
+# automation "github-scan" dispatches it through /etc/github-fallback.sh when no
+# run exists since the latest Thursday (ADR-0071); workflow_dispatch remains the
+# manual path and a duplicate scan is harmless.
 
 on:
   schedule:

@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
-# Controle hors ligne des epingles des composants de l'image (ADR-0070) :
+# Controle hors ligne des epingles des composants de l'image (ADR-0070, ADR-0072) :
 #   - le tag ShellCheck du Dockerfile (vX.Y.Z) est identique aux trois
 #     `version:` du job ShellCheck de .github/workflows/lint.yml ;
 #   - opencode_vscode/package.json et package-lock.json existent, portent des
 #     versions exactes sans ^ ni ~, et le lock reprend exactement les versions
 #     de package.json (lus par jq, aucune installation npm ni reseau) ;
+#   - l'override `image-size` de package.json est present, exact (x.y.z, sans
+#     ^ ni ~), et TOUTES les entrees de `.packages` dont la cle vaut
+#     `node_modules/image-size` ou se termine par `/node_modules/image-size`
+#     (y compris sous scope) portent exactement cette version ; l'absence d'une
+#     telle entree est une erreur explicite (retirer l'override, ADR-0072) ;
 #   - le lock est en lockfileVersion 3, chaque entree de `.packages` (hors "")
 #     porte `resolved` et `integrity` non vides, et chaque dependance declaree
 #     (`.dependencies` / `.optionalDependencies`) resout vers une entree du lock
@@ -106,6 +111,35 @@ if [ -n "$bad" ]; then
   fail "$pkg : versions non exactes (sans ^ ni ~ attendues) : $bad"
 fi
 echo "OK $pkg : versions exactes (playwright, pptxgenjs)"
+
+# Override image-size (ADR-0072) : version exacte, presente dans le lock.
+override="$(jq -r '.overrides["image-size"] // empty' "$pkg")"
+if [ -z "$override" ]; then
+  fail "$pkg : overrides[\"image-size\"] absent"
+fi
+if ! [[ "$override" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  fail "$pkg : overrides[\"image-size\"] doit etre une version exacte x.y.z (lu: '$override')"
+fi
+override_keys="$(jq -r --arg name "image-size" '
+  .packages // {}
+  | keys[]
+  | . as $k
+  | select($k == ("node_modules/" + $name)
+      or ($k | endswith("/node_modules/" + $name)))' "$lock")"
+if [ -z "$override_keys" ]; then
+  fail "$lock : aucune entree node_modules/image-size alors que $pkg porte overrides[\"image-size\"] ; retirer l'override et mettre ADR-0072 a jour"
+fi
+bad_override="$(jq -r --arg name "image-size" --arg want "$override" '
+  .packages // {}
+  | to_entries[]
+  | select(.key == ("node_modules/" + $name)
+      or (.key | endswith("/node_modules/" + $name)))
+  | select((.value.version // "") != $want)
+  | "\(.key)=\(.value.version // "<vide>")"' "$lock")"
+if [ -n "$bad_override" ]; then
+  fail "$lock : entrees node_modules/image-size doivent valoir '$override' : $bad_override (overrides[\"image-size\"] de $pkg)"
+fi
+echo "OK $pkg / $lock : overrides[image-size] ${override} identique a toutes les entrees node_modules/image-size"
 
 while IFS= read -r name; do
   spec="$(jq -r --arg n "$name" '.dependencies[$n]' "$pkg")"

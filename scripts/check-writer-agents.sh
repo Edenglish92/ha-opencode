@@ -213,6 +213,15 @@ if [ "$fail" -eq 0 ]; then
   [ "$count" = "1" ] || err "github-writer: $count shell allow (un seul attendu)"
   jq -e --arg p '/etc/github-api.sh *' '[.permissions[] | select(.action == "shell" and .effect == "allow" and .resource == $p)] | length == 1' "$gh" >/dev/null \
     || err "github-writer: le shell allow ne cible pas exactement /etc/github-api.sh"
+  # Le dispatch vit dans /etc/github-dispatch.sh, hors de la surface de l'agent
+  # dont le seul shell allow reste /etc/github-api.sh (ADR-0071). Le mot est
+  # absent du prompt comme de la configuration de l'agent.
+  if grep -Eqi 'dispatch' "$gh"; then
+    err "github-writer: le mot 'dispatch' figure dans l'agent (prompt ou config ; le wrapper dedie est hors de sa surface)"
+  fi
+  if grep -Eqi '\bdispatch\b' opencode_vscode/github-api.sh; then
+    err "github-api.sh: 'dispatch' encore present (doit vivre dans /etc/github-dispatch.sh)"
+  fi
   jq -e '[.permissions[] | select(.action == "edit")] | length == 0' "$gh" >/dev/null \
     || err "github-writer: une regle edit est presente"
   # L'agent transporte une requete : il n'a besoin d'aucun skill.
@@ -861,6 +870,12 @@ if [ "$fail" -eq 0 ]; then
     if grep -Eqi '\bmerge\b' <<<"$subcmds_body"; then
       err "$api: 'merge' present dans la liste des sous-commandes (la fusion reste humaine)"
     fi
+    if grep -Eqi '\bdispatch\b' <<<"$usage_body"; then
+      err "$api: 'dispatch' nomme dans l'usage (le wrapper dedie porte le dispatch)"
+    fi
+    if grep -Eqi '\bdispatch\b' <<<"$subcmds_body"; then
+      err "$api: 'dispatch' present dans la liste des sous-commandes (le wrapper dedie porte le dispatch)"
+    fi
   fi
   # shellcheck disable=SC2016  # motif litteral, sans expansion
   grep -Fq 'sans `cd` ni `workdir`' "$gw" \
@@ -918,11 +933,12 @@ if [ "$fail" -eq 0 ]; then
   if grep -Fq -- '--push' opencode_vscode/git-writer.sh; then
     err "git-writer.sh: --push encore present"
   fi
-  # Assainissement de l'environnement, identique dans les deux wrappers :
+  # Assainissement de l'environnement, identique dans les wrappers et le repli :
   # enumeration (compgen -e), HOME fixe a /data/home (jamais lu depuis
   # l'environnement ni depuis /etc/passwd), pas de GIT_CONFIG_GLOBAL (le store
-  # utilisateur porte le PAT).
-  for w in opencode_vscode/git-writer.sh opencode_vscode/github-api.sh; do
+  # utilisateur porte le PAT), askpass neutralise.
+  for w in opencode_vscode/git-writer.sh opencode_vscode/github-api.sh \
+           opencode_vscode/github-dispatch.sh opencode_vscode/github-fallback.sh; do
     grep -Fq 'done < <(compgen -e)' "$w" \
       || err "$w: assainissement par compgen -e absent"
     # shellcheck disable=SC2016  # motif litteral, sans expansion
@@ -935,6 +951,12 @@ if [ "$fail" -eq 0 ]; then
     fi
     grep -Fq 'GIT_CONFIG_NOSYSTEM=1' "$w" \
       || err "$w: GIT_CONFIG_NOSYSTEM=1 absent"
+    grep -Fq 'GIT_ASKPASS=/bin/false' "$w" \
+      || err "$w: GIT_ASKPASS=/bin/false absent"
+    grep -Fq 'SSH_ASKPASS=/bin/false' "$w" \
+      || err "$w: SSH_ASKPASS=/bin/false absent"
+    grep -Fq 'SSH_ASKPASS_REQUIRE=never' "$w" \
+      || err "$w: SSH_ASKPASS_REQUIRE=never absent"
     if grep -Eq '^[[:space:]]*(export[[:space:]]+)?GIT_CONFIG_GLOBAL=' "$w"; then
       err "$w: GIT_CONFIG_GLOBAL assigne (le store utilisateur porterait le PAT)"
     fi
@@ -1044,6 +1066,32 @@ if [ "$fail" -eq 0 ]; then
     || err "github-api.sh: shebang '#!/bin/bash -p' absent"
   grep -Fqx 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/data/bin' opencode_vscode/github-api.sh \
     || err "github-api.sh: PATH epingle absent"
+  [ -f opencode_vscode/github-dispatch.sh ] || err "opencode_vscode/github-dispatch.sh absent"
+  grep -Fqx '#!/bin/bash -p' opencode_vscode/github-dispatch.sh \
+    || err "github-dispatch.sh: shebang '#!/bin/bash -p' absent"
+  grep -Fqx 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/data/bin' opencode_vscode/github-dispatch.sh \
+    || err "github-dispatch.sh: PATH epingle absent"
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  grep -Fq 'curl "${args[@]}" -H @- "$url"' opencode_vscode/github-dispatch.sh \
+    || err "github-dispatch.sh: en-tete PAT sur stdin de curl absent"
+  [ -f opencode_vscode/github-fallback.sh ] || err "opencode_vscode/github-fallback.sh absent"
+  grep -Fqx '#!/bin/bash -p' opencode_vscode/github-fallback.sh \
+    || err "github-fallback.sh: shebang '#!/bin/bash -p' absent"
+  grep -Fqx 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/data/bin' opencode_vscode/github-fallback.sh \
+    || err "github-fallback.sh: PATH epingle absent"
+  grep -Fq 'GITHUB_API=/etc/github-api.sh' opencode_vscode/github-fallback.sh \
+    || err "github-fallback.sh: chemin /etc/github-api.sh en dur absent"
+  grep -Fq 'GITHUB_DISPATCH=/etc/github-dispatch.sh' opencode_vscode/github-fallback.sh \
+    || err "github-fallback.sh: chemin /etc/github-dispatch.sh en dur absent"
+  if grep -Eq 'GITHUB_API="?\$\{?GITHUB_API' opencode_vscode/github-fallback.sh; then
+    err "github-fallback.sh: surcharge GITHUB_API encore acceptee"
+  fi
+  # Override image-size (ADR-0072) : presence seulement ici ; l'exactitude et
+  # l'egalite avec TOUTES les entrees du lock sont verifiees par check-pins.sh.
+  jq -e '.overrides["image-size"] | type == "string" and length > 0' opencode_vscode/package.json >/dev/null \
+    || err "package.json: override image-size absent"
+  jq -e '.packages["node_modules/image-size"] != null' opencode_vscode/package-lock.json >/dev/null \
+    || err "package-lock.json: entree node_modules/image-size absente"
   [ -f opencode_vscode/review-gate.sh ] || err "opencode_vscode/review-gate.sh absent"
   grep -Fq 'REVIEW_GATE_NO_REUSE' opencode_vscode/review-gate.sh \
     || err "opencode_vscode/review-gate.sh: REVIEW_GATE_NO_REUSE absent"
@@ -1064,10 +1112,20 @@ if [ "$fail" -eq 0 ]; then
     || err "Dockerfile: COPY git-writer.sh absent"
   grep -Fq 'COPY github-api.sh /etc/github-api.sh' opencode_vscode/Dockerfile \
     || err "Dockerfile: COPY github-api.sh absent"
+  grep -Fq 'COPY github-dispatch.sh /etc/github-dispatch.sh' opencode_vscode/Dockerfile \
+    || err "Dockerfile: COPY github-dispatch.sh absent"
+  grep -Fq 'COPY github-fallback.sh /etc/github-fallback.sh' opencode_vscode/Dockerfile \
+    || err "Dockerfile: COPY github-fallback.sh absent"
   grep -Fq 'COPY review-gate.sh /etc/review-gate.sh' opencode_vscode/Dockerfile \
     || err "Dockerfile: COPY review-gate.sh absent"
-  grep -Fq 'chmod +x /run.sh /etc/git-writer.sh /etc/memory-writer.sh /etc/github-api.sh /etc/playwright-capture.sh /etc/review-gate.sh' opencode_vscode/Dockerfile \
+  grep -Fq 'chmod +x /run.sh /etc/git-writer.sh /etc/memory-writer.sh /etc/github-api.sh /etc/github-dispatch.sh /etc/github-fallback.sh /etc/playwright-capture.sh /etc/review-gate.sh' opencode_vscode/Dockerfile \
     || err "Dockerfile: chmod des wrappers et de la gate absent"
+  grep -Fq 'bash -n /etc/github-api.sh' opencode_vscode/Dockerfile \
+    || err "Dockerfile: verification bash -n de github-api.sh absente"
+  grep -Fq 'bash -n /etc/github-dispatch.sh' opencode_vscode/Dockerfile \
+    || err "Dockerfile: verification bash -n de github-dispatch.sh absente"
+  grep -Fq 'bash -n /etc/github-fallback.sh' opencode_vscode/Dockerfile \
+    || err "Dockerfile: verification bash -n de github-fallback.sh absente"
   grep -Fq 'COPY config/docs-checker-agent.json /etc/docs-checker-agent.json' opencode_vscode/Dockerfile \
     || err "Dockerfile: COPY docs-checker-agent.json absent"
   # Sans ce COPY, run.sh fait `--slurpfile memory_writerfile` sur un fichier

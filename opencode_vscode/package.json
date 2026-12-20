@@ -5,5 +5,8 @@
   "dependencies": {
     "playwright": "1.66.0",
     "pptxgenjs": "4.0.1"
+  },
+  "overrides": {
+    "image-size": "2.4.0"
   }
 }

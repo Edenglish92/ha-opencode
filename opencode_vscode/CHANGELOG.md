@@ -1,5 +1,66 @@
 # Changelog
 
+## 0.14.8
+
+- **Repli automatique des workflows planifiés GitHub** : le déclencheur
+  `schedule` de GitHub est best-effort (Q-16 : run du 07/12 en retard de 11 h 34,
+  rien le 14/12, un run sur 26 crénaux d'une sonde horaire) ; deux automations
+  OpenCode `shell` prennent le relais sans passage de modèle. Nouveau wrapper
+  dédié `/etc/github-dispatch.sh` (`<owner/repo> <workflow> --ref main
+  [--dry-run|--apply]`, même durcissement que `github-api.sh` : `#!/bin/bash
+  -p`, `PATH` figé, environnement assaini, `HOME=/data/home`, PAT lu par `git
+  credential fill` et envoyé sur stdin de curl) : dépôt
+  `Edenglish92/ha-opencode` seul, workflows `maintenance.yml` et `vuln-scan.yml`
+  seulement (slash, `%`, `..` et tout autre nom refusés), `--ref main`
+  seulement, aucun `--input` ni argument en trop, `--dry-run` par défaut,
+  `--apply` explicite en `POST
+  https://api.github.com/repos/Edenglish92/ha-opencode/actions/workflows/<workflow>/dispatches`
+  avec le corps `{"ref":"main"}` dans un fichier temporaire ; HTTP 204 à corps
+  vide = succès, un échec HTTP affiche le corps capturé sur stderr sans en-tête
+  ni jeton, une réponse 2xx à corps non vide est refusée. `github-api.sh` revient
+  à `read`, `comment` et `pr` seulement (plus de `dispatch` ni de
+  `check_workflow`) et `github-writer` (inchangé, seul allow
+  `/etc/github-api.sh *`) n'atteint pas le wrapper de dispatch. Nouveau script
+  image `/etc/github-fallback.sh` (`github-fallback.sh monthly|weekly`, tout
+  autre argument code 2, `#!/bin/bash -p`, `PATH` figé, chemins des deux
+  wrappers en dur) : lit `actions/runs?per_page=100` via `/etc/github-api.sh`
+  en paginant `&page=N` (plafond 10 pages), s'arrête dès qu'un run correspondant
+  est trouvé sur une page, filtre en jq sur
+  `.github/workflows/maintenance.yml` depuis le 1er du mois 00:00 UTC ou
+  `.github/workflows/vuln-scan.yml` depuis le jeudi 00:00 UTC le plus récent ;
+  un run existant (quel que soit son statut) affiche un résumé et sort 0 sans
+  dispatch ; une lecture en échec ou un JSON invalide sort 1 sans dispatch ; un
+  échec de dispatch sort 1 ; un plafond de 10 pages sans aucun match et sans
+  couvrir la fenêtre sort 1 sans dispatch. Le Dockerfile copie les deux
+  wrappers, ajoute `bash -n` sur les trois scripts et les rend exécutables.
+  `scripts/test-github-api.sh` reste sur `read`/`comment`/`pr`,
+  `scripts/test-github-dispatch.sh` couvre le wrapper de dispatch (dry-run,
+  apply avec fichier de corps exact, refus, erreur HTTP, 2xx non vide) et
+  `scripts/test-github-fallback.sh` couvre le repli hors ligne (présent/absent,
+  jeudi, erreur API, argument, pagination, arrêt page 1, plafond, échec et
+  absence du wrapper de dispatch), exécutés par Lint.
+- **`image-size` épinglé par override npm (ADR-0072)** : `pptxgenjs@4.0.1`
+  déclare `"image-size": "^1.2.1"` (plage qui bloque la montée vers une version
+  corrigée et fait échouer Dependabot `update_files`) mais aucun fichier publié
+  de `dist/` ne l'importe ni ne le requiert (vérifié sur `npm pack
+  pptxgenjs@4.0.1` : `image-size` n'apparaît que dans son `package.json` ;
+  preuve externe : gitbrent/PptxGenJS#1474, PR #1473/#1529). Ajout de
+  `overrides: { "image-size": "2.4.0" }` (dernière stable, ≥ 2.1.0, engines
+  Node ≥ 22) dans `opencode_vscode/package.json` ; `package-lock.json` régénéré
+  (lockfileVersion 3, `node_modules/image-size` 2.4.0 avec resolved/integrity,
+  plus d'entrée `queue`, 7686 → 7290 octets) ; `scripts/check-pins.sh` vérifie
+  l'override exact et son égalité avec le lock. ADR: 0072.
+- **Garde d'idempotence mensuelle et entrée `force`** : `maintenance.yml`
+  ajoute `workflow_dispatch.inputs.force` (booléen, défaut `false`) ; avant
+  `git add`/commit, l'étape `Push the bump on a branch` lit les sujets de
+  commits depuis le 1er du mois 00:00 UTC — une lecture de l'historique en échec
+  fait échouer l'étape (sortie 1, sans bump) — et, si un commit
+  `chore: monthly refresh <version>` existe alors que `FORCE` n'est pas `true`,
+  affiche un message, laisse `branch` vide et sort 0 sans pousser. Un run
+  `schedule` retardé après le repli ne double-bumpe donc pas ; un
+  `workflow_dispatch` d'urgence avec `force=true` passe outre. Le scan
+  hebdomadaire n'a pas de garde : un doublon est inoffensif. ADR: 0071, 0070.
+
 ## 0.14.7
 
 - **Politique de mise à jour des composants des apps** : image unique et même
