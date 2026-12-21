@@ -110,3 +110,8 @@ Four digits, assigned at creation, never reused. No file is deleted.
 | [0072](0072-image-size-override.md) | Pin `image-size` by an exact npm override to clear the Dependabot failure | accepted | 2026-12-20 |
 | [0073](0073-robot-merge-dispatches-build.md) | Robot merges wait for the dispatched Lint to succeed, then dispatch `Build` with the same `sha` | accepted | 2026-12-20 |
 | [0074](0074-vulnerability-triage-apt-npm-tempio.md) | Vulnerability triage: `apt-get upgrade` at build (amends ADR-0014), npm/npx removed from the runtime, Trivy exemptions limited to `usr/bin/tempio` until 2027-03-31 | accepted | 2026-12-20 |
+| [0075](0075-family-portal-draft-text.md) | Family portal: live draft assistant text from the existing cached activity read | accepted | 2026-12-21 |
+| [0076](0076-atelier-preview-documents-only.md) | Atelier: preview limited to documents (mandatory for pptx/html), simple questions answered in text (amends ADR-0053) | accepted | 2026-12-21 |
+| [0077](0077-atelier-web-wider-bounds.md) | Atelier web: wider response bounds (12 results, 1 MiB, 20 000 chars, 4 calls), same family filter (amends ADR-0049) | accepted | 2026-12-21 |
+| [0078](0078-atelier-template-refresh.md) | Atelier: PPTX content master, theme-derived tables and bullets, `image-text` layout, HTML table block (amends ADR-0053) | accepted | 2026-12-21 |
+| [0079](0079-cloudflare-image-generation.md) | Atelier: image generation through Cloudflare Workers AI (proposed) | proposed | 2026-12-21 |

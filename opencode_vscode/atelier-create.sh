@@ -154,19 +154,20 @@ def check_image_ref($o; $lbl):
   elif ($o | has("svg")) then check_svg($o.svg; $lbl + ".svg")
   elif ($o | has("file")) then check_relfile($o.file; $lbl + ".file"; ["png","jpg","jpeg","webp","svg"])
   else fail($lbl + " : svg ou file requis") end;
-def check_table($s):
-  (if ($s.headers | type) != "array" then fail("slide.headers : liste attendue")
-   elif ($s.headers | length) < 2 then fail("slide.headers : 2 colonnes minimum")
-   elif ($s.headers | length) > 6 then fail("slide.headers : 6 colonnes maximum")
-   else ($s.headers | map(check_str(.; "slide.headers"; 120))) end) as $hs
-  | if ($s.rows | type) != "array" then fail("slide.rows : liste attendue")
-    elif ($s.rows | length) < 1 then fail("slide.rows : 1 ligne minimum")
-    elif ($s.rows | length) > 20 then fail("slide.rows : 20 lignes maximum")
-    else ($s.rows | map(
-      if (type) != "array" then fail("slide.rows : liste de cellules attendue")
-      elif (length) != ($hs | length) then fail("slide.rows : nombre de cellules different de headers")
-      else (map(check_str(.; "slide.rows"; 120))) end
+def check_table_data($t; $lbl):
+  (if ($t.headers | type) != "array" then fail($lbl + ".headers : liste attendue")
+   elif ($t.headers | length) < 2 then fail($lbl + ".headers : 2 colonnes minimum")
+   elif ($t.headers | length) > 6 then fail($lbl + ".headers : 6 colonnes maximum")
+   else ($t.headers | map(check_str(.; $lbl + ".headers"; 120))) end) as $hs
+  | if ($t.rows | type) != "array" then fail($lbl + ".rows : liste attendue")
+    elif ($t.rows | length) < 1 then fail($lbl + ".rows : 1 ligne minimum")
+    elif ($t.rows | length) > 20 then fail($lbl + ".rows : 20 lignes maximum")
+    else ($t.rows | map(
+      if (type) != "array" then fail($lbl + ".rows : liste de cellules attendue")
+      elif (length) != ($hs | length) then fail($lbl + ".rows : nombre de cellules different de headers")
+      else (map(check_str(.; $lbl + ".rows"; 120))) end
     )) end;
+def check_table($s): check_table_data($s; "slide");
 def check_labels($l):
   if ($l | type) != "array" then fail("labels : liste attendue")
   elif ($l | length) < 1 then fail("labels : au moins 1 etiquette")
@@ -221,14 +222,15 @@ def check_slide($s):
   else
     (if ($s | has("layout")) then
        if ($s.layout | type) != "string" then fail("slide.layout : texte attendu")
-       elif (["title","section","bullets","two-columns","image","quote","table","chart"] | index($s.layout)) == null then
-         fail("slide.layout : title, section, bullets, two-columns, image, quote, table ou chart attendu")
+       elif (["title","section","bullets","two-columns","image","image-text","quote","table","chart"] | index($s.layout)) == null then
+         fail("slide.layout : title, section, bullets, two-columns, image, image-text, quote, table ou chart attendu")
        else $s.layout end
      else "bullets" end) as $layout
     | (["title","notes","layout"] + (
         if $layout == "bullets" then ["bullets"]
         elif $layout == "two-columns" then ["columns"]
         elif $layout == "image" then ["svg","file","caption"]
+        elif $layout == "image-text" then ["svg","file","caption","bullets"]
         elif $layout == "quote" then ["text","author"]
         elif $layout == "table" then ["headers","rows"]
         elif $layout == "chart" then ["chart"]
@@ -256,6 +258,10 @@ def check_slide($s):
       elif $layout == "image" then
         (check_image_ref($s; "slide")
          | (if ($s | has("caption")) then check_str($s.caption; "slide.caption"; 300) else $s end))
+      elif $layout == "image-text" then
+        (check_image_ref($s; "slide")
+         | (if ($s | has("caption")) then check_str($s.caption; "slide.caption"; 300) else $s end)
+         | (if ($s | has("bullets")) then check_bullets($s.bullets; "slide.bullets") else $s end))
       elif $layout == "quote" then
         ((if ($s | has("text")) then check_str($s.text; "slide.text"; 500)
           else fail("slide.text : texte requis pour quote") end)
@@ -289,7 +295,7 @@ def check_image($r):
   | (if ($r | has("width")) then check_int($r.width; "width"; 200; 2048) else 1280 end)
   | (if ($r | has("height")) then check_int($r.height; "height"; 200; 2048) else 800 end);
 def check_html_block($b; $i):
-  check_keys($b; ["heading","paragraphs","bullets","image","callout"]; "blocks[" + ($i | tostring) + "]")
+  check_keys($b; ["heading","paragraphs","bullets","image","table","callout"]; "blocks[" + ($i | tostring) + "]")
   | (if ($b | has("heading")) then check_str($b.heading; "block.heading"; 300) else $b end)
   | (if ($b | has("paragraphs")) then
        if ($b.paragraphs | type) != "array" then fail("block.paragraphs : liste attendue")
@@ -307,6 +313,10 @@ def check_html_block($b; $i):
        | check_image_ref($b.image; "block.image")
        | (if ($b.image | has("caption")) then check_str($b.image.caption; "block.image.caption"; 300)
           else $b.image end)
+     else $b end)
+  | (if ($b | has("table")) then
+       check_keys($b.table; ["headers","rows"]; "block.table")
+       | check_table_data($b.table; "block.table")
      else $b end)
   | (if ($b | has("callout")) then check_str($b.callout; "block.callout"; 400) else $b end);
 def check_html($r):

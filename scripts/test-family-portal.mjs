@@ -18,6 +18,7 @@ import {
   createPortal,
   totpCode,
   deriveActivityFromMessages,
+  deriveDraftFromMessages,
   DEFAULT_ACTIVITY_TIMEOUT_MS,
   DEFAULT_ACTIVITY_CACHE_MS,
   DEFAULT_TASK_TIMEOUT_MS,
@@ -7415,6 +7416,85 @@ test('activite : extraction cree pptx/chart/image/html/preview et replis surs', 
   );
 });
 
+test('brouillon : deriveDraftFromMessages extrait le texte assistant en cours', () => {
+  // Texte assistant en cours, meme selection que l activite (messages desc).
+  assert.equal(
+    deriveDraftFromMessages({
+      data: [
+        {
+          type: 'assistant',
+          content: [
+            { type: 'reasoning', text: 'je reflechis' },
+            { type: 'text', text: 'Voici le debut de la reponse' },
+          ],
+        },
+        { type: 'user', content: [{ type: 'text', text: 'Question' }] },
+      ],
+    }),
+    'Voici le debut de la reponse',
+  );
+  // Un message idle plus recent annule le brouillon.
+  assert.equal(
+    deriveDraftFromMessages({
+      data: [
+        { type: 'idle' },
+        { type: 'assistant', content: [{ type: 'text', text: 'Ancienne reponse' }] },
+      ],
+    }),
+    null,
+  );
+  // Un message utilisateur en tete ne reutilise jamais l ancienne reponse.
+  assert.equal(
+    deriveDraftFromMessages([
+      { type: 'user', content: [{ type: 'text', text: 'Nouvelle question' }] },
+      { type: 'assistant', content: [{ type: 'text', text: 'Ancienne reponse' }] },
+    ]),
+    null,
+  );
+  // Message assistant sans part texte : null.
+  assert.equal(
+    deriveDraftFromMessages({
+      data: [
+        {
+          type: 'assistant',
+          content: [
+            { type: 'reasoning', text: 'analyse' },
+            activityToolPart('shell', 'running', { command: '/etc/atelier-create.sh' }),
+          ],
+        },
+      ],
+    }),
+    null,
+  );
+  // Plusieurs parts texte jointes par un saut de ligne, trim global.
+  assert.equal(
+    deriveDraftFromMessages({
+      data: [
+        {
+          type: 'assistant',
+          content: [
+            { type: 'text', text: '  Premiere partie' },
+            { type: 'reasoning', text: 'pause' },
+            { type: 'text', text: 'Deuxieme partie  ' },
+          ],
+        },
+      ],
+    }),
+    'Premiere partie\nDeuxieme partie',
+  );
+  // Forme {messages} et troncature au plafond de 12 000 caracteres.
+  const long = deriveDraftFromMessages({
+    messages: [
+      {
+        info: { role: 'assistant' },
+        parts: [{ type: 'text', text: 'x'.repeat(12500) }],
+      },
+    ],
+  });
+  assert.equal(long.length, 12000);
+  assert.ok(/^x+$/.test(long));
+});
+
 test('activite : web search/fetch, lectures, ecritures, glob et outils inconnus', () => {
   assert.equal(
     deriveActivityFromMessages({
@@ -8009,7 +8089,13 @@ test('activite : promptAccepted masque l ancien statut avant acceptation, echec 
     await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
     const thread = (await createThread(lea)).data.thread;
     harness.fake.messageData = [
-      { type: 'assistant', content: [{ type: 'reasoning', text: 'ancien tour' }] },
+      {
+        type: 'assistant',
+        content: [
+          { type: 'text', text: 'Brouillon en cours' },
+          { type: 'reasoning', text: 'ancien tour' },
+        ],
+      },
     ];
 
     // 1) Echec avant acceptation du prompt : le drapeau ne bloque pas la suite.
@@ -8023,6 +8109,7 @@ test('activite : promptAccepted masque l ancien statut avant acceptation, echec 
     );
     assert.equal(failed.busy, false);
     assert.equal(failed.activity, null);
+    assert.equal(failed.draft, null);
     assert.ok(failed.lastError, 'erreur du prompt avant acceptation visible');
 
     // 2) Tour bloque avant acceptation du POST /prompt : l ancien assistant
@@ -8056,6 +8143,11 @@ test('activite : promptAccepted masque l ancien statut avant acceptation, echec 
       'promptAccepted=false : ancien assistant masque',
     );
     assert.equal(
+      pending.data.draft,
+      null,
+      'promptAccepted=false : ancien brouillon masque',
+    );
+    assert.equal(
       countActivityFetches(),
       before,
       'aucune lecture activite avant acceptation du prompt',
@@ -8066,14 +8158,19 @@ test('activite : promptAccepted masque l ancien statut avant acceptation, echec 
     const accepted = await waitForThreadState(
       lea,
       thread.id,
-      (state) => state.busy === true && state.activity === 'Analyse et rédaction…',
+      (state) =>
+        state.busy === true &&
+        state.activity === 'Analyse et rédaction…' &&
+        state.draft === 'Brouillon en cours',
       4000,
     );
     assert.equal(accepted.activity, 'Analyse et rédaction…');
+    assert.equal(accepted.draft, 'Brouillon en cours');
     assert.ok(countActivityFetches() > before, 'lecture activite apres acceptation');
     releaseWait();
     harness.fake.waitGate = null;
-    await waitForThreadState(lea, thread.id, (state) => !state.busy, 5000);
+    const done = await waitForThreadState(lea, thread.id, (state) => !state.busy, 5000);
+    assert.equal(done.draft, null, 'plus de brouillon une fois le tour termine');
   } finally {
     await harness.close();
   }

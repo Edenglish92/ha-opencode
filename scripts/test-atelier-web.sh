@@ -97,6 +97,32 @@ err() {
   fail=1
 }
 
+# Bornes elargies (ADR-0077) verifiees sur le script Node reel.
+for needle in \
+  'const MAX_BODY_BYTES = 1024 * 1024;' \
+  'const MAX_RAW_BYTES = 2 * MAX_BODY_BYTES;' \
+  'const MAX_FETCH_OUTPUT_CHARS = 20000;' \
+  'const MAX_SEARCH_OUTPUT_CHARS = 12000;' \
+  'const MAX_RESULTS = 12;' \
+  'const MAX_REDIRECTS = 5;' \
+  'const DEADLINE_MS = 15000;' \
+  "'application/xhtml+xml'" \
+  '[reponse tronquee a 1 Mio]'; do
+  grep -Fq -- "$needle" "$mjs" || err "bornes web ADR-0077 : '$needle' absent de $mjs"
+done
+for old in \
+  'const MAX_RESULTS = 8;' \
+  'const MAX_REDIRECTS = 3;' \
+  'const DEADLINE_MS = 12000;' \
+  'const MAX_FETCH_OUTPUT_CHARS = 12000;' \
+  'const MAX_SEARCH_OUTPUT_CHARS = 8000;' \
+  'const MAX_BODY_BYTES = 512 * 1024;' \
+  '512 Kio'; do
+  if grep -Fq -- "$old" "$mjs"; then
+    err "bornes web ADR-0077 : ancienne valeur '$old' encore presente"
+  fi
+done
+
 run_in() {
   local dir="$1"
   shift

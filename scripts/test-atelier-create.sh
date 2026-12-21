@@ -280,6 +280,13 @@ refuse_request "pptx table 1 colonne" '{"type":"pptx","title":"T","slides":[{"la
 refuse_request "pptx table 7 colonnes" '{"type":"pptx","title":"T","slides":[{"layout":"table","headers":["A","B","C","D","E","F","G"],"rows":[["1","2","3","4","5","6","7"]]}]}'
 refuse_request "pptx table ligne differente" '{"type":"pptx","title":"T","slides":[{"layout":"table","headers":["A","B"],"rows":[["x"]]}]}'
 refuse_request "pptx table 0 ligne" '{"type":"pptx","title":"T","slides":[{"layout":"table","headers":["A","B"],"rows":[]}]}'
+refuse_request "pptx image-text sans image" '{"type":"pptx","title":"T","slides":[{"layout":"image-text","bullets":["x"]}]}'
+refuse_request "pptx image-text svg et file" '{"type":"pptx","title":"T","slides":[{"layout":"image-text","svg":"<svg></svg>","file":"a.png"}]}'
+refuse_request "pptx image-text chemin" '{"type":"pptx","title":"T","slides":[{"layout":"image-text","file":"../evil.png"}]}'
+refuse_request "pptx image-text extension" '{"type":"pptx","title":"T","slides":[{"layout":"image-text","file":"a.gif"}]}'
+refuse_request "pptx image-text 13 puces" '{"type":"pptx","title":"T","slides":[{"layout":"image-text","svg":"<svg></svg>","bullets":["1","2","3","4","5","6","7","8","9","10","11","12","13"]}]}'
+refuse_request "pptx image-text bullet level 3" '{"type":"pptx","title":"T","slides":[{"layout":"image-text","svg":"<svg></svg>","bullets":[{"text":"x","level":3}]}]}'
+refuse_request "pptx image-text champ inconnu" '{"type":"pptx","title":"T","slides":[{"layout":"image-text","svg":"<svg></svg>","columns":[]}]}'
 refuse_request "pptx theme couleur" '{"type":"pptx","title":"T","theme":{"primary":"blue"},"slides":[{"bullets":["x"]}]}'
 refuse_request "pptx theme police" '{"type":"pptx","title":"T","theme":{"font":"Comic Sans"},"slides":[{"bullets":["x"]}]}'
 refuse_request "pptx theme champ inconnu" '{"type":"pptx","title":"T","theme":{"extra":"x"},"slides":[{"bullets":["x"]}]}'
@@ -301,6 +308,14 @@ refuse_request "html paragraphe 401" "$(jq -nc '{type:"html",title:"T",blocks:[{
 refuse_request "html bullets 13" "$(jq -nc '{type:"html",title:"T",blocks:[{bullets:[range(13)|"x"]}]}')"
 refuse_request "html content et titre" '{"type":"html","content":"x","title":"T"}'
 refuse_request "html structure sans titre" '{"type":"html","blocks":[{"heading":"h"}]}'
+refuse_request "html table non objet" '{"type":"html","title":"T","blocks":[{"table":"x"}]}'
+refuse_request "html table champ inconnu" '{"type":"html","title":"T","blocks":[{"table":{"headers":["A","B"],"rows":[["1","2"]],"extra":1}}]}'
+refuse_request "html table 1 colonne" '{"type":"html","title":"T","blocks":[{"table":{"headers":["A"],"rows":[["1"]]}}]}'
+refuse_request "html table 7 colonnes" '{"type":"html","title":"T","blocks":[{"table":{"headers":["A","B","C","D","E","F","G"],"rows":[["1","2","3","4","5","6","7"]]}}]}'
+refuse_request "html table 0 ligne" '{"type":"html","title":"T","blocks":[{"table":{"headers":["A","B"],"rows":[]}}]}'
+refuse_request "html table 21 lignes" "$(jq -nc '{type:"html",title:"T",blocks:[{table:{headers:["A","B"],rows:[range(21)|["x","y"]]}}]}')"
+refuse_request "html table ligne differente" '{"type":"html","title":"T","blocks":[{"table":{"headers":["A","B"],"rows":[["1"]]}}]}'
+refuse_request "html table cellule 121" "$(jq -nc '{type:"html",title:"T",blocks:[{table:{headers:["A","B"],rows:[[("x"*121),"y"]]}}]}')"
 refuse_request "preview source extension" '{"type":"preview","source":"doc.pdf"}'
 refuse_request "preview source chemin" '{"type":"preview","source":"../evil.html"}'
 refuse_request "preview source sans point" '{"type":"preview","source":"html"}'
@@ -362,6 +377,18 @@ valid_case "pptx table 20 lignes x 120" pptx table20 "$table20_json" ""
 
 valid_case "pptx enrichi (layouts, theme)" pptx expose \
   '{"type":"pptx","name":"expose","title":"Les abeilles","theme":{"primary":"#14532d","accent":"#f59e0b","font":"Liberation Serif"},"slides":[{"layout":"title","title":"Titre"},{"layout":"section","title":"Partie"},{"title":"Puces","bullets":["a",{"text":"b","level":2}],"notes":"n"},{"layout":"two-columns","columns":[{"title":"A","bullets":["x"]},{"bullets":["y"]}]},{"layout":"image","svg":"<svg></svg>","caption":"c"},{"layout":"image","file":"photo.png"},{"layout":"quote","text":"Citation","author":"Moi"},{"layout":"table","headers":["A","B"],"rows":[["1","2"]]},{"title":"Graphe","layout":"chart","chart":{"chart":"doughnut","labels":["A","B"],"datasets":[{"values":[1,2]}]}}]}' \
+  ""
+
+valid_case "pptx image-text svg" pptx duo \
+  '{"type":"pptx","name":"duo","title":"Image et texte","slides":[{"layout":"image-text","title":"Deux cotes","svg":"<svg viewBox=\"0 0 100 50\"></svg>","caption":"Legende","bullets":["a",{"text":"b","level":1},{"text":"c","level":2}]}]}' \
+  ""
+
+valid_case "pptx image-text fichier" pptx duo-fichier \
+  '{"type":"pptx","name":"duo-fichier","title":"Image et texte","slides":[{"layout":"image-text","file":"photo.png","bullets":[]}]}' \
+  ""
+
+valid_case "html bloc table" html tableau \
+  '{"type":"html","name":"tableau","title":"T","blocks":[{"heading":"H"},{"table":{"headers":["A","B"],"rows":[["1","2"],["3","4"]]}}]}' \
   ""
 
 valid_case "chart doughnut options" chart donut \
@@ -507,6 +534,12 @@ if [ -n "$real_node" ]; then
     '{"type":"image","svg":"<svg viewBox=\"0 0 100 50\"></svg>"}'
   parity_case "pptx table 20x120 valide" accept \
     "$(jq -nc '{type:"pptx",title:"T",slides:[{layout:"table",headers:["A","B"],rows:[range(20)|[("x"*120),("y"*120)]]}]}')"
+  parity_case "pptx image-text valide" accept \
+    '{"type":"pptx","title":"T","slides":[{"layout":"image-text","title":"S","svg":"<svg></svg>","caption":"c","bullets":["a",{"text":"b","level":2}]}]}'
+  parity_case "pptx image-text fichier valide" accept \
+    '{"type":"pptx","title":"T","slides":[{"layout":"image-text","file":"a.png","bullets":[]}]}'
+  parity_case "html bloc table valide" accept \
+    '{"type":"html","title":"T","blocks":[{"heading":"H"},{"table":{"headers":["A","B"],"rows":[["1","2"]]}}]}'
   parity_case "JSON invalide" refuse '{oops'
   parity_case "type inconnu" refuse '{"type":"pdf"}'
   parity_case "champ inconnu html" refuse '{"type":"html","content":"x","extra":1}'
@@ -560,6 +593,18 @@ if [ -n "$real_node" ]; then
     '{"type":"pptx","title":"T","slides":[{"layout":"image","file":"../evil.png"}]}'
   parity_case "pptx table ligne differente" refuse \
     '{"type":"pptx","title":"T","slides":[{"layout":"table","headers":["A","B"],"rows":[["x"]]}]}'
+  parity_case "pptx image-text svg et file" refuse \
+    '{"type":"pptx","title":"T","slides":[{"layout":"image-text","svg":"<svg></svg>","file":"a.png"}]}'
+  parity_case "pptx image-text sans image" refuse \
+    '{"type":"pptx","title":"T","slides":[{"layout":"image-text","bullets":["x"]}]}'
+  parity_case "pptx image-text extension" refuse \
+    '{"type":"pptx","title":"T","slides":[{"layout":"image-text","file":"a.gif"}]}'
+  parity_case "pptx image-text 13 puces" refuse \
+    '{"type":"pptx","title":"T","slides":[{"layout":"image-text","svg":"<svg></svg>","bullets":["1","2","3","4","5","6","7","8","9","10","11","12","13"]}]}'
+  parity_case "pptx image-text bullet level 3" refuse \
+    '{"type":"pptx","title":"T","slides":[{"layout":"image-text","svg":"<svg></svg>","bullets":[{"text":"x","level":3}]}]}'
+  parity_case "pptx image-text champ inconnu" refuse \
+    '{"type":"pptx","title":"T","slides":[{"layout":"image-text","svg":"<svg></svg>","columns":[]}]}'
   parity_case "pptx quote sans texte" refuse \
     '{"type":"pptx","title":"T","slides":[{"layout":"quote","author":"Moi"}]}'
   parity_case "pptx theme couleur" refuse \
@@ -592,6 +637,18 @@ if [ -n "$real_node" ]; then
   parity_case "html bullets 13" refuse \
     "$(jq -nc '{type:"html",title:"T",blocks:[{bullets:[range(13)|"x"]}]}')"
   parity_case "html content et titre" refuse '{"type":"html","content":"x","title":"T"}'
+  parity_case "html table non objet" refuse \
+    '{"type":"html","title":"T","blocks":[{"table":"x"}]}'
+  parity_case "html table champ inconnu" refuse \
+    '{"type":"html","title":"T","blocks":[{"table":{"headers":["A","B"],"rows":[["1","2"]],"extra":1}}]}'
+  parity_case "html table 1 colonne" refuse \
+    '{"type":"html","title":"T","blocks":[{"table":{"headers":["A"],"rows":[["1"]]}}]}'
+  parity_case "html table 21 lignes" refuse \
+    "$(jq -nc '{type:"html",title:"T",blocks:[{table:{headers:["A","B"],rows:[range(21)|["x","y"]]}}]}')"
+  parity_case "html table ligne differente" refuse \
+    '{"type":"html","title":"T","blocks":[{"table":{"headers":["A","B"],"rows":[["1"]]}}]}'
+  parity_case "html table cellule 121" refuse \
+    "$(jq -nc '{type:"html",title:"T",blocks:[{table:{headers:["A","B"],rows:[[("x"*121),"y"]]}}]}')"
   parity_case "preview extension pdf" refuse '{"type":"preview","source":"doc.pdf"}'
   parity_case "preview source chemin" refuse '{"type":"preview","source":"../evil.html"}'
   parity_case "preview source sans point" refuse '{"type":"preview","source":"html"}'
@@ -682,6 +739,20 @@ HTML
   if compgen -G "$rsession/tabledense*.pptx" >/dev/null; then
     err "table trop dense : pptx produit malgre le refus"
   fi
+  printf '%s' '{"type":"pptx","name":"duo","title":"Image et texte","slides":[{"layout":"image-text","title":"Duo","svg":"<svg viewBox=\"0 0 100 50\"><rect width=\"100\" height=\"50\" fill=\"#2563eb\"/></svg>","caption":"Legende","bullets":["Un",{"text":"Deux","level":1},{"text":"Trois","level":2}]}]}' \
+    > "$rsession/.atelier-request.json"
+  rrc=0
+  ( cd "$rsession" && "$rwrapper" ) > "$tmpdir/rt.out" 2> "$tmpdir/rt.err" || rrc=$?
+  [ "$rrc" -eq 0 ] || err "pptx image-text : code $rrc : $(cat "$tmpdir/rt.err")"
+  [ -s "$rsession/duo.pptx" ] || err "pptx image-text : pptx absent"
+  printf '%s' '{"type":"html","name":"tableau","title":"Tableau","blocks":[{"heading":"H"},{"table":{"headers":["A","B"],"rows":[["1","<x>"],["3","4"]]}}]}' \
+    > "$rsession/.atelier-request.json"
+  rrc=0
+  ( cd "$rsession" && "$rwrapper" ) > "$tmpdir/rt.out" 2> "$tmpdir/rt.err" || rrc=$?
+  [ "$rrc" -eq 0 ] || err "html bloc table : code $rrc : $(cat "$tmpdir/rt.err")"
+  [ -s "$rsession/tableau.html" ] || err "html bloc table : html absent"
+  grep -Fq '<table>' "$rsession/tableau.html" || err "html bloc table : balise table absente"
+  grep -Fq '&lt;x&gt;' "$rsession/tableau.html" || err "html bloc table : cellule non echappee"
   printf '%s' '{"type":"chart","name":"grand","chart":"line","width":640,"height":480,"scale":1,"labels":["A","B"],"datasets":[{"values":[999999999999.99,1000000000000]}]}' \
     > "$rsession/.atelier-request.json"
   rrc=0

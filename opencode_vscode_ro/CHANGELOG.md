@@ -1,5 +1,62 @@
 # Changelog
 
+## 0.15.0
+
+- **Family portal: live draft text during a turn (ADR-0075)**: the state
+  payloads (`/api/me/state`, `/api/me/threads/<id>/state`,
+  `/api/me/threads/<id>/refresh`) now expose a `draft` field (string or `null`)
+  holding the assistant text written so far, extracted by
+  `deriveDraftFromMessages` (`opencode_vscode/family-portal.mjs:794-833`) from
+  the same cached 2 s `GET /api/session/<id>/message?order=desc&limit=3` read
+  as `activity` (`fetchThreadActivity`, `:3288-3333`), capped at 12 000
+  characters, and only while the thread is busy and `promptAccepted` is true
+  (`:4371-4415,4584-4612`). The UI shows it in a provisional `.msg-draft` raw
+  text bubble (`opencode_vscode/family-portal/app.js:2455-2489,2838-2840`,
+  `app.css:897-920`) removed when the turn ends, with no screen-reader
+  announcement, and keeps auto-scroll and « Revenir en bas ». No route relaying
+  the OpenCode API (ADR-0050). `opencode_vscode_famille/DOCS.md` documents the
+  field; `scripts/test-family-portal.mjs` covers extraction and the payload
+  gate.
+- **Atelier prompt: preview limited to documents and simple questions answered
+  in text (ADR-0076, amending ADR-0053)**: the `system` prompt of
+  `opencode_vscode/config/atelier-agent.json:189` now tells the agent to answer
+  a simple question directly in text without creating a file or calling the
+  wrapper, and makes `preview` mandatory only for `pptx` and `html` (structured
+  or `content`), optional for `svg`/`image` and unnecessary for `chart` (the
+  PNG is read directly), with `REPORT:`/PNG re-read/correction gated on
+  `preview` having run; the « Budget d'étapes » section is untouched.
+  `scripts/check-writer-agents.sh:1292-1300` asserts the new prompt phrases and
+  keeps `steps == 45`; `opencode_vscode_famille/DOCS.md` describes the narrowed
+  flow. App version bumped to 0.15.0 in the three `config.yaml` files and
+  `integrations/opencode_assist/manifest.json`.
+- **Atelier web: wider bounds, same family filter (ADR-0077, amending
+  ADR-0049)**: `opencode_vscode/atelier-web.mjs:39-53` raises search results
+  8 → 12 and output 8 000 → 12 000 characters, fetch output 12 000 → 20 000
+  characters, body cap 512 KiB → 1 MiB (`MAX_RAW_BYTES = 2 ×`), deadline
+  12 s → 15 s, redirects 3 → 5, and adds `application/xhtml+xml` to accepted
+  and converted types; the truncation footer becomes `[reponse tronquee a
+  1 Mio]`. The Cloudflare for Families DNS/public-address pinning and
+  SafeSearch filter are unchanged. The `atelier` prompt allows 4 web calls
+  instead of 2 and states the new bounds (`atelier-agent.json:189`);
+  `scripts/check-writer-agents.sh:1288` asserts `au plus 4 appels`;
+  `scripts/test-atelier-web.sh:100-124` checks the constants and footer;
+  `DOCS.md` (« Filtered web ») documents the new numbers.
+- **Atelier templates: PPTX content master, theme tables, `image-text` and
+  HTML table block (ADR-0078, amending ADR-0053)**: `atelier-create.mjs`
+  defines a PptxGenJS content master (`:1811-1861`) for background, top accent
+  bar and footer rule, adds « x / n » page numbers per slide (total = cover +
+  slides, `:2221-2250`), derives table text/header/zebra/border colors from the
+  theme (`:1926-1974`), gives bullets per-level sizes and distinct glyphs
+  (`:1645-1714`), adds the `image-text` layout (`:2123-2158`) and a themed,
+  escaped HTML `table` block with `@page`/`print-color-adjust`/`break-inside`
+  polish (`:2258-2426`). Both `atelier-create.sh` `jq` and
+  `atelier-create.mjs` accept `image-text` and HTML `table` with explicit
+  bounds; the `atelier` prompt documents both schemas;
+  `scripts/check-writer-agents.sh:1292-1300` asserts them;
+  `scripts/test-atelier-create.sh` covers valid/invalid/parity/render cases;
+  `DOCS.md` describes the new layouts and template. ADR: 0053, 0075, 0076,
+  0077, 0078.
+
 ## 0.14.12
 
 - **OpenCode: the pin moves from 2.6.4 to 2.6.6** in `OC_PIN`

@@ -41,6 +41,9 @@ export const DEFAULT_ACTIVITY_TIMEOUT_MS = 2000;
 export const DEFAULT_ACTIVITY_CACHE_MS = 2000;
 const ACTIVITY_CACHE_TTL_MS = DEFAULT_ACTIVITY_CACHE_MS;
 const ACTIVITY_DETAIL_MAX_CHARS = 60;
+// Texte assistant en cours (brouillon) expose pendant un tour : lecture deja
+// faite par l activite, plafonnee pour borner la taille du payload d etat.
+const DRAFT_MAX_CHARS = 12000;
 // Attente d'un tour OpenCode : le long-poll /wait est decoupe en tranches
 // sous le headersTimeout par defaut de Node/undici (300 s), sinon fetch
 // rejette avant la fin d'un tour long et le fil est classe injoignable.
@@ -786,6 +789,47 @@ function activityForToolPart(part, parts, index) {
   }
   if (name === 'glob') return 'Recherche dans les fichiers…';
   return 'Traitement en cours…';
+}
+
+export function deriveDraftFromMessages(data) {
+  const raw = Array.isArray(data)
+    ? data
+    : Array.isArray(data?.data)
+      ? data.data
+      : Array.isArray(data?.messages)
+        ? data.messages
+        : [];
+  let assistantParts = null;
+  for (const message of raw.slice(0, 5)) {
+    if (!message || typeof message !== 'object') continue;
+    // Un message `idle` plus recent que le message assistant signifie que le
+    // tour est termine : aucun brouillon en cours.
+    if (message.type === 'idle') return null;
+    const role = message.role ?? message.type ?? message.info?.role;
+    // Un nouveau message utilisateur en tete : l ancienne reponse assistant
+    // ne doit jamais servir de brouillon au nouveau tour.
+    if (role === 'user') return null;
+    if (role !== 'assistant') continue;
+    const parts = Array.isArray(message.content)
+      ? message.content
+      : Array.isArray(message.parts)
+        ? message.parts
+        : null;
+    if (!parts) continue;
+    assistantParts = parts;
+    break;
+  }
+  if (!assistantParts) return null;
+  const chunks = [];
+  for (const part of assistantParts) {
+    if (!part || typeof part !== 'object') continue;
+    if (part.type !== 'text') continue;
+    if (typeof part.text !== 'string') continue;
+    chunks.push(part.text);
+  }
+  const text = chunks.join('\n').trim();
+  if (!text) return null;
+  return text.slice(0, DRAFT_MAX_CHARS);
 }
 
 export function deriveActivityFromMessages(data) {
@@ -3244,12 +3288,15 @@ export function createPortal(options = {}) {
   async function fetchThreadActivity(sessionId) {
     if (typeof sessionId !== 'string' || !sessionId) return null;
     const cached = activityCache.get(sessionId);
-    if (cached && Date.now() - cached.at < activityCacheMs) return cached.activity;
+    if (cached && Date.now() - cached.at < activityCacheMs) {
+      return { activity: cached.activity, draft: cached.draft };
+    }
     const inFlight = activityInFlight.get(sessionId);
     if (inFlight) return inFlight;
     let task = null;
     task = (async () => {
       let activity = null;
+      let draft = null;
       try {
         const data = await opencodeRequest(
           'GET',
@@ -3257,8 +3304,10 @@ export function createPortal(options = {}) {
           { timeoutMs: Math.min(opencodeRequestTimeoutMs, activityTimeoutMs) },
         );
         activity = deriveActivityFromMessages(data);
+        draft = deriveDraftFromMessages(data);
       } catch {
         activity = null;
+        draft = null;
       }
       // Une session purgee/remplacee pendant l activite ne doit pas etre
       // reecrite par une reponse tardive : ne mettre en cache que si cette
@@ -3271,9 +3320,9 @@ export function createPortal(options = {}) {
           }
           if (activityCache.size >= 256) activityCache.clear();
         }
-        activityCache.set(sessionId, { at: Date.now(), activity });
+        activityCache.set(sessionId, { at: Date.now(), activity, draft });
       }
-      return activity;
+      return { activity, draft };
     })();
     activityInFlight.set(sessionId, task);
     try {
@@ -4337,7 +4386,7 @@ export function createPortal(options = {}) {
     if (current) {
       await hydrateThreadHistory(authed.account, current, state).catch(() => {});
     }
-    const activity =
+    const live =
       busy &&
       state.promptAccepted === true &&
       current &&
@@ -4345,6 +4394,8 @@ export function createPortal(options = {}) {
       current.opencodeSessionId
         ? await fetchThreadActivity(current.opencodeSessionId)
         : null;
+    const activity = live ? live.activity : null;
+    const draft = live ? live.draft : null;
     sendJson(res, 200, {
       ok: true,
       account: username,
@@ -4354,6 +4405,7 @@ export function createPortal(options = {}) {
       title: current ? current.title || DEFAULT_THREAD_TITLE : null,
       busy,
       activity,
+      draft,
       accountBusy: isAccountBusy(username),
       messages: state.messages,
       lastError: state.lastError,
@@ -4532,13 +4584,15 @@ export function createPortal(options = {}) {
   async function threadStatePayload(account, thread, state) {
     const username = account.username;
     const busy = isThreadBusy(username, thread.id);
-    const activity =
+    const live =
       busy &&
       state.promptAccepted === true &&
       typeof thread.opencodeSessionId === 'string' &&
       thread.opencodeSessionId
         ? await fetchThreadActivity(thread.opencodeSessionId)
         : null;
+    const activity = live ? live.activity : null;
+    const draft = live ? live.draft : null;
     return {
       ok: true,
       account: username,
@@ -4548,6 +4602,7 @@ export function createPortal(options = {}) {
       title: thread.title || DEFAULT_THREAD_TITLE,
       busy,
       activity,
+      draft,
       accountBusy: isAccountBusy(username),
       messages: state.messages,
       lastError: state.lastError,
