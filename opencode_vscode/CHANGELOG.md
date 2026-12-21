@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.14.12
+
+- **OpenCode: the pin moves from 2.6.4 to 2.6.6** in `OC_PIN`
+  (`opencode_vscode/run.sh:25`), following the upstream v2.6.6 release
+  (2026-12-20); an empty `opencode_version` option still follows that pin
+  (ADR-0037). App patch version bumped to 0.14.12 in
+  `opencode_vscode/config.yaml`, `opencode_vscode_ro/config.yaml`,
+  `opencode_vscode_famille/config.yaml` and
+  `integrations/opencode_assist/manifest.json`. ADR: 0014, 0018, 0037.
+
 ## 0.14.11
 
 - **Vulnerability triage after the first Trivy scan (ADR-0074)**: the weekly

@@ -1,0 +1,19 @@
+{
+  "verdict": "PASS",
+  "hash": "33e156d1e1cfd81aeef1e5f6bb90d74f22297abb6ad50b043614413249d8ac0c",
+  "session": "ses_d68b38b59ffeDAR0idquwf2Pi6",
+  "agent": "reviewer",
+  "created_at": "2026-12-21T06:32:19Z",
+  "findings": "Aucun constat réel sur le delta : le bump de version 0.14.12 est cohérent dans les quatre fichiers déclarés, le pin `OC_PIN` est bien à `opencode_vscode/run.sh:25` et son usage (`OC_VERSION=\"${OC_VERSION_OPT:-$OC_PIN}\"`) correspond à ce qu'affirme le changelog. Pas de régression visible par rapport aux risques acceptés.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "23489507f3b9c34ecd7cbbbfe2c04b1bbe9813f3",
+    "integrations/opencode_assist/manifest.json": "c109a6740745ccdb0f29862524d96fcb6cd9761e",
+    "opencode_vscode/CHANGELOG.md": "23489507f3b9c34ecd7cbbbfe2c04b1bbe9813f3",
+    "opencode_vscode/config.yaml": "146c16249b229f21b4bd1be336d242ab91f75283",
+    "opencode_vscode/run.sh": "5262ffd6f11fdb00c52bb3874c1e1174db26a6b4",
+    "opencode_vscode_famille/CHANGELOG.md": "23489507f3b9c34ecd7cbbbfe2c04b1bbe9813f3",
+    "opencode_vscode_famille/config.yaml": "8aa7d10270d70c4486d062e5e8cf992f4cb1b99b",
+    "opencode_vscode_ro/CHANGELOG.md": "23489507f3b9c34ecd7cbbbfe2c04b1bbe9813f3",
+    "opencode_vscode_ro/config.yaml": "7da8b298eec438a562d8104dff3dca22dbb8c315"
+  }
+}
