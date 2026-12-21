@@ -1,25 +1,25 @@
-# ADR-0079 — Atelier: image generation through Cloudflare Workers AI (proposed)
+# ADR-0079 — Atelier: image generation through Cloudflare Workers AI
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-21
-- Release: 0.16.0 (planned)
+- Release: 0.16.0
 - Supersedes: — · Superseded by: —
 - Amends: —
 
 ## Context
 
-The family `atelier` currently produces images only from SVG written by the
-model and rendered to PNG by Chromium (`validateImage` / `validateSvgString` /
+The family `atelier` produces images from SVG written by the model and
+rendered to PNG by Chromium (`validateImage` / `validateSvgString` /
 `parseSvgViewBox`, `opencode_vscode/atelier-create.mjs:182-186,366-376,692-710`;
 image output branch `createFile`, `:2667-2678`, through `renderHtmlToPng`,
-`:1581-1585`; documented in `opencode_vscode_famille/DOCS.md:768-771`), from
-code-generated `chart` PNGs, or by reusing attachments. No image-generation
-model is called, and creation performs no network access: the Chromium context
-is offline and accepts only `data:`/`blob:`/`about:blank`
-(`installLocalOnlyRoutes`, `:1378-1425`; `captureHtml`, `:1438-1454`,
-`javaScriptEnabled: false` at `:1445`, `setOffline(true)` at `:1448`). The
-filtered web wrapper returns text only (allowed text-based content types,
-`opencode_vscode/atelier-web.mjs:47-53`, text output at `:697-700,834`).
+`:1581-1585`; documented in `opencode_vscode_famille/DOCS.md:782-785`), from
+code-generated `chart` PNGs, or by reusing attachments. Creation performs no
+network access: the Chromium context is offline and accepts only
+`data:`/`blob:`/`about:blank` (`installLocalOnlyRoutes`, `:1378-1425`;
+`captureHtml`, `:1438-1454`, `javaScriptEnabled: false` at `:1445`,
+`setOffline(true)` at `:1448`). The filtered web wrapper returns text only
+(allowed text-based content types, `opencode_vscode/atelier-web.mjs:47-53`,
+text output at `:697-700,834`).
 
 The login options measured on 2026-12-21 do not provide image generation:
 OpenCode issue #66303 (25 Nov 2026) reports that « Sign in with ChatGPT »
@@ -42,52 +42,52 @@ with `{"prompt":"…","steps":4}`. The response was a JSON payload of about
 The free tier was therefore validated, and the account is on Workers Free
 (no billing).
 
-Any proposal that adds an external image model must keep the existing
-boundaries: the agent has no free network tool, `webfetch`/`websearch` are
-denied, the family portal remains the only browser entry point (ADR-0050),
-and no secret may appear in the environment or `argv` (ADR-0010). No content
-inspection or moderation of a generated image is available (the same
-domain/resolver-level limit as ADR-0049).
+Adding an external image model keeps the existing boundaries: the agent has
+no free network tool, `webfetch`/`websearch` are denied, the family portal
+remains the only browser entry point (ADR-0050), and no secret appears in the
+environment or `argv` (ADR-0010). No content inspection or moderation of a
+generated image is available (the same domain/resolver-level limit as
+ADR-0049).
 
 ## Decision
 
-The following is **proposed** for the planned 0.16.0 release; it is not in
-service and may be adjusted during review.
+### Third wrapper and options
 
-### Third wrapper and option
-
-- Add a third argument-free wrapper, `/etc/atelier-image.sh`, backed by
-  `/etc/atelier-image.mjs` (created from `opencode_vscode/atelier-image.sh`
-  and `opencode_vscode/atelier-image.mjs`), with the same protocol as the
-  existing wrappers: request JSON in `.atelier-image-request.json` in the
-  session directory, validated by `jq` then Node, moved/consumed like the
-  creation and web wrappers.
-- `atelier` (`opencode_vscode/config/atelier-agent.json`) receives a third
-  **literal** `shell allow`, `/etc/atelier-image.sh` (next to the existing
-  lines `:184-185`); the assertions in `scripts/check-writer-agents.sh`
-  (`:1303-1306`, currently two literal shell allows) would move from 2 to 3.
-- Add two app options in `opencode_vscode_famille/config.yaml` (options and
-  schema, following `:11-56`):
+- `/etc/atelier-image.sh`, backed by `/etc/atelier-image.mjs` (created from
+  `opencode_vscode/atelier-image.sh` and `opencode_vscode/atelier-image.mjs`),
+  is an argument-free wrapper with the same protocol as the existing
+  wrappers: request JSON in `.atelier-image-request.json` in the session
+  directory (65 536 bytes max, regular non-symlink file, cwd one direct level
+  below `/data/atelier`), validated by `jq` then Node, moved and consumed like
+  the creation and web wrappers.
+- `atelier` (`opencode_vscode/config/atelier-agent.json:184-186`) has three
+  **literal** `shell allow` entries: `/etc/atelier-create.sh`,
+  `/etc/atelier-image.sh` and `/etc/atelier-web.sh`. The assertions in
+  `scripts/check-writer-agents.sh:1305-1308` check the three allows and their
+  order.
+- `opencode_vscode_famille/config.yaml:11-60` adds two options, both empty by
+  default (feature disabled):
   - `atelier_image_token` (`password`);
-  - `atelier_image_account_id` (`str`);
-  both default empty, meaning the feature is disabled. The wrapper reads them
-  itself from `/data/options.json`; they are never put in the environment or
-  `argv` (ADR-0010).
-- Add the wrapper copies/checks to `opencode_vscode/Dockerfile`, following
-  the existing wrapper `COPY`, `node --check` and `chmod +x` pattern
-  (`:167-174,183`), and a hermetic `scripts/test-atelier-image.sh` (validation
-  parity `jq`↔Node, no-argument/cwd confinement, bounds, token absent from
-  environment and arguments).
+  - `atelier_image_account_id` (`str`, 32 hexadecimal characters).
+  `atelier-image.mjs` reads them from `/data/options.json`; they are never in
+  the environment or `argv` (ADR-0010), and never logged.
+- `opencode_vscode/Dockerfile:167-179,186` copies `/etc/atelier-image.sh` and
+  `/etc/atelier-image.mjs`, runs `node --check` on the script and marks the
+  shell wrapper executable. `scripts/test-atelier-image.sh` covers validation
+  parity `jq`↔Node, cwd confinement, bounds, environment/token isolation and
+  the quota helpers.
 
 ### Request and provider call
 
 - Only the image description leaves the container. The request is
-  `{"type":"image","prompt":"…","name":"…"}`: `prompt` 1–500 printable
-  characters, with no personal data; the agent is instructed to send only the
-  image description, never the conversation thread or the account name. The
-  optional `name` follows the creation wrapper's name rules; the output file
-  is `image-<name>.png` in the session directory.
-- The wrapper calls a fixed provider host, `api.cloudflare.com`, and only
+  `{"type":"image","prompt":"…","name":"…"}`: `prompt` is 1–500 printable
+  characters, with no personal data; the prompt instructs the agent to send
+  only the image description, never the conversation thread or the account
+  name. The optional `name` follows the creation wrapper's name rules; the
+  output file is `<name>.png` in the session directory (default `name` =
+  `image`, so `image.png`; with `-2`, `-3`… collision suffixes, mode `644`,
+  deleted on failure).
+- The wrapper calls the fixed provider host `api.cloudflare.com`, only
   `POST /client/v4/accounts/<account_id>/ai/run/@cf/black-forest-labs/flux-1-schnell`
   with the fixed body `{"prompt":…,"steps":4}`. The token and account id come
   only from `/data/options.json`.
@@ -96,38 +96,40 @@ service and may be adjusted during review.
 
 - Bounds for the call: 30 s deadline, JSON response ≤ 4 MiB, decoded base64
   ≤ 3 MiB, JPEG magic bytes checked (`FF D8 FF`), dimensions ≤ 4096 px.
-- Convert JPEG → PNG using the Chromium already in the image, and write
-  `image-<name>.png` in the session directory; delete the file on any
-  failure. The gallery allowlist is **not** changed: `ALLOWED_FILE_EXTS`
-  (`family-portal.mjs:131-140`) already accepts `.pptx`, `.png`, `.svg`,
+- The base64 JPEG is converted to PNG using the Chromium already in the image
+  (offline, JavaScript disabled, no external request), written as
+  `<name>.png` in the session directory, verified (PNG signature and
+  dimensions) and deleted on any failure.
+- The gallery allowlist is **not** changed: `ALLOWED_FILE_EXTS`
+  (`family-portal.mjs:134-143`) already accepts `.pptx`, `.png`, `.svg`,
   `.html`, `.jpg`, `.jpeg`, `.webp` and `.gif` (the four documented types in
   `PLAN-ADDON.md` §2.49 plus the raster extensions). The wrapper still emits
-  a **PNG** (`image-<name>.png`) through Chromium to stay within the agent's
+  a **PNG** (`<name>.png`) through Chromium to stay within the agent's
   existing conventions (`image`/`pptx`/`html`) and not depend on the
   provider's JPEG encoding.
 
 ### Quota and moderation
 
 - The free allocation is shared (10 000 Neurons/day, about 50 images/day
-  measured by a third party). The wrapper would enforce a per-account cap
-  (e.g. 8 images/day) and a global cap (e.g. 30/day), with a counter under
-  `/data/portal/` (outside the session directory, mode `600`), reset at
-  00:00 UTC.
+  measured by a third party). `atelier-image.mjs` enforces 8 images/day per
+  account and 30/day globally, with the counter written atomically under
+  `/data/portal/image-quota.json` (`writeQuota`, temporary file + `rename`,
+  mode `600`, outside the session directory), reset at 00:00 UTC.
 - **Fail closed**: any quota/billing error (HTTP 429/402, quota exceeded)
   returns an explicit error; there is never a paid fallback.
 - Moderation relies on the provider's filters and on the prompt rules
   (refusal of sexual, violent or dangerous content). The produced image is
   not content-inspected (same limitation as ADR-0049); the agent re-reads it
   with `read` when vision is available and may refuse it.
-- The prompt would tell the agent to use image generation only when the user
+- The prompt instructs the agent to use image generation only when the user
   asks for an image, photo or illustration; schemas, icons and charts remain
   SVG/`chart`.
 
 ## Consequences
 
-- A family member could ask for an illustration or photo-style image,
-  instead of only SVG schemas and charts; the file would appear as
-  `image-<name>.png` in the session directory and the existing gallery.
+- A family member can ask for an illustration or photo-style image instead
+  of only SVG schemas and charts; the file appears as `<name>.png` in
+  the session directory and the existing gallery.
 - Nothing is enabled by default: an empty token/account id leaves the option
   disabled, and the provider call is bounded, quota-checked and fail-closed.
 - The only external data sent is the 1–500-character image description; the
@@ -139,13 +141,17 @@ service and may be adjusted during review.
   and documentation updates.
 - Limits: no content inspection of the produced image, provider-dependent
   moderation, no local model, and the quota counters are local to this app
-  (not a provider-side guarantee).
+  (not a provider-side guarantee). The quota increment is not locked
+  (`readQuota` → `assertQuotaAvailable` → `callProvider` → `incrementQuota` →
+  `writeQuota`, `opencode_vscode/atelier-image.mjs:482-497`): the file write
+  itself is atomic (`:209-220`), but two concurrent accounts can theoretically
+  lose an increment and slightly exceed the global 30/day cap.
 
 ## Rejected alternatives
 
-- **No image generation (stay with SVG)** — keeps the current model-written
-  SVG/PNG and charts, but leaves photo/illustration requests unanswered; the
-  proposal adds an explicitly opt-in path instead.
+- **No image generation (stay with SVG)** — keeps the model-written SVG/PNG
+  and charts, but leaves photo/illustration requests unanswered; this
+  decision adds an explicitly opt-in path instead.
 - **OpenAI or Gemini paid APIs** — no free API tier for images on 2026-12-21;
   a paid plan or billing would be required, contradicting the family free
   budget.
@@ -159,21 +165,20 @@ service and may be adjusted during review.
   would not sustain image-generation latency or memory alongside the portal
   and OpenCode.
 - **Storing the Cloudflare token in the environment or `argv`** — forbidden
-  by ADR-0010 and visible in process listings; the wrapper reads
+  by ADR-0010 and visible in process listings; `atelier-image.mjs` reads
   `/data/options.json` itself.
-- **Enlarging the gallery allowlist to `.jpg`** — would change the gallery
-  contract for a provider encoding detail; converting the JPEG to PNG with
-  the Chromium already present keeps the allowlist and output model
-  unchanged.
+- **Enlarging the gallery allowlist to `.jpg`** — the allowlist already
+  accepts raster extensions and is left unchanged; converting the JPEG to PNG
+  with the Chromium already present keeps the output conventions and avoids
+  depending on the provider encoding.
 
 ## Rollback
 
-Should the 0.16.0 implementation be withdrawn, remove
-`/etc/atelier-image.sh` and `/etc/atelier-image.mjs` (and their Dockerfile
-copies/checks and `scripts/test-atelier-image.sh`), remove the
-`/etc/atelier-image.sh` shell allow and the prompt sentences from
-`opencode_vscode/config/atelier-agent.json`, restore the two-shell-allow
-assertions in `scripts/check-writer-agents.sh`, remove
-`atelier_image_token` and `atelier_image_account_id` from
+To withdraw the 0.16.0 implementation, remove `/etc/atelier-image.sh` and
+`/etc/atelier-image.mjs` (and their Dockerfile copies/checks and
+`scripts/test-atelier-image.sh`), remove the `/etc/atelier-image.sh` shell
+allow and the prompt sentences from `opencode_vscode/config/atelier-agent.json`,
+restore the two-shell-allow assertions in `scripts/check-writer-agents.sh`,
+remove `atelier_image_token` and `atelier_image_account_id` from
 `opencode_vscode_famille/config.yaml`, and revoke the Cloudflare Workers AI
 token. Images already produced stay in the account session directories.

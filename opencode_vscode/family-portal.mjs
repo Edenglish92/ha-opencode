@@ -44,6 +44,9 @@ const ACTIVITY_DETAIL_MAX_CHARS = 60;
 // Texte assistant en cours (brouillon) expose pendant un tour : lecture deja
 // faite par l activite, plafonnee pour borner la taille du payload d etat.
 const DRAFT_MAX_CHARS = 12000;
+// Le brouillon cumule les messages assistant du tour (etapes multi-outils) :
+// la lecture partagee couvre plusieurs messages, pas seulement le dernier.
+const DRAFT_READ_LIMIT = 10;
 // Attente d'un tour OpenCode : le long-poll /wait est decoupe en tranches
 // sous le headersTimeout par defaut de Node/undici (300 s), sinon fetch
 // rejette avant la fin d'un tour long et le fil est classe injoignable.
@@ -799,35 +802,41 @@ export function deriveDraftFromMessages(data) {
       : Array.isArray(data?.messages)
         ? data.messages
         : [];
-  let assistantParts = null;
-  for (const message of raw.slice(0, 5)) {
+  const assistantMessages = [];
+  let sawAssistant = false;
+  for (const message of raw) {
     if (!message || typeof message !== 'object') continue;
-    // Un message `idle` plus recent que le message assistant signifie que le
-    // tour est termine : aucun brouillon en cours.
-    if (message.type === 'idle') return null;
+    // Un message `idle` plus recent que tout message assistant termine le
+    // tour : aucun brouillon. Un `idle` plus ancien borne la collecte.
+    if (message.type === 'idle') {
+      if (!sawAssistant) return null;
+      break;
+    }
     const role = message.role ?? message.type ?? message.info?.role;
-    // Un nouveau message utilisateur en tete : l ancienne reponse assistant
-    // ne doit jamais servir de brouillon au nouveau tour.
-    if (role === 'user') return null;
+    // Le dernier message utilisateur borne le tour courant : ne jamais
+    // remonter dans la reponse d un tour precedent.
+    if (role === 'user') break;
     if (role !== 'assistant') continue;
+    sawAssistant = true;
     const parts = Array.isArray(message.content)
       ? message.content
       : Array.isArray(message.parts)
         ? message.parts
         : null;
     if (!parts) continue;
-    assistantParts = parts;
-    break;
+    const chunks = [];
+    for (const part of parts) {
+      if (!part || typeof part !== 'object') continue;
+      if (part.type !== 'text') continue;
+      if (typeof part.text !== 'string') continue;
+      chunks.push(part.text);
+    }
+    if (chunks.length > 0) assistantMessages.push(chunks.join('\n'));
   }
-  if (!assistantParts) return null;
-  const chunks = [];
-  for (const part of assistantParts) {
-    if (!part || typeof part !== 'object') continue;
-    if (part.type !== 'text') continue;
-    if (typeof part.text !== 'string') continue;
-    chunks.push(part.text);
-  }
-  const text = chunks.join('\n').trim();
+  if (assistantMessages.length === 0) return null;
+  // Les messages sont recus du plus recent au plus ancien : remettre les
+  // etapes dans l ordre chronologique avant de joindre leur texte.
+  const text = assistantMessages.reverse().join('\n').trim();
   if (!text) return null;
   return text.slice(0, DRAFT_MAX_CHARS);
 }
@@ -3300,7 +3309,7 @@ export function createPortal(options = {}) {
       try {
         const data = await opencodeRequest(
           'GET',
-          `/api/session/${encodeURIComponent(sessionId)}/message?order=desc&limit=3`,
+          `/api/session/${encodeURIComponent(sessionId)}/message?order=desc&limit=${DRAFT_READ_LIMIT}`,
           { timeoutMs: Math.min(opencodeRequestTimeoutMs, activityTimeoutMs) },
         );
         activity = deriveActivityFromMessages(data);

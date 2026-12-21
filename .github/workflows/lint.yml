@@ -151,6 +151,11 @@ jobs:
           bash scripts/test-atelier-web.sh
           node --check opencode_vscode/atelier-web.mjs
 
+      - name: Atelier image wrapper
+        run: |
+          bash scripts/test-atelier-image.sh
+          node --check opencode_vscode/atelier-image.mjs
+
       - name: Family portal
         run: |
           node --check opencode_vscode/family-portal.mjs

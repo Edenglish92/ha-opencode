@@ -1296,14 +1296,16 @@ if [ "$fail" -eq 0 ]; then
     and (.system | contains("pour une page `html`"))
     and (.system | contains("inutile pour un `chart`"))
     and (.system | contains("`image-text`"))
-    and (.system | contains("bloc `table`"))' "$atelier" >/dev/null \
-    || err "atelier: consignes question simple, apercu des documents et schemas image-text/table incompletes"
+    and (.system | contains("bloc `table`"))
+    and (.system | contains(".atelier-image-request.json"))
+    and (.system | contains("description seule"))' "$atelier" >/dev/null \
+    || err "atelier: consignes question simple, apercu des documents, schemas et generation d'images incompletes"
   jq -e '.permissions[0] == {"action":"*","resource":"*","effect":"deny"}' "$atelier" >/dev/null \
     || err "atelier: deny global absent en tete"
-  jq -e '[.permissions[] | select(.action == "shell" and .effect == "allow")] | length == 2' "$atelier" >/dev/null \
-    || err "atelier: deux shell allow exacts attendus"
-  jq -e '[.permissions[] | select(.action == "shell" and .effect == "allow") | .resource] == ["/etc/atelier-create.sh", "/etc/atelier-web.sh"]' "$atelier" >/dev/null \
-    || err "atelier: shell allow attendus dans l'ordre /etc/atelier-create.sh puis /etc/atelier-web.sh"
+  jq -e '[.permissions[] | select(.action == "shell" and .effect == "allow")] | length == 3' "$atelier" >/dev/null \
+    || err "atelier: trois shell allow exacts attendus"
+  jq -e '[.permissions[] | select(.action == "shell" and .effect == "allow") | .resource] == ["/etc/atelier-create.sh", "/etc/atelier-image.sh", "/etc/atelier-web.sh"]' "$atelier" >/dev/null \
+    || err "atelier: shell allow attendus dans l'ordre /etc/atelier-create.sh, /etc/atelier-image.sh puis /etc/atelier-web.sh"
   jq -e '[.permissions[] | select(.action == "shell" and .effect == "allow" and (.resource | contains("*")))] | length == 0' "$atelier" >/dev/null \
     || err "atelier: le shell allow contient encore un wildcard"
   jq -e 'any(.permissions[]; .action == "webfetch" and .resource == "*" and .effect == "deny")' "$atelier" >/dev/null \
@@ -1343,6 +1345,9 @@ if [ "$fail" -eq 0 ]; then
   # shellcheck disable=SC2016  # motif litteral, sans expansion
   expect_effect "$atelier" '/etc/atelier-create.sh `id`' deny "atelier wrapper backtick"
   expect_effect "$atelier" '/etc/atelier-create.sh > /data/options.json' deny "atelier wrapper redirection"
+  expect_effect "$atelier" '/etc/atelier-image.sh' allow "atelier wrapper image"
+  expect_effect "$atelier" '/etc/atelier-image.sh foo' deny "atelier wrapper image argument ajoute"
+  expect_effect "$atelier" '/etc/atelier-image.sh ; cat /data/options.json' deny "atelier wrapper image suffixe ; cat"
   expect_effect "$atelier" '/etc/atelier-web.sh' allow "atelier wrapper web"
   expect_effect "$atelier" '/etc/atelier-web.sh foo' deny "atelier wrapper web argument ajoute"
   expect_effect "$atelier" '/etc/atelier-web.sh ; cat /data/options.json' deny "atelier wrapper web suffixe ; cat"

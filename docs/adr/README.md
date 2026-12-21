@@ -114,5 +114,5 @@ Four digits, assigned at creation, never reused. No file is deleted.
 | [0076](0076-atelier-preview-documents-only.md) | Atelier: preview limited to documents (mandatory for pptx/html), simple questions answered in text (amends ADR-0053) | accepted | 2026-12-21 |
 | [0077](0077-atelier-web-wider-bounds.md) | Atelier web: wider response bounds (12 results, 1 MiB, 20 000 chars, 4 calls), same family filter (amends ADR-0049) | accepted | 2026-12-21 |
 | [0078](0078-atelier-template-refresh.md) | Atelier: PPTX content master, theme-derived tables and bullets, `image-text` layout, HTML table block (amends ADR-0053) | accepted | 2026-12-21 |
-| [0079](0079-cloudflare-image-generation.md) | Atelier: image generation through Cloudflare Workers AI (proposed) | proposed | 2026-12-21 |
-| [0080](0080-portal-draft-accumulated.md) | Family portal: accumulate draft text across assistant messages of the turn (amends ADR-0075) | proposed | 2026-12-21 |
+| [0079](0079-cloudflare-image-generation.md) | Atelier: image generation through Cloudflare Workers AI | accepted | 2026-12-21 |
+| [0080](0080-portal-draft-accumulated.md) | Family portal: accumulate draft text across assistant messages of the turn (amends ADR-0075) | accepted | 2026-12-21 |

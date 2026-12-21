@@ -6407,7 +6407,7 @@ test('rafraichissement : fil localement occupe renvoie l etat sans hydrater', as
       harness.fake.requests.filter(
         (r) =>
           r.method === 'GET' &&
-          ((/\/message$/.test(r.path) && !/[?&]limit=3(&|$)/.test(r.search || '')) ||
+          ((/\/message$/.test(r.path) && !/[?&]limit=10(&|$)/.test(r.search || '')) ||
             /^\/api\/session\/ses_test_\d+$/.test(r.path)),
       ).length;
     const countActivityReads = () =>
@@ -6415,7 +6415,7 @@ test('rafraichissement : fil localement occupe renvoie l etat sans hydrater', as
         (r) =>
           r.method === 'GET' &&
           /\/message$/.test(r.path) &&
-          /[?&]limit=3(&|$)/.test(r.search || ''),
+          /[?&]limit=10(&|$)/.test(r.search || ''),
       ).length;
     const readsBefore = countHydrationReads();
     const activityBefore = countActivityReads();
@@ -7493,6 +7493,52 @@ test('brouillon : deriveDraftFromMessages extrait le texte assistant en cours', 
   });
   assert.equal(long.length, 12000);
   assert.ok(/^x+$/.test(long));
+  // Tour multi-etapes : cumule les textes de tous les messages assistant,
+  // remis dans l ordre chronologique (les messages arrivent du plus recent).
+  assert.equal(
+    deriveDraftFromMessages({
+      data: [
+        { type: 'assistant', content: [{ type: 'reasoning', text: 'outil en cours' }] },
+        { type: 'assistant', content: [{ type: 'text', text: 'Deuxieme etape' }] },
+        { type: 'assistant', content: [{ type: 'text', text: 'Premiere etape' }] },
+        { type: 'user', content: [{ type: 'text', text: 'Question' }] },
+      ],
+    }),
+    'Premiere etape\nDeuxieme etape',
+  );
+  // Le dernier message utilisateur borne le tour : l ancien tour est ignore.
+  assert.equal(
+    deriveDraftFromMessages({
+      data: [
+        { type: 'assistant', content: [{ type: 'text', text: 'Tour courant' }] },
+        { type: 'user', content: [{ type: 'text', text: 'Nouvelle question' }] },
+        { type: 'assistant', content: [{ type: 'text', text: 'Ancien tour' }] },
+      ],
+    }),
+    'Tour courant',
+  );
+  // Un marqueur idle plus ancien borne aussi la collecte.
+  assert.equal(
+    deriveDraftFromMessages({
+      data: [
+        { type: 'assistant', content: [{ type: 'text', text: 'Tour courant' }] },
+        { type: 'idle' },
+        { type: 'assistant', content: [{ type: 'text', text: 'Ancien tour' }] },
+      ],
+    }),
+    'Tour courant',
+  );
+  // Plusieurs messages assistant sans aucun texte : null.
+  assert.equal(
+    deriveDraftFromMessages({
+      data: [
+        { type: 'assistant', content: [{ type: 'reasoning', text: 'a' }] },
+        { type: 'assistant', content: [activityToolPart('shell', 'running', { command: '' })] },
+        { type: 'user', content: [{ type: 'text', text: 'Question' }] },
+      ],
+    }),
+    null,
+  );
 });
 
 test('activite : web search/fetch, lectures, ecritures, glob et outils inconnus', () => {
@@ -7786,7 +7832,7 @@ test('activite : /api/me/state et /threads/<id>/state exposent activity seulemen
           r.method === 'GET' &&
           /\/message$/.test(r.path) &&
           /[?&]order=desc(&|$)/.test(r.search) &&
-          /[?&]limit=3(&|$)/.test(r.search),
+          /[?&]limit=10(&|$)/.test(r.search),
       ).length;
 
     // Hors tour, meme avec des parts d outil actives cote OpenCode : null.
@@ -7826,11 +7872,11 @@ test('activite : /api/me/state et /threads/<id>/state exposent activity seulemen
       (r) =>
         r.method === 'GET' &&
         /\/message$/.test(r.path) &&
-        /[?&]limit=3(&|$)/.test(r.search),
+        /[?&]limit=10(&|$)/.test(r.search),
     );
-    assert.ok(activityRequest, 'GET /message limit=3 effectue');
+    assert.ok(activityRequest, 'GET /message limit=10 effectue');
     assert.equal(activityRequest.path, `/api/session/${sid}/message`);
-    assert.equal(activityRequest.search, '?order=desc&limit=3');
+    assert.equal(activityRequest.search, '?order=desc&limit=10');
     const afterFirstBusy = countActivityFetches();
 
     const threadBusy = await getThreadState(lea, thread.id);
@@ -7900,7 +7946,7 @@ test('activite : timeout reellement borne sur /api/me/state et /threads/<id>/sta
       ];
       // Le faux serveur ne repond qu au-dela de la borne de 120 ms.
       harness.fake.messageHandler = async (sessionId, record) => {
-        if (record && /[?&]limit=3(&|$)/.test(record.search || '')) {
+        if (record && /[?&]limit=10(&|$)/.test(record.search || '')) {
           return { delay: 400, status: 200, body: { data: slowActivity } };
         }
         return null;
@@ -7965,7 +8011,7 @@ test('activite : lectures en vol dedupliquees par session et cache 2 s', async (
       { type: 'assistant', content: [{ type: 'reasoning', text: 'en cours' }] },
     ];
     harness.fake.messageHandler = async (sessionId, record) => {
-      if (record && /[?&]limit=3(&|$)/.test(record.search || '')) {
+      if (record && /[?&]limit=10(&|$)/.test(record.search || '')) {
         await new Promise((resolve) => setTimeout(resolve, 180));
         return null;
       }
@@ -7981,7 +8027,7 @@ test('activite : lectures en vol dedupliquees par session et cache 2 s', async (
         (r) =>
           r.method === 'GET' &&
           /\/message$/.test(r.path) &&
-          /[?&]limit=3(&|$)/.test(r.search || ''),
+          /[?&]limit=10(&|$)/.test(r.search || ''),
       ).length;
 
     const [fromState, fromThread] = await Promise.all([
@@ -8039,7 +8085,7 @@ test('activite : cache activityCacheMs injecte expire et relance une lecture', a
         (r) =>
           r.method === 'GET' &&
           /\/message$/.test(r.path) &&
-          /[?&]limit=3(&|$)/.test(r.search || ''),
+          /[?&]limit=10(&|$)/.test(r.search || ''),
       ).length;
 
     const first = await waitForThreadState(
@@ -8130,7 +8176,7 @@ test('activite : promptAccepted masque l ancien statut avant acceptation, echec 
         (r) =>
           r.method === 'GET' &&
           /\/message$/.test(r.path) &&
-          /[?&]limit=3(&|$)/.test(r.search || ''),
+          /[?&]limit=10(&|$)/.test(r.search || ''),
       ).length;
     const before = countActivityFetches();
     assert.equal((await sendThreadMessage(lea, thread.id, 'Tour a accepter')).status, 202);
