@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.16.0
+
+- **Family portal: accumulated draft across assistant messages (ADR-0080,
+  amending ADR-0075)**: `deriveDraftFromMessages`
+  (`opencode_vscode/family-portal.mjs:797-842`) now collects the `type ===
+  "text"` parts of all assistant messages of the current turn (after the last
+  `user` message, up to a newer `idle` marker), restores chronological order,
+  joins with `\n`, trims and keeps the 12 000-character cap (`DRAFT_MAX_CHARS`,
+  `:46`); `fetchThreadActivity` reads up to 10 messages (`DRAFT_READ_LIMIT`,
+  `:49`, URL at `:3312`) with the same 2 s cache, in-flight sharing,
+  late-response guard and `busy && promptAccepted` gate. The UI bubble is
+  unchanged (raw text, no Markdown, no copy button, no screen-reader
+  announcement). Tests cover multi-message accumulation, user/idle bounds, the
+  cap and `null` before any text (`scripts/test-family-portal.mjs`; `limit=10`).
+- **Atelier: Cloudflare Workers AI image generation (ADR-0079)**: new
+  argument-free `/etc/atelier-image.sh` and `/etc/atelier-image.mjs`
+  (`opencode_vscode/atelier-image.sh:95-153`,
+  `opencode_vscode/atelier-image.mjs:30-503`) with request
+  `.atelier-image-request.json` (`{"type":"image","prompt":"…","name":"…"}`,
+  prompt 1–500 printable characters, description only), options
+  `atelier_image_token` (`password`) and `atelier_image_account_id` (`str`)
+  read from `/data/options.json` (empty = disabled, never in environment or
+  `argv`, ADR-0010) in `opencode_vscode_famille/config.yaml:11-60`. Cloudflare
+  provider fixed to `api.cloudflare.com` and
+  `@cf/black-forest-labs/flux-1-schnell` (`steps: 4`), bounds 30 s / JSON
+  4 MiB / base64 3 MiB / JPEG `FF D8 FF` / 4096 px; JPEG → PNG conversion via
+  the image's Chromium (offline, JS disabled), output `<name>.png` (default
+  `image.png`)
+  (collision `-2`, `-3`…, mode 644, deleted on failure). Quota
+  `/data/portal/image-quota.json` (mode 600, UTC reset) 8/day per account and
+  30/day global; 429/402/quota errors fail closed with no paid fallback. The
+  `atelier` agent gets a third literal shell allow
+  `/etc/atelier-image.sh` (`opencode_vscode/config/atelier-agent.json:184-186,190`,
+  `scripts/check-writer-agents.sh:1286-1308`) and a « Génération d'images »
+  prompt section; Dockerfile copies/checks the wrapper
+  (`opencode_vscode/Dockerfile:167-179,186`), new hermetic
+  `scripts/test-atelier-image.sh` (+ `lint.yml`), gallery allowlist unchanged
+  (`family-portal.mjs:134-143`) and DOCS updated. ADR: 0010, 0049, 0050, 0053,
+  0079, 0080.
+- App version bumped to 0.16.0 in the three `config.yaml` files and
+  `integrations/opencode_assist/manifest.json`; the four CHANGELOG copies are
+  identical. ADR-0079 and ADR-0080 are accepted in `docs/adr/README.md`.
+
 ## 0.15.0
 
 - **Family portal: live draft text during a turn (ADR-0075)**: the state

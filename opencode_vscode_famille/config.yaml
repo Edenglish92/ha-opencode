@@ -1,5 +1,5 @@
 name: OpenCode Atelier Famille
-version: "0.15.0"
+version: "0.16.0"
 slug: opencode_vscode_famille
 description: Atelier familial OpenCode, sans accès à Home Assistant ni à /config
 url: https://github.com/Edenglish92/ha-opencode/tree/main/opencode_vscode_famille
@@ -31,6 +31,8 @@ options:
   atelier_agent_enabled: true
   portal_port: 4097
   portal_admin_password: ""
+  atelier_image_token: ""
+  atelier_image_account_id: ""
 schema:
   opencode_password: password
   opencode_version: str?
@@ -54,3 +56,5 @@ schema:
   atelier_agent_enabled: bool
   portal_port: port
   portal_admin_password: password
+  atelier_image_token: password
+  atelier_image_account_id: str

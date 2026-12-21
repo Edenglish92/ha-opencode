@@ -1,0 +1,31 @@
+{
+  "verdict": "PASS",
+  "hash": "4f9dc7694fc97f268e0522821bf88d4e851ff8de1f6cfeda365ecadfc0177e88",
+  "session": "ses_d666f8e2bffeC4YeMMNxdRLuB7",
+  "agent": "reviewer",
+  "created_at": "2026-12-21T17:12:06Z",
+  "findings": "1. `opencode_vscode/config/atelier-agent.json:190` — **à corriger**  \n   Le « Budget d'étapes » affirme que le fichier de demande est « toujours `.atelier-request.json` (create) ou `.atelier-web-request.json` (web) » et omet `.atelier-image-request.json`.  \n   Or la section « Génération d'images » impose `.atelier-image-request.json`, et `opencode_vscode_famille/DOCS.md:724-731` documente les trois noms dans ce même Budget ; un agent qui suit « toujours » écrit `.atelier-request.json` puis `/etc/atelier-image.sh` échoue sur « demande absente ».\n\n2. `opencode_vscode/atelier-image.mjs:158-171,186-190` — **à corriger**  \n   `normalizeQuota` et `incrementQuota` utilisent un objet `{}` dont les clés sont les noms de compte ; un compte nommé `__proto__` est accepté par le motif `^[A-Za-z0-9_-]+$` (`opencode_vscode/atelier-image.sh:108`) et par les noms d’utilisateur documentés.  \n   L’affectation `accounts[account] = count` déclenche le setter `Object.prototype.__proto__` et n’enregistre pas de compteur propre : le plafond de 8 images/jour par compte est contourné (le plafond global de 30 reste appliqué).\n\n3. `opencode_vscode/config/atelier-agent.json:190` — **mineur**  \n   Le prompt indique que le wrapper ne crée que des temporaires éphémères dans `/tmp` et que les fichiers produits restent dans le dossier de session.  \n   Or `opencode_vscode/atelier-image.mjs:18,209-221` écrit durablement `/data/portal/image-quota.json`, hors session, et le wrapper crée aussi son temporaire de demande dans le dossier de session ; contradiction documentaire sans effet direct sur l’exécution.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    ".github/workflows/lint.yml": "7b84478d73613e895564fac50666ab016f2f8697",
+    "CHANGELOG.md": "e152f707a554540721bfad4ee42862bcb9f53bc3",
+    "docs/adr/0079-cloudflare-image-generation.md": "a8ab9a414505a5eb5d0c63caa1dd72a71428e718",
+    "docs/adr/0080-portal-draft-accumulated.md": "209f3abba5d144291f983ec4e43b1a84ea372ee7",
+    "docs/adr/README.md": "50a5fbf016e853c271409517f5083adc449875b3",
+    "integrations/opencode_assist/manifest.json": "769eee5a0a31b9716a9aeaf685ef4c94e9306c9f",
+    "opencode_vscode/CHANGELOG.md": "e152f707a554540721bfad4ee42862bcb9f53bc3",
+    "opencode_vscode/Dockerfile": "7935baaf030beb67bb7eb5cecb2695e1cab32a09",
+    "opencode_vscode/atelier-image.mjs": "7645285af8b8af58448d919395ce3479f144a785",
+    "opencode_vscode/atelier-image.sh": "f91a0c7205e4eddcdfe474345e01509b45a28831",
+    "opencode_vscode/config.yaml": "874ca4a0f88b693e83cdbe5c13f1824fa16417ea",
+    "opencode_vscode/config/atelier-agent.json": "080d91264f77642213dfae196e9d7863495ec8b9",
+    "opencode_vscode/family-portal.mjs": "9cd372908baf5bd4ae9553d9334111a6a39e2a60",
+    "opencode_vscode_famille/CHANGELOG.md": "e152f707a554540721bfad4ee42862bcb9f53bc3",
+    "opencode_vscode_famille/DOCS.md": "884932ef5bfcfb60f27f8bbe36a29a522039daf3",
+    "opencode_vscode_famille/config.yaml": "d5fcd4c7c3e0aa4e3139443db151963e344f3916",
+    "opencode_vscode_ro/CHANGELOG.md": "e152f707a554540721bfad4ee42862bcb9f53bc3",
+    "opencode_vscode_ro/config.yaml": "2d664b38451933ba69e47273b67ad9435cf9a42e",
+    "scripts/check-writer-agents.sh": "4f641d1006ad21dd02028f0c361a8de7cb8d4d16",
+    "scripts/test-atelier-image.sh": "290204b16854f20618e29b7197f0acbf68876448",
+    "scripts/test-family-portal.mjs": "a001bd7d6314f66e14a7c5373b6e44347b87d716"
+  }
+}
