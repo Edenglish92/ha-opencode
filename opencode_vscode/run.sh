@@ -22,7 +22,7 @@ PORTAL_PORT="$(jq -r '.portal_port // 4097' "$OPTIONS")"
 PORTAL_ADMIN_PASSWORD="$(jq -r '.portal_admin_password // ""' "$OPTIONS")"
 # Pin livre par l'image : source unique de la version par defaut (ADR-0037).
 # Une option vide suit ce pin ; une valeur explicite (x.y.z, latest) gagne.
-OC_PIN="2.6.4"
+OC_PIN="2.6.6"
 OC_VERSION_OPT="$(jq -r '.opencode_version // ""' "$OPTIONS")"
 DEFAULT_AGENT_OPT="$(jq -r '.default_agent // ""' "$OPTIONS")"
 DEFAULT_MODEL_OPT="$(jq -r '.default_model // ""' "$OPTIONS")"
