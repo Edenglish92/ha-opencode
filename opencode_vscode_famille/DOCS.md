@@ -4,15 +4,15 @@ Home Assistant app (HAOS) from the **same image** as *OpenCode VS Code Tunnel*,
 with a third profile: a family workshop that has **no Home Assistant access**.
 The app declares no `map:` at all — neither `/config` nor `/share` is mounted —
 and its options default to a closed workshop
-(`opencode_vscode_famille/config.yaml:1-33`). It runs:
+(`opencode_vscode_famille/config.yaml:1-36`). It runs:
 
 - a managed **OpenCode server** bound to `127.0.0.1:4096` in family mode
-  (`opencode_vscode/run.sh:1019-1021`, `1027-1028`);
+  (`opencode_vscode/run.sh:1033-1035`, `1041-1042`);
 - the **family portal** (`/etc/family-portal.mjs`) on `0.0.0.0:4097` (internal
   HTTP listener; browser access is HTTPS only through the Cloudflare route), restarted
-  in a loop after the server answers (`opencode_vscode/run.sh:1102-1104`);
+  in a loop after the server answers (`opencode_vscode/run.sh:1116-1118`);
 - no VS Code CLI, no tunnel, no OpenCode extension install, no seeded
-  `AGENTS.md`, no machine settings (`opencode_vscode/run.sh:189,250,905,971,991`).
+  `AGENTS.md`, no machine settings (`opencode_vscode/run.sh:193,254,917,985,1005`).
 
 The portal is the only entry point. It keeps its private state under
 `/data/portal/` (directory `700`, files `600`) and creates one OpenCode session
@@ -33,27 +33,27 @@ per discussion thread with the imposed agent `atelier` and directory
 
 ## Options
 
-Defaults are those of `opencode_vscode_famille/config.yaml:11-60`:
+Defaults are those of `opencode_vscode_famille/config.yaml:11-62`:
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `opencode_password` | password | empty | **Required**, at least 16 characters. Basic-auth password of the OpenCode API (user `opencode`); the app refuses to start below 16 (`opencode_vscode/run.sh:106-110`). |
-| `portal_admin_password` | password | empty | **Required in family mode**, at least 16 characters (`opencode_vscode/run.sh:114-122`). Used only to bootstrap the `admin` account when `/data/portal/accounts.json` does not exist (`opencode_vscode/family-portal.mjs:2065-2108`). |
-| `atelier_image_token` | password | empty | Cloudflare Workers AI token read by `/etc/atelier-image.mjs` from `/data/options.json`; empty disables image generation. Never in the environment or `argv` (`opencode_vscode/atelier-image.mjs:121-150`; ADR-0079). |
-| `atelier_image_account_id` | str | empty | Cloudflare account id (32 hexadecimal characters) for Workers AI; empty disables image generation (`opencode_vscode/atelier-image.mjs:121-150`; ADR-0079). |
-| `portal_port` | port | `4097` | Portal TCP port, integer 1024–65535, HTTPS-only for browsers (`opencode_vscode/run.sh:123-132`, `family-portal.mjs:33,55-56,5762-5780`). |
-| `family_mode` | boolean | `true` | Enables the family branch: workspace `/data/atelier`, loopback OpenCode service, portal, forbidden `webfetch`/`websearch`, `plan`/`explore` disabled, `atelier` merged (`opencode_vscode/run.sh:6,49-51,143-147,860-863,1019-1021,1102-1104`). |
+| `opencode_password` | password | empty | **Required**, at least 16 characters. Basic-auth password of the OpenCode API (user `opencode`); the app refuses to start below 16 (`opencode_vscode/run.sh:110-114`). |
+| `portal_admin_password` | password | empty | **Required in family mode**, at least 16 characters (`opencode_vscode/run.sh:118-126`). Used only to bootstrap the `admin` account when `/data/portal/accounts.json` does not exist (`opencode_vscode/family-portal.mjs:2065-2108`). |
+| `atelier_image_token` | password | empty | Cloudflare Workers AI token read by `/etc/atelier-image.mjs` from `/data/options.json`; empty disables image generation. Never in the environment or `argv` (`opencode_vscode/atelier-image.mjs:126-155`; ADR-0079). |
+| `atelier_image_account_id` | str | empty | Cloudflare account id (32 hexadecimal characters) for Workers AI; empty disables image generation (`opencode_vscode/atelier-image.mjs:126-155`; ADR-0079). |
+| `portal_port` | port | `4097` | Portal TCP port, integer 1024–65535, HTTPS-only for browsers (`opencode_vscode/run.sh:127-136`, `family-portal.mjs:33,55-56,5762-5780`). |
+| `family_mode` | boolean | `true` | Enables the family branch: workspace `/data/atelier`, loopback OpenCode service, portal, forbidden `webfetch`/`websearch`, `plan`/`explore` disabled, `atelier` merged (`opencode_vscode/run.sh:6,49-51,147-151,871-874,1033-1035,1116-1118`). |
 | `atelier_agent_enabled` | boolean | `true` | Must stay `true` in family mode: the app exits if it is `false` (`opencode_vscode/run.sh:9-12`). |
 | `opencode_version` | text | empty | Empty follows the image pin (`OC_PIN`, ADR-0037/0041); `x.y.z` pins explicitly, `latest` follows the highest stable v2 release (`opencode_vscode/run.sh:25-26`). |
-| `default_model` | text | empty | Default model (`provider/model`); empty leaves the key unchanged (`opencode_vscode/run.sh:28,806`). |
-| `builtin_agents` | list | `read_only` | Disables the built-in `build` and `general`; in family mode `plan` and `explore` are also written `disabled: true` (`opencode_vscode/run.sh:33-37,856-863`). |
+| `default_model` | text | empty | Default model (`provider/model`); empty leaves the key unchanged (`opencode_vscode/run.sh:28,814`). |
+| `builtin_agents` | list | `read_only` | Disables the built-in `build` and `general`; in family mode `plan` and `explore` are also written `disabled: true` (`opencode_vscode/run.sh:33-37,867-874`). |
 | `hardening_deny_secrets` | boolean | `true` | Writes the secret-path denies/read shell rules and the non-overridable policies (`opencode_vscode/run.sh:39`, merge program). |
-| `seed_agents_md` | boolean | `false` | Not seeded in family mode (`opencode_vscode/run.sh:905`). |
-| `install_opencode_extension` | boolean | `false` | Not installed (and not started, `opencode_vscode/run.sh:250`). |
-| `assist_agent_enabled` … `playwright_agent_enabled` | boolean | `false` | All shipped agents except `atelier` are disabled (`config.yaml:20-30`; merged/removed by `opencode_vscode/run.sh`). |
+| `seed_agents_md` | boolean | `false` | Not seeded in family mode (`opencode_vscode/run.sh:917`). |
+| `install_opencode_extension` | boolean | `false` | Not installed (and not started, `opencode_vscode/run.sh:254`). |
+| `assist_agent_enabled` … `image_agent_enabled` | boolean | `false` | All shipped agents except `atelier` are disabled (`config.yaml:20-31`; merged/removed by `opencode_vscode/run.sh`). |
 
 The OpenCode configuration generated by `run.sh` also writes
-`username: "opencode"` at the root (`opencode_vscode/run.sh:807-809`), and every
+`username: "opencode"` at the root (`opencode_vscode/run.sh:815-817`), and every
 portal call to OpenCode sends Basic auth with
 `Accept: application/json` (`opencode_vscode/family-portal.mjs:2365-2389`);
 `opencode_assist` sends the same header (`integrations/opencode_assist/api.py:166-173`,
@@ -385,7 +385,7 @@ follows the image pin (ADR-0037).
 - The portal creates each thread's OpenCode session itself with **agent
   `atelier`** and **directory `/data/atelier/<compte>`**; nothing comes from
   the client (`opencode_vscode/family-portal.mjs:76,3009-3019`). The OpenCode
-  service is loopback-only (`opencode_vscode/run.sh:1019-1021`) and the portal
+  service is loopback-only (`opencode_vscode/run.sh:1033-1035`) and the portal
   exposes no relay route to the OpenCode HTTP API: its routes are its public
   assets (`/static/*`, `/manifest.webmanifest`, `/sw.js`), authentication
   (`/login`, `/auth/login`, `/auth/logout`, `/setup/totp`, `/auth/totp`), app
@@ -729,18 +729,22 @@ allowed in shell (never `magick`, `convert`, `identify`, `python3`, `ls`,
 `.atelier-web-request.json` without a `-2` suffix, no identical retry after an
 error or refusal, always finish with a text answer (even short), and one image
 read is usually enough.
-`scripts/check-writer-agents.sh:1282-1302` asserts `steps == 45` and the key
+`scripts/check-writer-agents.sh:1383-1404` asserts `steps == 45` and the key
 substrings of those sections in the prompt.
 
 The three wrappers take **no argument** and read a JSON request in the current
 directory of the session (`.atelier-request.json`, `.atelier-image-request.json`
-or `.atelier-web-request.json`), which must be a direct subdirectory of
-`/data/atelier` named `[A-Za-z0-9_-]+` (`opencode_vscode/atelier-create.sh:369-371,373-383`,
-`atelier-image.sh:95-121`, `atelier-web.sh:117-133`). The request must be a
-regular non-symlink file (2 MiB max for creation, 64 KiB for image and web),
-is validated with `jq` before Node (`atelier-create.sh:397-400`,
-`atelier-image.sh:123-131`), then moved to a private temporary file and
-consumed (`atelier-create.sh:465-468`, `atelier-image.sh:137-153`,
+or `.atelier-web-request.json`). For the creation and web wrappers the cwd must
+be a direct subdirectory of `/data/atelier` named `[A-Za-z0-9_-]+`
+(`opencode_vscode/atelier-create.sh:369-371,373-383`,
+`atelier-web.sh:117-133`); the image wrapper also accepts the main-app mode
+when its real cwd is exactly `/share/opencode`, with the request in
+`/share/opencode/images/.atelier-image-request.json` (images directory created
+mode `755` if missing, symlink refused) (`atelier-image.sh:108-152`). The
+request must be a regular non-symlink file (2 MiB max for creation, 64 KiB for
+image and web), is validated with `jq` before Node (`atelier-create.sh:397-400`,
+`atelier-image.sh:154-162`), then moved to a private temporary file and
+consumed (`atelier-create.sh:465-468`, `atelier-image.sh:168-185`,
 `atelier-web.sh:134-177`).
 
 ### Creation — `/etc/atelier-create.sh`
@@ -866,10 +870,14 @@ inspected; DuckDuckGo Lite markup changes could degrade search parsing
 
 - **Request**: `/etc/atelier-image.sh` (no argument) is used only when the user
   asks for an image, photo or illustration; schemas, icons and charts stay
-  SVG/`chart`. It reads `.atelier-image-request.json` (regular non-symlink,
-  ≤ 65 536 bytes, one direct level below `/data/atelier`) and validates it
-  with `jq` (`opencode_vscode/atelier-image.sh:56-88,95-131`) before Node;
-  the request is moved and consumed (`:137-153`). Schema:
+  SVG/`chart`. In family mode it reads `.atelier-image-request.json` (regular
+  non-symlink, ≤ 65 536 bytes, one direct level below `/data/atelier`); in the
+  main app (same wrapper, cwd exactly `/share/opencode`) it reads
+  `images/.atelier-image-request.json`, creates `/share/opencode/images` mode
+  `755` if missing and refuses a symlinked directory; output lands in
+  `<name>.png` there (family: in the session directory). It validates the
+  request with `jq` (`opencode_vscode/atelier-image.sh:65-97,104-162`) before
+  Node; the request is moved and consumed (`:168-185`). Schema:
   `{"type":"image","prompt":"…","name":"…"}` — `prompt` 1–500 printable
   characters without control characters, optional `name`
   (`^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$`), unknown fields refused. Only the
@@ -878,23 +886,27 @@ inspected; DuckDuckGo Lite markup changes could degrade search parsing
 - **Provider and bounds**: `/etc/atelier-image.mjs` reads
   `atelier_image_token` and `atelier_image_account_id` (32 hexadecimal
   characters) from `/data/options.json`, both empty by default (disabled);
-  the token is never in the environment, `argv` or logs (`:121-150`). It calls
+  the token is never in the environment, `argv` or logs (`:126-155`). It calls
   the fixed host `api.cloudflare.com` with `POST
   /client/v4/accounts/<account_id>/ai/run/@cf/black-forest-labs/flux-1-schnell`
-  and `{"prompt":…,"steps":4}` (`:222-315`), bounded to 30 s, JSON response
+  and `{"prompt":…,"steps":4}` (`:235-328`), bounded to 30 s, JSON response
   ≤ 4 MiB, decoded base64 ≤ 3 MiB, JPEG signature `FF D8 FF`, dimensions
-  ≤ 4096 px (`:30-39,317-384`). The JPEG is converted to PNG by Chromium in
-  the image (offline, JavaScript disabled, `data:`/`blob:` only, `:386-429`),
-  verified, and written `<name>.png` (default `name` = `image`, so `image.png`;
-  `-2`, `-3`… on collision, mode `644`, delete on failure, `:431-449,495-501`); the absolute
+  ≤ 4096 px (`:32-44,330-397`). The JPEG is converted to PNG by Chromium in
+  the image (offline, JavaScript disabled, `data:`/`blob:`/`about:blank` only,
+  `:399-442`), verified, and written `<name>.png` (default `name` = `image`, so `image.png`;
+  `-2`, `-3`… on collision, mode `644`, delete on failure, `:444-462,509-516`); the absolute
   path is printed on stdout.
 - **Quota and failure**: `/data/portal/image-quota.json` (mode `600`, atomic
   write, UTC date reset at 00:00 UTC) enforces 8 images/day per account and
-  30/day globally (`:152-220`). HTTP 429/402 and quota excess fail closed with
-  an explicit message; there is no paid fallback. Moderation relies on provider
+  30/day globally in family mode, and **20 images/day in total** in the main
+  app mode (per-account and global caps both 20; `globalLimitForOutDir`/
+  `accountLimitForOutDir`, `:177-183`; main-mode key `images`); the missing
+  `/data/portal` directory is created mode `700` (`:222-233`). HTTP 429/402
+  and quota excess fail closed with an explicit message; there is no paid
+  fallback. Moderation relies on provider
   filters and prompt rules (refusal of sexual, violent or dangerous content);
   the produced image is not content-inspected (ADR-0049 limit), the wrapper
-  prints its path on stdout (`atelier-image.mjs:495-498`) and the agent
+  prints its path on stdout (`atelier-image.mjs:509-513`) and the agent
   re-reads the PNG with `read` when vision is available
   (`opencode_vscode/config/atelier-agent.json:190`).
 - **Gallery unchanged**: `ALLOWED_FILE_EXTS`
@@ -1181,8 +1193,8 @@ mobile browser allows installing it as "Atelier Famille".
 ## Network exposure
 
 - OpenCode API: `127.0.0.1:4096` inside the container, never published
-  (`opencode_vscode/run.sh:1019-1021`).
-- Portal: `0.0.0.0:4097` in the container (`opencode_vscode/run.sh:1102-1104`,
+  (`opencode_vscode/run.sh:1033-1035`).
+- Portal: `0.0.0.0:4097` in the container (`opencode_vscode/run.sh:1116-1118`,
   `opencode_vscode/family-portal.mjs:5741-5792`). The portal sets
   `secureCookies: true` (`family-portal.mjs:5778`): `fp_session` and `fp_csrf`
   are `Secure`, so **browser access is HTTPS only**; direct HTTP on port `4097`
@@ -1230,7 +1242,7 @@ mobile browser allows installing it as "Atelier Famille".
   `opencode_vscode/family-portal.mjs:3200-3203,3805-3880,4657-4696`).
 - **Secrets**: `opencode_password` and `portal_admin_password` live in the app
   options (`/data/options.json`); the portal reads them itself, they are never
-  passed on a command line or logged (`opencode_vscode/run.sh:19-22,134`,
+  passed on a command line or logged (`opencode_vscode/run.sh:19-22,138`,
   `family-portal.mjs:5741-5792`). `auth.log` never contains a secret
   (`family-portal.mjs:2043-2063`). Rotate both if one may have leaked.
 - **Backups**: HA backups include `/data`, hence `/data/portal` and
@@ -1243,8 +1255,8 @@ mobile browser allows installing it as "Atelier Famille".
 
 | Symptom | Action |
 | --- | --- |
-| App refuses to start | `opencode_password` or `portal_admin_password` missing or shorter than 16 characters (`opencode_vscode/run.sh:106-122`); or `atelier_agent_enabled` is `false` (`run.sh:9-12`). |
-| Portal unreachable | Check the app log for `portail famille demarre sur :4097` (`opencode_vscode/run.sh:1103`); check the Cloudflare route targets the container on port `4097` over HTTPS (`https://famille.orcel.org`). |
+| App refuses to start | `opencode_password` or `portal_admin_password` missing or shorter than 16 characters (`opencode_vscode/run.sh:110-126`); or `atelier_agent_enabled` is `false` (`run.sh:9-12`). |
+| Portal unreachable | Check the app log for `portail famille demarre sur :4097` (`opencode_vscode/run.sh:1117`); check the Cloudflare route targets the container on port `4097` over HTTPS (`https://famille.orcel.org`). |
 | Login fails (403 CSRF) on `http://…:4097` | Expected: browser access is HTTPS only; the portal sets `secureCookies: true` (`opencode_vscode/family-portal.mjs:5778`), so use the HTTPS route. |
 | Login locked | Wait for the `Retry-After` seconds; the lock is progressive per account and per socket (`opencode_vscode/family-portal.mjs:1946-1956,2285-2361,3995-4056`). |
 | Member lost authenticator | Admin → `/admin` → "Réinitialiser MFA" for that account; the member enrols TOTP again (`opencode_vscode/family-portal.mjs:4992-4999`). |

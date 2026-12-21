@@ -12,7 +12,7 @@ The family `atelier` produces images from SVG written by the model and
 rendered to PNG by Chromium (`validateImage` / `validateSvgString` /
 `parseSvgViewBox`, `opencode_vscode/atelier-create.mjs:182-186,366-376,692-710`;
 image output branch `createFile`, `:2667-2678`, through `renderHtmlToPng`,
-`:1581-1585`; documented in `opencode_vscode_famille/DOCS.md:782-785`), from
+`:1581-1585`; documented in `opencode_vscode_famille/DOCS.md:786-789`), from
 code-generated `chart` PNGs, or by reusing attachments. Creation performs no
 network access: the Chromium context is offline and accepts only
 `data:`/`blob:`/`about:blank` (`installLocalOnlyRoutes`, `:1378-1425`;
@@ -63,15 +63,15 @@ ADR-0049).
 - `atelier` (`opencode_vscode/config/atelier-agent.json:184-186`) has three
   **literal** `shell allow` entries: `/etc/atelier-create.sh`,
   `/etc/atelier-image.sh` and `/etc/atelier-web.sh`. The assertions in
-  `scripts/check-writer-agents.sh:1305-1308` check the three allows and their
+  `scripts/check-writer-agents.sh:1407-1410` check the three allows and their
   order.
-- `opencode_vscode_famille/config.yaml:11-60` adds two options, both empty by
+- `opencode_vscode_famille/config.yaml:11-62` adds two options, both empty by
   default (feature disabled):
   - `atelier_image_token` (`password`);
   - `atelier_image_account_id` (`str`, 32 hexadecimal characters).
   `atelier-image.mjs` reads them from `/data/options.json`; they are never in
   the environment or `argv` (ADR-0010), and never logged.
-- `opencode_vscode/Dockerfile:167-179,186` copies `/etc/atelier-image.sh` and
+- `opencode_vscode/Dockerfile:168-180,187` copies `/etc/atelier-image.sh` and
   `/etc/atelier-image.mjs`, runs `node --check` on the script and marks the
   shell wrapper executable. `scripts/test-atelier-image.sh` covers validation
   parity `jq`↔Node, cwd confinement, bounds, environment/token isolation and
@@ -143,8 +143,8 @@ ADR-0049).
   moderation, no local model, and the quota counters are local to this app
   (not a provider-side guarantee). The quota increment is not locked
   (`readQuota` → `assertQuotaAvailable` → `callProvider` → `incrementQuota` →
-  `writeQuota`, `opencode_vscode/atelier-image.mjs:482-497`): the file write
-  itself is atomic (`:209-220`), but two concurrent accounts can theoretically
+  `writeQuota`, `opencode_vscode/atelier-image.mjs:497-512`): the file write
+  itself is atomic (`:222-233`), but two concurrent accounts can theoretically
   lose an increment and slightly exceed the global 30/day cap.
 
 ## Rejected alternatives

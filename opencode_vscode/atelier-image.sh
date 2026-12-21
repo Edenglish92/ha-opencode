@@ -1,12 +1,20 @@
 #!/bin/bash -p
-# /etc/atelier-image.sh — generation d'images pour l'atelier familial.
+# /etc/atelier-image.sh — generation d'images pour l'atelier familial et
+# pour l'agent image de l'app VS Code.
 #
 # Interface : atelier-image.sh (aucun argument).
 #
-# La demande est lue dans ./.atelier-image-request.json, dans le dossier de
-# session courant (cwd). Ce dossier doit etre un sous-dossier direct de
-# /data/atelier (un seul niveau, nom [A-Za-z0-9_-]+, jamais la racine
-# elle-meme). La demande est un fichier regulier (pas un lien symbolique), de
+# Deux modes, selon le cwd reel :
+#   - atelier familial : cwd = sous-dossier direct de /data/atelier (un seul
+#     niveau, nom [A-Za-z0-9_-]+, jamais la racine elle-meme) ; demande dans
+#     ./.atelier-image-request.json, sortie dans ce dossier ;
+#   - app VS Code : cwd exactement /share/opencode ; demande dans
+#     /share/opencode/images/.atelier-image-request.json, sortie dans
+#     /share/opencode/images/ (cree mode 755 s'il manque, jamais un lien
+#     symbolique).
+# Tout autre cwd est refuse.
+#
+# La demande est un fichier regulier (pas un lien symbolique), de
 # 65 536 octets au plus, validee par jq avant tout appel a Node, puis deplacee
 # pour etre consommee (aucune relecture). En cas de refus, la demande reste en
 # place.
@@ -48,6 +56,7 @@ PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
 export PLAYWRIGHT_BROWSERS_PATH
 
 ATELIER_ROOT=/data/atelier
+MAIN_ROOT=/share/opencode
 SCRIPT=/etc/atelier-image.mjs
 BROWSERS_DIR=/opt/ms-playwright
 REQUEST_NAME=.atelier-image-request.json
@@ -96,18 +105,40 @@ if [ "$#" -gt 0 ]; then
   die "aucun argument attendu : la demande passe par $REQUEST_NAME"
 fi
 
-root_real="$(realpath -e -- "$ATELIER_ROOT" 2>/dev/null)" \
-  || die "racine introuvable: $ATELIER_ROOT"
-[ -d "$root_real" ] || die "racine invalide: $ATELIER_ROOT"
 cwd="$(realpath -e -- . 2>/dev/null)" || die "dossier de session introuvable"
-case "$cwd" in
-  "$root_real"/?*) ;;
-  *) die "dossier de session hors de $ATELIER_ROOT: $cwd" ;;
-esac
-account="${cwd#"$root_real"/}"
-[[ "$account" =~ ^[A-Za-z0-9_-]+$ ]] \
-  || die "dossier de session invalide (un seul niveau, nom [A-Za-z0-9_-]+): $cwd"
-out_dir="$cwd"
+if [ "$cwd" = "$MAIN_ROOT" ]; then
+  main_root_real="$(realpath -e -- "$MAIN_ROOT" 2>/dev/null)" \
+    || die "racine introuvable: $MAIN_ROOT"
+  [ -d "$main_root_real" ] || die "racine invalide: $MAIN_ROOT"
+  [ "$main_root_real" = "$cwd" ] || die "dossier courant hors de $MAIN_ROOT: $cwd"
+  images_dir="$main_root_real/images"
+  if [ -L "$images_dir" ]; then
+    die "dossier images interdit (lien symbolique): images"
+  fi
+  if [ -e "$images_dir" ]; then
+    [ -d "$images_dir" ] || die "dossier images invalide: images"
+  else
+    mkdir -m 0755 -- "$images_dir" || die "impossible de creer le dossier images"
+    chmod 755 -- "$images_dir" || die "impossible de regler le mode du dossier images"
+  fi
+  [ -d "$images_dir" ] && [ ! -L "$images_dir" ] \
+    || die "dossier images invalide: images"
+  out_dir="$(realpath -e -- "$images_dir" 2>/dev/null)" \
+    || die "dossier images introuvable: images"
+  [ "$out_dir" = "$images_dir" ] || die "dossier images hors de la racine: $out_dir"
+else
+  root_real="$(realpath -e -- "$ATELIER_ROOT" 2>/dev/null)" \
+    || die "racine introuvable: $ATELIER_ROOT"
+  [ -d "$root_real" ] || die "racine invalide: $ATELIER_ROOT"
+  case "$cwd" in
+    "$root_real"/?*) ;;
+    *) die "dossier de session hors de $ATELIER_ROOT: $cwd" ;;
+  esac
+  account="${cwd#"$root_real"/}"
+  [[ "$account" =~ ^[A-Za-z0-9_-]+$ ]] \
+    || die "dossier de session invalide (un seul niveau, nom [A-Za-z0-9_-]+): $cwd"
+  out_dir="$cwd"
+fi
 
 req="$out_dir/$REQUEST_NAME"
 [ -e "$req" ] || [ -L "$req" ] || die "demande absente: $REQUEST_NAME"

@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 /**
- * atelier-image.mjs — generation d'images pour l'atelier familial.
+ * atelier-image.mjs — generation d'images pour l'atelier familial et l'agent
+ * image de l'app VS Code.
  *
  * Appele uniquement par /etc/atelier-image.sh, avec deux arguments fixes :
  *   node /etc/atelier-image.mjs <demande.json> <type>
  *
  * La demande a deja ete validee par le wrapper et deplacee dans le dossier de
- * session ; ce script la revalide. Le jeton et l'identifiant de compte
+ * sortie ; ce script la revalide. Le jeton et l'identifiant de compte
  * Cloudflare sont lus dans /data/options.json (options atelier_image_token et
  * atelier_image_account_id), jamais dans l'environnement ni dans argv.
  *
@@ -14,9 +15,10 @@
  * @cf/black-forest-labs/flux-1-schnell. La reponse base64 JPEG est decodee,
  * controlee (signature, taille, dimensions), convertie en PNG par le Chromium
  * de l'image (hors ligne, JavaScript desactive), puis ecrite dans le dossier
- * de session sous <name>.png (defaut image.png). Le quota est suivi dans
- * /data/portal/image-quota.json et toute erreur de quota/facturation echoue
- * sans repli payant.
+ * de sortie sous <name>.png (defaut image.png). Le quota est suivi dans
+ * /data/portal/image-quota.json (8/jour par compte et 30/jour global en mode
+ * famille, 20/jour au total pour l'app VS Code sous /share/opencode/images)
+ * et toute erreur de quota/facturation echoue sans repli payant.
  *
  * Erreurs sur stderr avec le prefixe [atelier-image], code 1. Aucun secret
  * n'est journalise.
@@ -31,6 +33,9 @@ export const OPTIONS_PATH = '/data/options.json';
 export const QUOTA_PATH = '/data/portal/image-quota.json';
 export const DAILY_ACCOUNT_LIMIT = 8;
 export const DAILY_GLOBAL_LIMIT = 30;
+export const MAIN_DAILY_ACCOUNT_LIMIT = 20;
+export const MAIN_DAILY_GLOBAL_LIMIT = 20;
+export const MAIN_IMAGES_DIR = '/share/opencode/images';
 export const MAX_PROMPT_CHARS = 500;
 const MAX_REQUEST_BYTES = 65536;
 const DEADLINE_MS = 30000;
@@ -169,14 +174,22 @@ export function normalizeQuota(quota, date = utcDate()) {
   return { date, global, accounts };
 }
 
-export function assertQuotaAvailable(quota, account, date = utcDate()) {
+export function globalLimitForOutDir(outDir) {
+  return path.resolve(outDir) === MAIN_IMAGES_DIR ? MAIN_DAILY_GLOBAL_LIMIT : DAILY_GLOBAL_LIMIT;
+}
+
+export function accountLimitForOutDir(outDir) {
+  return path.resolve(outDir) === MAIN_IMAGES_DIR ? MAIN_DAILY_ACCOUNT_LIMIT : DAILY_ACCOUNT_LIMIT;
+}
+
+export function assertQuotaAvailable(quota, account, date = utcDate(), globalLimit = DAILY_GLOBAL_LIMIT, accountLimit = DAILY_ACCOUNT_LIMIT) {
   const state = normalizeQuota(quota, date);
-  if (state.global >= DAILY_GLOBAL_LIMIT) {
-    fail(`quota global d'images atteint (${DAILY_GLOBAL_LIMIT}/jour)`);
+  if (state.global >= globalLimit) {
+    fail(`quota global d'images atteint (${globalLimit}/jour)`);
   }
   const used = Number.isInteger(state.accounts[account]) ? state.accounts[account] : 0;
-  if (used >= DAILY_ACCOUNT_LIMIT) {
-    fail(`quota d'images atteint pour ce compte (${DAILY_ACCOUNT_LIMIT}/jour)`);
+  if (used >= accountLimit) {
+    fail(`quota d'images atteint pour ce compte (${accountLimit}/jour)`);
   }
   return state;
 }
@@ -479,8 +492,10 @@ async function main() {
   const account = path.basename(outDir);
   const config = await readImageOptions();
   const today = utcDate();
+  const globalLimit = globalLimitForOutDir(outDir);
+  const accountLimit = accountLimitForOutDir(outDir);
   const quota = await readQuota();
-  assertQuotaAvailable(quota, account, today);
+  assertQuotaAvailable(quota, account, today, globalLimit, accountLimit);
   const imageBase64 = await callProvider(config, req.prompt);
   const jpeg = decodeJpegBase64(imageBase64);
   const dimensions = readJpegDimensions(jpeg);
