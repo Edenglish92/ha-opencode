@@ -23,7 +23,9 @@
 # Le wrapper construit les arguments de /etc/atelier-web.mjs (chemin du JSON
 # valide, type) et ne transmet aucun contenu non valide. Le filtrage (DNS
 # familial Cloudflare for Families, adresses publiques uniquement, connexion
-# epinglee sur l'IP resolue) vit dans atelier-web.mjs.
+# epinglee sur l'IP resolue) et les bornes de reponse (12 resultats, sortie
+# 20 000 / 12 000 caracteres, corps 1 Mio, 5 redirections, delai 15 s) vivent
+# dans atelier-web.mjs.
 #
 # Sortie : le resultat sur stdout ; erreurs sur stderr avec le prefixe
 # [atelier-web], code 1.

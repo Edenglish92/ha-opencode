@@ -1856,6 +1856,7 @@
     var lastBusy = null;
     var lastAccountBusy = null;
     var lastActivity = null;
+    var lastDraft = null;
     var awaitingReply = false;
     var awaitingSawBusy = false;
     var awaitingContext = null;
@@ -2451,6 +2452,42 @@
       return { liveAssistant: liveAssistant };
     }
 
+    function renderDraftBubble(draft) {
+      if (!messagesEl) return;
+      var text = typeof draft === 'string' ? draft : '';
+      var existing = messagesEl.querySelector('.msg-draft');
+      if (!text) {
+        if (existing) {
+          existing.parentNode.removeChild(existing);
+          updateScrollBottomButton();
+        }
+        return;
+      }
+      var stick = isNearBottom();
+      if (!existing) {
+        existing = document.createElement('article');
+        existing.className = 'msg msg-assistant msg-draft';
+        var bubble = document.createElement('div');
+        bubble.className = 'msg-bubble';
+        var head = document.createElement('div');
+        head.className = 'msg-meta';
+        var roleEl = document.createElement('span');
+        roleEl.className = 'role';
+        roleEl.textContent = 'Atelier';
+        head.appendChild(roleEl);
+        bubble.appendChild(head);
+        var textEl = document.createElement('div');
+        textEl.className = 'text plain-text';
+        bubble.appendChild(textEl);
+        existing.appendChild(bubble);
+        messagesEl.appendChild(existing);
+      }
+      var draftTextEl = existing.querySelector('.msg-bubble .text');
+      if (draftTextEl) setText(draftTextEl, text);
+      if (stick) scrollToBottom();
+      updateScrollBottomButton();
+    }
+
     function charLength(value) {
       return Array.from(String(value || '')).length;
     }
@@ -2568,6 +2605,7 @@
       lastBusy = false;
       lastAccountBusy = false;
       lastActivity = null;
+      lastDraft = null;
       clearAwaitingReply();
       pendingSent = null;
       messageStamps = [];
@@ -2753,6 +2791,7 @@
       lastBusy = null;
       lastAccountBusy = null;
       lastActivity = null;
+      lastDraft = null;
       clearAwaitingReply();
       pendingSent = null;
       messageStamps = [];
@@ -2796,6 +2835,9 @@
       var activity =
         typeof data.activity === 'string' && data.activity.trim() ? data.activity : null;
       lastActivity = activity;
+      var draft = busy && typeof data.draft === 'string' && data.draft.trim() ? data.draft : null;
+      lastDraft = draft;
+      renderDraftBubble(draft);
       var nextStatus = 'Prêt.';
       if (busy) nextStatus = activity || "L'agent travaille encore…";
       else if (accountBusy) nextStatus = 'Une réponse est déjà en cours dans une autre discussion.';

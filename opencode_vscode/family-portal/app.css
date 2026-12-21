@@ -894,6 +894,31 @@ summary:focus-visible,
   border-bottom-left-radius: 4px;
 }
 
+.msg-draft .msg-bubble {
+  border-style: dashed;
+}
+
+.msg-draft .text {
+  white-space: pre-wrap;
+}
+
+.msg-draft .text::after {
+  content: '';
+  display: inline-block;
+  width: 0.5ch;
+  height: 1em;
+  margin-left: 0.15ch;
+  vertical-align: text-bottom;
+  background: currentColor;
+  animation: draft-blink 1s steps(2, start) infinite;
+}
+
+@keyframes draft-blink {
+  to {
+    visibility: hidden;
+  }
+}
+
 .msg-meta {
   display: flex;
   align-items: center;
@@ -2447,7 +2472,8 @@ td {
   .spinner,
   .toast,
   .icon-btn.is-refreshing .icon,
-  .viewer-panel {
+  .viewer-panel,
+  .msg-draft .text::after {
     animation: none !important;
   }
 }

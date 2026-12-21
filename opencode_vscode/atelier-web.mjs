@@ -18,13 +18,14 @@
  *     introuvable ;
  *   - connexion HTTPS epinglee sur l'IP resolue (lookup personnalise, SNI et
  *     verification du certificat sur le nom d'hote) ; revalidation DNS et URL
- *     a chaque redirection (max 3) ;
- *   - fetch : HTTPS seulement, delai global ~12 s, corps <= 512 Kio lu puis
- *     tronque, Content-Type text/html, text/plain, application/json ou
- *     text/markdown, gzip/br geres, HTML converti en texte (<= 12 000 car.) ;
- *   - search : DuckDuckGo Lite avec SafeSearch force (kp=1), jusqu'a 8
+ *     a chaque redirection (max 5) ;
+ *   - fetch : HTTPS seulement, delai global ~15 s, corps <= 1 Mio lu puis
+ *     tronque, Content-Type text/html, text/plain, application/json,
+ *     text/markdown ou application/xhtml+xml, gzip/br geres, HTML/XHTML
+ *     converti en texte (<= 20 000 car.) ;
+ *   - search : DuckDuckGo Lite avec SafeSearch force (kp=1), jusqu'a 12
  *     resultats filtres (hote bloque/prive/irresolvable ecarte), sortie
- *     <= 8 000 car.
+ *     <= 12 000 car.
  */
 import dns from 'node:dns';
 import fs from 'node:fs/promises';
@@ -35,15 +36,21 @@ const ATELIER_TYPES = ['search', 'fetch'];
 const MAX_REQUEST_BYTES = 65536;
 const MAX_QUERY_CHARS = 200;
 const MAX_URL_CHARS = 2048;
-const MAX_BODY_BYTES = 512 * 1024;
+const MAX_BODY_BYTES = 1024 * 1024;
 const MAX_RAW_BYTES = 2 * MAX_BODY_BYTES;
-const MAX_FETCH_OUTPUT_CHARS = 12000;
-const MAX_SEARCH_OUTPUT_CHARS = 8000;
-const MAX_RESULTS = 8;
-const MAX_REDIRECTS = 3;
-const DEADLINE_MS = 12000;
+const MAX_FETCH_OUTPUT_CHARS = 20000;
+const MAX_SEARCH_OUTPUT_CHARS = 12000;
+const MAX_RESULTS = 12;
+const MAX_REDIRECTS = 5;
+const DEADLINE_MS = 15000;
 const DNS_SERVERS = ['1.1.1.3', '1.0.0.3'];
-const ALLOWED_TYPES = ['text/html', 'text/plain', 'application/json', 'text/markdown'];
+const ALLOWED_TYPES = [
+  'text/html',
+  'text/plain',
+  'application/json',
+  'text/markdown',
+  'application/xhtml+xml',
+];
 const SEARCH_URL = 'https://lite.duckduckgo.com/lite/?kp=1&q=';
 const MAX_SEARCH_URL_CHARS = MAX_URL_CHARS + MAX_QUERY_CHARS * 12 + 64;
 const USER_AGENT = 'Mozilla/5.0 (compatible; atelier-web/1.0)';
@@ -678,17 +685,17 @@ function today() {
 
 async function runFetch(rawUrl, deadline) {
   const url = validateUrl(rawUrl);
-  const page = await fetchRaw(url.href, deadline, 'text/html,text/plain,application/json,text/markdown;q=0.9,*/*;q=0.1');
+  const page = await fetchRaw(url.href, deadline, 'text/html,application/xhtml+xml,text/plain,application/json,text/markdown;q=0.9,*/*;q=0.1');
   const rawText = page.buffer.toString('utf8');
   let text;
-  if (page.contentType === 'text/html') {
+  if (page.contentType === 'text/html' || page.contentType === 'application/xhtml+xml') {
     text = htmlToText(rawText);
   } else {
     text = stripControlAndFormat(rawText, true).trim();
   }
   if (text.length === 0) fail('page vide ou illisible');
   text = truncateChars(text, MAX_FETCH_OUTPUT_CHARS);
-  const footer = page.truncated ? '\n\n[reponse tronquee a 512 Kio]' : '';
+  const footer = page.truncated ? '\n\n[reponse tronquee a 1 Mio]' : '';
   const out = `URL finale : ${page.finalUrl}\nDate : ${today()}\n\n${text}${footer}\n`;
   process.stdout.write(out);
 }

@@ -1285,10 +1285,19 @@ if [ "$fail" -eq 0 ]; then
     || err "atelier: steps 45 attendu"
   jq -e '(.system | type == "string")
     and (.system | contains("## Budget d'\''étapes"))
-    and (.system | contains("au plus 2 appels"))
+    and (.system | contains("au plus 4 appels"))
     and (.system | contains("Termine toujours par une réponse texte"))
     and (.system | contains("jamais de suffixe"))' "$atelier" >/dev/null \
     || err "atelier: consignes Budget d'etapes incompletes dans le system prompt"
+  jq -e '(.system | contains("## Question simple ou création"))
+    and (.system | contains("sans créer de fichier"))
+    and (.system | contains("Ne crée un document que si la demande en produit un"))
+    and (.system | contains("obligatoire pour un `pptx`"))
+    and (.system | contains("pour une page `html`"))
+    and (.system | contains("inutile pour un `chart`"))
+    and (.system | contains("`image-text`"))
+    and (.system | contains("bloc `table`"))' "$atelier" >/dev/null \
+    || err "atelier: consignes question simple, apercu des documents et schemas image-text/table incompletes"
   jq -e '.permissions[0] == {"action":"*","resource":"*","effect":"deny"}' "$atelier" >/dev/null \
     || err "atelier: deny global absent en tete"
   jq -e '[.permissions[] | select(.action == "shell" and .effect == "allow")] | length == 2' "$atelier" >/dev/null \

@@ -9,7 +9,8 @@
  * session ; ce script la revalide, puis produit :
  *   - pptx  : une presentation PowerPoint 16:9 (PptxGenJS, /node_modules) avec
  *             themes, mises en page (title, section, bullets, two-columns,
- *             image, quote, table, chart), notes et numero de page ;
+ *             image, image-text, quote, table, chart), masque de contenu,
+ *             notes et numero de page « x / n » ;
  *   - chart : un graphe SVG inline (bar, line, pie, doughnut, area, stacked-bar)
  *             rendu en PNG par Chromium ;
  *   - image : SVG ecrit tel quel, ou rendu PNG par Chromium ;
@@ -37,7 +38,7 @@ import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 
 const TYPES = ['pptx', 'chart', 'image', 'html', 'preview'];
-const SLIDE_LAYOUTS = ['title', 'section', 'bullets', 'two-columns', 'image', 'quote', 'table', 'chart'];
+const SLIDE_LAYOUTS = ['title', 'section', 'bullets', 'two-columns', 'image', 'image-text', 'quote', 'table', 'chart'];
 const CHART_TYPES = ['bar', 'line', 'pie', 'doughnut', 'area', 'stacked-bar'];
 const THEME_FONTS = ['DejaVu Sans', 'Liberation Sans', 'Liberation Serif'];
 const MAX_TEXT_CHARS = 300;
@@ -213,21 +214,25 @@ function validateBullets(value, label) {
   value.forEach((bullet) => validateBullet(bullet));
 }
 
-function validateTable(slide) {
-  if (!Array.isArray(slide.headers)) fail('slide.headers : liste attendue');
-  if (slide.headers.length < 2) fail('slide.headers : 2 colonnes minimum');
-  if (slide.headers.length > 6) fail('slide.headers : 6 colonnes maximum');
-  slide.headers.forEach((cell) => checkString(cell, 'slide.headers', MAX_CELL_CHARS));
-  if (!Array.isArray(slide.rows)) fail('slide.rows : liste attendue');
-  if (slide.rows.length < 1) fail('slide.rows : 1 ligne minimum');
-  if (slide.rows.length > 20) fail('slide.rows : 20 lignes maximum');
-  slide.rows.forEach((row) => {
-    if (!Array.isArray(row)) fail('slide.rows : liste de cellules attendue');
-    if (row.length !== slide.headers.length) {
-      fail('slide.rows : nombre de cellules different de headers');
+function validateTableShape(table, prefix) {
+  if (!Array.isArray(table.headers)) fail(`${prefix}.headers : liste attendue`);
+  if (table.headers.length < 2) fail(`${prefix}.headers : 2 colonnes minimum`);
+  if (table.headers.length > 6) fail(`${prefix}.headers : 6 colonnes maximum`);
+  table.headers.forEach((cell) => checkString(cell, `${prefix}.headers`, MAX_CELL_CHARS));
+  if (!Array.isArray(table.rows)) fail(`${prefix}.rows : liste attendue`);
+  if (table.rows.length < 1) fail(`${prefix}.rows : 1 ligne minimum`);
+  if (table.rows.length > 20) fail(`${prefix}.rows : 20 lignes maximum`);
+  table.rows.forEach((row) => {
+    if (!Array.isArray(row)) fail(`${prefix}.rows : liste de cellules attendue`);
+    if (row.length !== table.headers.length) {
+      fail(`${prefix}.rows : nombre de cellules different de headers`);
     }
-    row.forEach((cell) => checkString(cell, 'slide.rows', MAX_CELL_CHARS));
+    row.forEach((cell) => checkString(cell, `${prefix}.rows`, MAX_CELL_CHARS));
   });
+}
+
+function validateTable(slide) {
+  validateTableShape(slide, 'slide');
 }
 
 function validateChartCore(req, label) {
@@ -296,7 +301,7 @@ function validateSlide(slide) {
   if (has(slide, 'layout')) {
     if (typeof slide.layout !== 'string') fail('slide.layout : texte attendu');
     if (!SLIDE_LAYOUTS.includes(slide.layout)) {
-      fail('slide.layout : title, section, bullets, two-columns, image, quote, table ou chart attendu');
+      fail('slide.layout : title, section, bullets, two-columns, image, image-text, quote, table ou chart attendu');
     }
     layout = slide.layout;
   }
@@ -304,6 +309,7 @@ function validateSlide(slide) {
   if (layout === 'bullets') extras = ['bullets'];
   else if (layout === 'two-columns') extras = ['columns'];
   else if (layout === 'image') extras = ['svg', 'file', 'caption'];
+  else if (layout === 'image-text') extras = ['svg', 'file', 'caption', 'bullets'];
   else if (layout === 'quote') extras = ['text', 'author'];
   else if (layout === 'table') extras = ['headers', 'rows'];
   else if (layout === 'chart') extras = ['chart'];
@@ -329,6 +335,10 @@ function validateSlide(slide) {
   } else if (layout === 'image') {
     validateImageRef(slide, 'slide');
     if (has(slide, 'caption')) checkString(slide.caption, 'slide.caption', MAX_CAPTION_CHARS);
+  } else if (layout === 'image-text') {
+    validateImageRef(slide, 'slide');
+    if (has(slide, 'caption')) checkString(slide.caption, 'slide.caption', MAX_CAPTION_CHARS);
+    if (has(slide, 'bullets')) validateBullets(slide.bullets, 'slide.bullets');
   } else if (layout === 'quote') {
     if (has(slide, 'text')) checkString(slide.text, 'slide.text', MAX_QUOTE_CHARS);
     else fail('slide.text : texte requis pour quote');
@@ -367,7 +377,7 @@ function validateImage(req) {
 
 function validateHtmlBlock(block, index) {
   const label = `blocks[${index}]`;
-  checkKeys(block, ['heading', 'paragraphs', 'bullets', 'image', 'callout'], label);
+  checkKeys(block, ['heading', 'paragraphs', 'bullets', 'image', 'table', 'callout'], label);
   if (has(block, 'heading')) checkString(block.heading, 'block.heading', MAX_HEADING_CHARS);
   if (has(block, 'paragraphs')) {
     if (!Array.isArray(block.paragraphs)) fail('block.paragraphs : liste attendue');
@@ -385,6 +395,11 @@ function validateHtmlBlock(block, index) {
     checkKeys(image, ['svg', 'file', 'caption'], 'block.image');
     validateImageRef(image, 'block.image');
     if (has(image, 'caption')) checkString(image.caption, 'block.image.caption', MAX_CAPTION_CHARS);
+  }
+  if (has(block, 'table')) {
+    const table = block.table;
+    checkKeys(table, ['headers', 'rows'], 'block.table');
+    validateTableShape(table, 'block.table');
   }
   if (has(block, 'callout')) checkString(block.callout, 'block.callout', MAX_PARAGRAPH_CHARS);
 }
@@ -1615,6 +1630,24 @@ function contrastText(colorHex) {
   return lum > 0.6 ? '111827' : 'FFFFFF';
 }
 
+function mixHex(colorA, colorB, weightA = 0.5) {
+  const a = hexColor(colorA);
+  const b = hexColor(colorB);
+  const w = Math.max(0, Math.min(1, weightA));
+  const raw = [0, 2, 4].map((start) => {
+    const va = Number.parseInt(a.slice(start, start + 2), 16) || 0;
+    const vb = Number.parseInt(b.slice(start, start + 2), 16) || 0;
+    return Math.round(va * w + vb * (1 - w)).toString(16).padStart(2, '0');
+  });
+  return raw.join('').toUpperCase();
+}
+
+const BULLET_GLYPHS = ['2022', '2013', '00B7'];
+
+function bulletFontSizeFor(baseSize, level) {
+  return Math.max(10, baseSize - level * 2);
+}
+
 function normalizeBullets(bullets) {
   return (bullets || []).map((bullet) => (
     typeof bullet === 'string'
@@ -1624,14 +1657,16 @@ function normalizeBullets(bullets) {
 }
 
 function estimateBulletFontSize(bullets, widthIn, heightIn, maxSize = 20) {
-  const candidates = [20, 18, 16, 14, 12, 11].filter((size) => size <= maxSize);
+  const candidates = [20, 18, 17, 16, 14, 12, 11, 10].filter((size) => size <= maxSize);
   if (candidates.length === 0) candidates.push(maxSize);
   for (const size of candidates) {
     let totalLines = 0;
     for (const bullet of bullets) {
-      const indentIn = 0.32 + bullet.level * 0.32;
+      const level = Math.min(bullet.level, 2);
+      const bulletSize = bulletFontSizeFor(size, level);
+      const indentIn = 0.32 + level * 0.32;
       const avail = Math.max(1, widthIn - indentIn);
-      const charW = (size / 72) * 0.52;
+      const charW = (bulletSize / 72) * 0.52;
       const perLine = Math.max(8, Math.floor(avail / charW));
       totalLines += Math.max(1, Math.ceil(Array.from(bullet.text).length / perLine));
     }
@@ -1639,22 +1674,30 @@ function estimateBulletFontSize(bullets, widthIn, heightIn, maxSize = 20) {
     const spacing = (bullets.length * 5) / 72;
     if (totalLines * lineH + spacing <= heightIn) return size;
   }
-  return 11;
+  return 10;
 }
 
 function addBulletsText(pptx, slide, bullets, box, theme, maxSize = 20) {
   if (!bullets || bullets.length === 0) return;
   const normalized = normalizeBullets(bullets);
   const fontSize = estimateBulletFontSize(normalized, box.w, box.h, maxSize);
-  const runs = normalized.map((bullet) => ({
-    text: bullet.text,
-    options: {
-      bullet: { indent: 12 + bullet.level * 4 },
-      indentLevel: bullet.level,
-      breakLine: true,
-      paraSpaceAfter: 6,
-    },
-  }));
+  const runs = normalized.map((bullet) => {
+    const level = Math.min(bullet.level, 2);
+    return {
+      text: bullet.text,
+      options: {
+        bullet: {
+          type: 'bullet',
+          characterCode: BULLET_GLYPHS[level],
+          indent: 12 + level * 6,
+        },
+        indentLevel: level,
+        fontSize: bulletFontSizeFor(fontSize, level),
+        breakLine: true,
+        paraSpaceAfter: 6,
+      },
+    };
+  });
   slide.addText(runs, {
     x: box.x,
     y: box.y,
@@ -1765,29 +1808,48 @@ function addCoverSlide(pptx, req, theme) {
   }
 }
 
-function addSlideChrome(pptx, slide, theme, pageNumber) {
+const CONTENT_MASTER = 'ATELIER_CONTENT';
+
+function defineContentMaster(pptx, theme) {
   const primary = hexColor(theme.primary);
   const accent = hexColor(theme.accent);
   const textCol = hexColor(theme.text);
-  slide.background = { color: hexColor(theme.background) };
-  slide.addShape(pptx.ShapeType.rect, {
-    x: 0, y: 0, w: PPTX_W, h: 0.12, fill: { color: accent }, line: { type: 'none' },
+  pptx.defineSlideMaster({
+    title: CONTENT_MASTER,
+    background: { color: hexColor(theme.background) },
+    objects: [
+      {
+        rect: {
+          x: 0, y: 0, w: PPTX_W, h: 0.12,
+          fill: { color: accent }, line: { type: 'none' },
+        },
+      },
+      {
+        rect: {
+          x: 0, y: 0, w: 2.4, h: 0.12,
+          fill: { color: primary }, line: { type: 'none' },
+        },
+      },
+      {
+        rect: {
+          x: 0.65,
+          y: 7.08,
+          w: 12.03,
+          h: 0.012,
+          fill: { color: textCol, transparency: 78 },
+          line: { type: 'none' },
+        },
+      },
+    ],
   });
-  slide.addShape(pptx.ShapeType.rect, {
-    x: 0, y: 0, w: 2.4, h: 0.12, fill: { color: primary }, line: { type: 'none' },
-  });
-  slide.addShape(pptx.ShapeType.rect, {
-    x: 0.65,
-    y: 7.08,
-    w: 12.03,
-    h: 0.012,
-    fill: { color: textCol, transparency: 78 },
-    line: { type: 'none' },
-  });
-  slide.addText(String(pageNumber), {
-    x: 11.85,
+}
+
+function addSlideChrome(slide, theme, pageNumber, pageTotal) {
+  const textCol = hexColor(theme.text);
+  slide.addText(`${pageNumber} / ${pageTotal}`, {
+    x: 11.35,
     y: 7.12,
-    w: 0.83,
+    w: 1.33,
     h: 0.26,
     fontFace: theme.font,
     fontSize: 10,
@@ -1869,7 +1931,10 @@ function addTableSlide(slide, slideReq, theme, box, pptx) {
     fail('slide.table : contenu trop volumineux pour tenir sur une diapositive (reduire cellules, lignes ou colonnes)');
   }
   const primary = hexColor(theme.primary);
+  const textCol = hexColor(theme.text);
+  const bg = hexColor(theme.background);
   const headerText = contrastText(theme.primary);
+  const borderColor = mixHex(theme.text, theme.background, 0.35);
   const headerRow = headers.map((cell) => ({
     text: cell,
     options: {
@@ -1883,8 +1948,10 @@ function addTableSlide(slide, slideReq, theme, box, pptx) {
   const bodyRows = rows.map((row, rowIndex) => row.map((cell) => ({
     text: cell,
     options: {
-      color: '111827',
-      fill: { color: rowIndex % 2 === 0 ? 'FFFFFF' : 'F3F4F6' },
+      color: textCol,
+      fill: rowIndex % 2 === 0
+        ? { color: bg }
+        : { color: primary, transparency: 88 },
       align: 'left',
       valign: 'middle',
     },
@@ -1896,8 +1963,8 @@ function addTableSlide(slide, slideReq, theme, box, pptx) {
     colW: layout.colW,
     fontFace: theme.font,
     fontSize: layout.fontSize,
-    color: '111827',
-    border: { type: 'solid', pt: 0.75, color: 'D1D5DB' },
+    color: textCol,
+    border: { type: 'solid', pt: 0.75, color: borderColor },
     autoPage: false,
     valign: 'middle',
     margin: layout.margin,
@@ -1906,13 +1973,13 @@ function addTableSlide(slide, slideReq, theme, box, pptx) {
   slide.addTable([headerRow, ...bodyRows], tableOpts);
 }
 
-async function addContentSlide(pptx, slideReq, layout, theme, outDir, pageNumber) {
-  const slide = pptx.addSlide();
+async function addContentSlide(pptx, slideReq, layout, theme, outDir, pageNumber, pageTotal) {
+  const slide = pptx.addSlide({ masterName: CONTENT_MASTER });
   const font = theme.font;
   const primary = hexColor(theme.primary);
   const accent = hexColor(theme.accent);
   const textCol = hexColor(theme.text);
-  addSlideChrome(pptx, slide, theme, pageNumber);
+  addSlideChrome(slide, theme, pageNumber, pageTotal);
   if (has(slideReq, 'notes')) slide.addNotes(slideReq.notes);
   const box = bodyBox(slideReq);
 
@@ -1990,7 +2057,7 @@ async function addContentSlide(pptx, slideReq, layout, theme, outDir, pageNumber
         h: box.h,
         rectRadius: 0.06,
         fill: { color: primary, transparency: 93 },
-        line: { color: primary, width: 1, transparency: 70 },
+        line: { color: mixHex(theme.primary, theme.background, 0.55), width: 1 },
       });
       let bulletY = box.y + 0.18;
       let bulletH = box.h - 0.36;
@@ -2050,6 +2117,43 @@ async function addContentSlide(pptx, slideReq, layout, theme, outDir, pageNumber
         fit: 'shrink',
       });
     }
+    return;
+  }
+
+  if (layout === 'image-text') {
+    const image = await prepareSlideImage(slideReq, outDir);
+    const hasCaption = has(slideReq, 'caption') && slideReq.caption.length > 0;
+    const gap = 0.35;
+    const imageW = (box.w - gap) * 0.45;
+    const textW = box.w - gap - imageW;
+    const captionH = hasCaption ? 0.5 : 0;
+    const imageBox = { x: box.x, y: box.y, w: imageW, h: box.h - captionH };
+    const fit = fitContain(image.width, image.height, imageBox);
+    slide.addImage({ data: image.data, ...fit });
+    if (hasCaption) {
+      slide.addText(slideReq.caption, {
+        x: imageBox.x,
+        y: box.y + box.h - 0.45,
+        w: imageW,
+        h: 0.4,
+        fontFace: font,
+        fontSize: 14,
+        italic: true,
+        color: textCol,
+        align: 'center',
+        valign: 'middle',
+        margin: 0,
+        fit: 'shrink',
+      });
+    }
+    addBulletsText(
+      pptx,
+      slide,
+      slideReq.bullets || [],
+      { x: box.x + imageW + gap, y: box.y, w: textW, h: box.h },
+      theme,
+      18,
+    );
     return;
   }
 
@@ -2128,11 +2232,13 @@ async function writePptx(req, outPath, outDir) {
   pptx.layout = 'LAYOUT_WIDE';
   pptx.title = req.title;
   pptx.author = 'Atelier';
+  defineContentMaster(pptx, theme);
   addCoverSlide(pptx, req, theme);
+  const pageTotal = 1 + req.slides.length;
   let pageNumber = 2;
   for (const slideReq of req.slides) {
     const layout = has(slideReq, 'layout') ? slideReq.layout : 'bullets';
-    await addContentSlide(pptx, slideReq, layout, theme, outDir, pageNumber);
+    await addContentSlide(pptx, slideReq, layout, theme, outDir, pageNumber, pageTotal);
     pageNumber += 1;
   }
   try {
@@ -2160,6 +2266,18 @@ async function structuredBlockHtml(block, outDir) {
   if (has(block, 'bullets')) {
     const items = block.bullets.map((bullet) => `      <li>${escapeHtml(bullet)}</li>`).join('\n');
     pieces.push(`<ul>\n${items}\n    </ul>`);
+  }
+  if (has(block, 'table')) {
+    const table = block.table;
+    const head = table.headers
+      .map((cell) => `<th scope="col">${escapeHtml(cell)}</th>`)
+      .join('');
+    const rows = table.rows
+      .map((row) => `        <tr>${row.map((cell) => `<td>${escapeHtml(cell)}</td>`).join('')}</tr>`)
+      .join('\n');
+    pieces.push(
+      `<div class="table-wrap"><table>\n      <thead><tr>${head}</tr></thead>\n      <tbody>\n${rows}\n      </tbody>\n    </table></div>`,
+    );
   }
   if (has(block, 'callout')) {
     pieces.push(`<aside class="callout">${escapeHtml(block.callout)}</aside>`);
@@ -2199,44 +2317,52 @@ async function buildStructuredHtml(req, outDir) {
   const subtitle = has(req, 'subtitle')
     ? `\n      <p class="subtitle">${escapeHtml(req.subtitle)}</p>`
     : '';
+  const borderColor = `#${mixHex(theme.text, theme.background, 0.3)}`;
+  const zebra = `${primary}12`;
+  const headerInk = `#${contrastText(theme.primary)}`;
   const css = `
+    @page { margin: 15mm; }
     * { box-sizing: border-box; }
-    html { background: ${background}; }
+    html { background: ${background}; -webkit-text-size-adjust: 100%; }
     body {
       margin: 0;
-      padding: 32px 20px 48px;
+      padding: 36px 22px 52px;
       background: ${background};
       color: ${text};
       font-family: ${fontStack};
       font-size: 17px;
-      line-height: 1.6;
+      line-height: 1.62;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
     }
     main { max-width: 860px; margin: 0 auto; }
     header {
-      margin: 0 0 28px;
-      padding: 0 0 16px;
+      margin: 0 0 30px;
+      padding: 0 0 18px;
       border-bottom: 3px solid ${accent};
     }
     h1 {
-      margin: 0 0 8px;
+      margin: 0 0 10px;
       font-size: clamp(1.8rem, 4vw, 2.5rem);
       line-height: 1.15;
+      letter-spacing: -0.01em;
       color: ${primary};
     }
     .subtitle { margin: 0; font-size: 1.1rem; opacity: 0.82; }
-    section.block { margin: 0 0 26px; }
+    section.block { margin: 0 0 28px; }
+    section.block > :last-child { margin-bottom: 0; }
     h2 {
-      margin: 0 0 10px;
+      margin: 0 0 12px;
       padding-left: 10px;
       border-left: 5px solid ${accent};
       font-size: 1.3rem;
       line-height: 1.25;
       color: ${primary};
     }
-    p { margin: 0 0 12px; }
-    ul { margin: 0 0 12px; padding-left: 1.4em; }
+    p { margin: 0 0 13px; }
+    ul { margin: 0 0 13px; padding-left: 1.4em; }
     li { margin: 4px 0; }
-    figure { margin: 16px 0; text-align: center; }
+    figure { margin: 18px 0; text-align: center; }
     figure .svg-wrap svg, figure img {
       display: block;
       max-width: 100%;
@@ -2249,6 +2375,16 @@ async function buildStructuredHtml(req, outDir) {
       font-style: italic;
       opacity: 0.75;
     }
+    .table-wrap { margin: 18px 0; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.95rem; }
+    th, td {
+      padding: 8px 10px;
+      border: 1px solid ${borderColor};
+      text-align: left;
+      vertical-align: top;
+    }
+    th { background: ${primary}; color: ${headerInk}; font-weight: 700; }
+    tbody tr:nth-child(even) { background: ${zebra}; }
     .callout {
       margin: 14px 0;
       padding: 12px 16px;
@@ -2259,7 +2395,11 @@ async function buildStructuredHtml(req, outDir) {
     @media print {
       body { padding: 0; font-size: 12pt; background: #ffffff; }
       main { max-width: none; }
-      section.block, figure, .callout { break-inside: avoid; page-break-inside: avoid; }
+      section.block, figure, .callout, .table-wrap, table, tr {
+        break-inside: avoid;
+        page-break-inside: avoid;
+      }
+      thead { display: table-header-group; }
       h2 { break-after: avoid; page-break-after: avoid; }
     }
   `;
