@@ -71,7 +71,7 @@ points (tunnels `opencode` / `opencode-ro`, family portal on its HTTPS route).
 | `builtin_agents` | text | `full` | `full` keeps OpenCode's built-in agents enabled. `read_only` disables `build` (its tools reach outside the workspace by default, and it carries none of the app's global denies) and `general` (a broad-access subagent); `plan` and `explore` stay available (read-only), and so do the hidden `compaction`, `title` and `summary` agents, whose documentation does not say they accept `disabled`. The merge program writes both keys: `read_only` writes `disabled: true`, `full` writes `disabled: false`, so going back to `full` clears a previous `true`. The value name describes the resulting posture — no built-in agent able to write — not a permission change: `build` and `general` are removed, not restricted to read-only. |
 | `hardening_deny_secrets` | boolean | `true` | Denies **read and write** on `secrets.yaml`, `.storage` and the listed `/data` paths (options, OpenCode config/state, credentials, history; only `~/.opencode/plan` stays reachable, for the Plan agent); the broad `/data` permission is a guardrail, not a boundary. Also blocks, on the shell side, commands that mention those paths or the app's credential files (`~/.config/opencode`, `~/.local/share/opencode`, `~/.vscode/cli`, `~/.copilot`, `~/.git-credentials`, `~/.opencode-client.env`); disables the `grep` tool. Critical rules are also written as non-overridable *policies*. Disabling stops writing the rules; the rules already written stay in `opencode.json` and must be removed manually (an identical user rule cannot be told apart). |
 | `hardening_ask_config_edit` | boolean | `true` | Asks for confirmation before any edit under `/config` by the agents **other than `coder`**. The `coder` always asks for a `/config` edit, whatever this option: it is a rule of the agent, not of the option. Disabling stops writing the rules; the rules already written stay in `opencode.json` and must be removed manually (an identical user rule cannot be told apart). |
-| `hardening_ask_shell` | boolean | `false` | Poses a **global** `shell *` ask rule, which covers `plan`, `build` and any agent without a shell rule. The shell `allow` rules of `orchestrator`, `coder`, `git-writer`, `github-writer`, `memory-writer` and `playwright` are turned into `ask`; their `deny` rules stay after and win, so an orchestrator command outside its whitelist stays denied. A user agent that allows the shell itself keeps its `allow`: the option is a default, not a barrier. No user agent is modified. Disabling stops writing the rules; the rules already written stay in `opencode.json` and must be removed manually (an identical user rule cannot be told apart). The root `shell * ask` stays in `opencode.json` when the option is off; the conversion of those shipped agents is re-evaluated at each start and disappears with the option (their definitions are rewritten from the image). |
+| `hardening_ask_shell` | boolean | `false` | Poses a **global** `shell *` ask rule, which covers `plan`, `build` and any agent without a shell rule. The shell `allow` rules of `orchestrator`, `coder`, `git-writer`, `github-writer`, `memory-writer`, `playwright` and `image` are turned into `ask`; their `deny` rules stay after and win, so an orchestrator command outside its whitelist stays denied. A user agent that allows the shell itself keeps its `allow`: the option is a default, not a barrier. No user agent is modified. Disabling stops writing the rules; the rules already written stay in `opencode.json` and must be removed manually (an identical user rule cannot be told apart). The root `shell * ask` stays in `opencode.json` when the option is off; the conversion of those shipped agents is re-evaluated at each start and disappears with the option (their definitions are rewritten from the image). |
 | `hardening_deny_paths` | list | `[]` | Absolute paths denied for read and write, for secrets outside `secrets.yaml` (e.g. `/config/zigbee2mqtt/configuration.yaml`, `/config/esphome/secrets.yaml`). Applied through non-overridable policies; removing a path removes its rules on the next start. A literal path covers only that path: use a glob (`/config/private/*`) to cover a directory. |
 | `seed_agents_md` | boolean | `true` | Creates `/share/opencode/AGENTS.md` on first start **if absent**; never overwrites it. |
 | `install_opencode_extension` | boolean | `true` | Installs the **OpenCode V2** VS Code extension in the server on first start if missing. |
@@ -86,10 +86,13 @@ points (tunnels `opencode` / `opencode-ro`, family portal on its HTTPS route).
 | `github_writer_agent_enabled` | boolean | `true` | Provisions the **`github-writer`** subagent (only `/etc/github-api.sh`: read, comment or PR on `Edenglish92/ha-opencode`; `--dry-run` default, `--apply` explicit; `read` covers `/share/opencode/*` and `/tmp/opencode/*` because the body path is free, with `/etc`, `/proc`, `/config`, `/data` and the secrets denied; no `glob`; the PAT never reaches the context, `argv` or a log). Dispatch for the scheduled-workflow fallback lives in a separate `/etc/github-dispatch.sh` wrapper (`opencode_vscode/github-dispatch.sh:6,64-77,100-118`), outside this agent's single `/etc/github-api.sh *` allow (ADR-0071). |
 | `docs_checker_agent_enabled` | boolean | `true` | Provisions the read-only **`docs-checker`** subagent (checks that every behavioural claim in a modified document is proved by a line of code or configuration; `read` and `glob` anywhere the external-directory rule reaches, minus the denied paths — among them `/share/opencode/opencode.json`, its `jsonc` variant and `.opencode`, in absolute and relative form, plus `/config/*`, `/data/*`, `/etc/*`, `/proc/*`, `/sys/*`, `*secrets.yaml`, `*/.git` and `*/.git/*`, `*/.storage` and `*/.storage/*`, `*/.git-credentials`, `*.env` and `*.env.*` — the `deny` rules placed **after** the `read *`/`glob *` allow, because the agent's working directory is `/share/opencode` and a relative workspace path is covered by no absolute allow; `external_directory` on `/share/opencode` and `/share/ha-opencode` only (bare path and contents); `skill`; no `shell`, `edit`, MCP, web or subagents; `steps: 40`; ends with `DOC_CHECK: PASS\|BLOCK`). For code commits it stays advisory and writes no receipt (ADR-0025); on a memory commit its non-PASS verdict stops `memory-writer` (ADR-0038), the gate keeping the decision. The gate passes the diff as an attachment (`--file`); `docs-checker` therefore gets no widened `/tmp` access — its `external_directory` covers the two shared trees only — and an unreadable attachment is a blocking finding, hence `DOC_CHECK: BLOCK`. |
 | `playwright_agent_enabled` | boolean | `true` | Provisions the **`playwright`** subagent for local visual captures (`steps: 10`, `model: opencode-go/deepseek-v4.1-flash#low`). One `shell` allow only: `/etc/playwright-capture.sh*` (anchored at the start of the command); `read` and `glob` with the sensitive paths denied (`/config/*`, `/data/*`, `/etc/*`, secrets, `.storage`, `.git`, `.git-credentials`, `.env`), `external_directory` limited to `/share/opencode`; no `edit`, no `skill`, no subagent, no MCP. The wrapper accepts `deck [--only <liste>] [--no-mobile] [--reduced-motion]` (implicit when no subcommand is given or the first argument starts with `-`), `page <fichier> [--viewport <WxH>] [--full-page] [--wait-ms <n>]` (HTML/HTM/SVG/PNG/JPG/JPEG/WEBP, Chromium, no network), `pdf <fichier> [--pages <spec>] [--dpi <n>]` and `office <fichier> [--pages <spec>] [--dpi <n>]` (PPTX/ODP via LibreOffice headless and Poppler). Files are confined under `/share/opencode` (`realpath -e`, regular file, no `.git`, matching extension, outgoing symlink refused); options are bounded (viewport 200–4096 per side, wait 0–15000 ms, 1-based pages ≤ 20 without duplicates, DPI 72–300), `--deck`/`--out`, unknown options, duplicates and metacharacters are refused, and output is fixed to `/share/opencode/captures/` for `page`/`pdf`/`office` (`deck` keeps `presentations/cyber-2026-12/shots/`, and a symlinked `captures/` is refused); `-h`/`--help` lists the commands. The wrapper fails explicitly if the script, Node, Chromium, `pdftoppm` or `soffice` is missing. `true` in both Home Assistant profiles; `false` in the family profile (ADR-0046, ADR-0047). |
+| `image_agent_enabled` | boolean | `true` | Provisions the **`image`** subagent for Cloudflare Workers AI image generation (`steps: 10`, `model: opencode-go/deepseek-v4.1-flash#low`). One literal `shell` allow only: `/etc/atelier-image.sh` (no wildcard, no argument); `read`, `glob` and `edit` limited to `images/*` and `/share/opencode/images/*`, the sensitive paths denied after the allows, and no `external_directory`, `skill`, `subagent`, `webfetch`, `websearch` or MCP. The wrapper accepts the main mode only when its real cwd is `/share/opencode`: request `images/.atelier-image-request.json` (`jq` then Node validation, consumed), `/share/opencode/images/` created with mode `755` if missing and refused if it is a symlink, output `<name>.png` there; any other cwd is refused. Quota **20/day total** in the main app mode (per-account limit 20 and global limit 20; family keeps 8/day per account and 30/day global) in `/data/portal/image-quota.json` (UTC reset, mode `600`; `/data/portal` created mode `700`); the provider call is bounded to 30 s, JSON ≤ 4 MiB, base64 ≤ 3 MiB, JPEG ≤ 4096 px, converted offline to PNG by the image's Chromium; reads `atelier_image_token`/`atelier_image_account_id` from `/data/options.json`, never in the environment or `argv`; fail-closed on quota/billing (`opencode_vscode/atelier-image.sh:58-59,108-185`, `opencode_vscode/atelier-image.mjs:34-38,177-195,222-233,480-518`). `true` in the read-write app; `false` in the read-only and family profiles (ADR-0079, ADR-0081). |
+| `atelier_image_token` | password | empty | Cloudflare Workers AI token read by `/etc/atelier-image.mjs` from `/data/options.json`; empty disables image generation. Never in the environment or `argv` (`opencode_vscode/atelier-image.mjs:126-155`; ADR-0079, ADR-0081). |
+| `atelier_image_account_id` | str | empty | Cloudflare account id (32 hexadecimal characters) for Workers AI; empty disables image generation (`opencode_vscode/atelier-image.mjs:126-155`; ADR-0079, ADR-0081). |
 
 The password and the MCP URL are never shown in the logs. The generated
 configuration also carries the root key `username: "opencode"`
-(`opencode_vscode/run.sh:807-809`), for the Basic-auth API clients (ADR-0051).
+(`opencode_vscode/run.sh:815-817`), for the Basic-auth API clients (ADR-0051).
 The `opencode_assist` component sends `Accept: application/json` on its calls
 (`integrations/opencode_assist/api.py:166-173`,
 `integrations/opencode_assist/config_flow.py:48-53`), as does the family portal
@@ -413,13 +416,14 @@ subagents, each behind its own option (default `true`):
 
 | Agent | Role | Tools |
 | --- | --- | --- |
-| `orchestrator` | Routes search to `retrieval`, review to `reviewer`, documentation proof to `docs-checker`, writes to `coder` and HA actions to `ha-writer`; verifies a report by reading; asks before a write. | `read`, `external_directory`, `subagent`, `question`, `skill`, MCP read-only (sixteen named reads: `ha_config_get_dashboard` included — ADR-0043 — and the read-only `ha_get_dashboard_screenshot` — ADR-0045), diagnostic shell whitelist (a filter, not a sandbox); no `edit`, no service call. |
+| `orchestrator` | Routes search to `retrieval`, review to `reviewer`, documentation proof to `docs-checker`, writes to `coder`, captures to `playwright`, images to `image` and HA actions to `ha-writer`; verifies a report by reading; asks before a write. | `read`, `external_directory`, `subagent`, `question`, `skill`, MCP read-only (sixteen named reads: `ha_config_get_dashboard` included — ADR-0043 — and the read-only `ha_get_dashboard_screenshot` — ADR-0045), diagnostic shell whitelist (a filter, not a sandbox); no `edit`, no service call. |
 | `docs-checker` | Verifies that each behavioural claim of a modified document is proved by a line of code or configuration; advisory for code commits, blocking for a memory commit (ADR-0038), before the reviewer. The gate passes the diff as an attachment (`--file`); its `external_directory` covers the two shared trees only, and an unreadable attachment is a blocking finding. | `read` and `glob` anywhere the external-directory rule reaches, minus the denied paths (among them `/share/opencode/opencode.json`, its `jsonc` variant and `.opencode`, absolute and relative form; `/config/*`, `/data/*`, `/etc/*`, `/proc/*`, `/sys/*`; `*secrets.yaml`, `*/.git` and `*/.git/*`, `*/.storage` and `*/.storage/*`, `*/.git-credentials`, `*.env` and `*.env.*`), the denies placed **after** the `read *`/`glob *` allow because the agent's working directory is `/share/opencode`; `external_directory` on `/share/opencode` and `/share/ha-opencode` only (bare path and contents); `skill`; no `shell`, `edit`, MCP, web or subagents; `steps: 40`; `DOC_CHECK: PASS\|BLOCK`. |
 | `coder` | Applies a precise change in the workspace, the app repository or `/config`. | `read`, `glob`, `external_directory`, `skill`, `edit`, shell; HA reads; `/config` edits **ask**; no MCP write. |
 | `ha-writer` | Calls the one approved Home Assistant service, or writes an approved dashboard configuration (six tools, [ADR-0044](../docs/adr/0044-ha-writer-writes-dashboards.md)). | `ha_call_service`, `ha_config_set_dashboard`, `ha_config_get_dashboard`, `ha_get_state`, `ha_get_entity`, `ha_get_skill_guide`; no edit, no shell. |
 | `git-writer` | Calls the image wrapper, which pins `#!/bin/bash -p` and `PATH`, validates the current branch and files, stages literally, runs the image review gate `/etc/review-gate.sh` with `REVIEW_GATE_NO_REUSE=1`, accepts only the receipt named by that gate output, commits and pushes `origin`; no direct git. Verifiable bounds: `--no-renames` in the index check, `.git` refused as a file or a directory, roots resolved with `realpath` before comparison, timeouts (API 10/60 s, push 120 s). | one `shell` allow: `/etc/git-writer.sh` (matched at the start of the command: a guardrail, not isolation, ADR-0020); no `read`, `glob`, `external_directory`, `skill` or `edit`; no direct git, no `git credential`. |
 | `github-writer` | Reads, comments or opens a pull request on the app repository. | one `shell` allow: `/etc/github-api.sh` (anchored at the start of the command); `read` covers `/share/opencode/*` and `/tmp/opencode/*` because the body path is free (no `read *`, no `glob`), with `/etc`, `/proc`, `/config`, `/data` and the secrets denied; `external_directory` limited to `/tmp/opencode/*`; no `edit`, no `skill`, no free shell, no direct `git`. The wrapper exposes `read`, `comment` and `pr` only; dispatch for `/etc/github-fallback.sh` lives in a separate `/etc/github-dispatch.sh` wrapper (`opencode_vscode/github-dispatch.sh:6,64-77`), outside this agent's allowed path (ADR-0071). |
 | `playwright` | Local visual captures (deck, HTML/SVG/image, PDF, PPTX/ODP) via `/etc/playwright-capture.sh`; outputs in `/share/opencode/captures/` (`deck` keeps `shots/`); the orchestrator routes captures here, not to `coder`. | one `shell` allow: `/etc/playwright-capture.sh*` (anchored at the start of the command; the wrapper validates subcommands, paths and options); `read` and `glob` with sensitive paths denied, `external_directory` on `/share/opencode` only; no `edit`, no `skill`, no subagent, no MCP; `steps: 10`; `model: opencode-go/deepseek-v4.1-flash#low` (ADR-0046, ADR-0047). |
+| `image` | Cloudflare Workers AI image generation from a description only, via `/etc/atelier-image.sh`; output in `/share/opencode/images/<name>.png` (default `image.png`); the orchestrator routes images here, never to `coder` or `playwright`. | one literal `shell` allow: `/etc/atelier-image.sh` (no wildcard, no argument); `read`, `glob`, `edit` on `images/*` and `/share/opencode/images/*` only, sensitive paths denied after the allows; no `external_directory`, `skill`, `subagent`, MCP or web; `steps: 10`; `model: opencode-go/deepseek-v4.1-flash#low` (ADR-0081). |
 
 After a documentation change, the orchestrator runs `docs-checker`: a
 `DOC_CHECK: BLOCK` goes back to the `coder`, then the `reviewer`/gate decides.
@@ -457,12 +461,12 @@ it until it is added to the policies. `ha-writer` is the shipped agent that re-a
 [ADR-0023](../docs/adr/0023-ha-write-tools.md)).
 
 The app owns `agents.orchestrator`, `agents.coder`, `agents["ha-writer"]`,
-`agents["git-writer"]`, `agents["github-writer"]`, `agents["docs-checker"]` and
-`agents.playwright`;
+`agents["git-writer"]`, `agents["github-writer"]`, `agents["docs-checker"]`,
+`agents.playwright` and `agents.image`;
 the keys are rewritten at every start and removed when the option is `false`.
 Other user-defined agents are preserved, and `hardening_ask_shell` leaves them
 untouched: it poses a global ask and, for `orchestrator`/`coder`/`git-writer`/
-`github-writer`/`memory-writer`/`playwright` only, turns
+`github-writer`/`memory-writer`/`playwright`/`image` only, turns
 their shell `allow` rules into `ask`; their `deny` rules stay after and win.
 
 The `playwright` agent captures the local deck and, since ADR-0047, local
@@ -499,6 +503,54 @@ which widens the parser attack surface (no network, local workspace files
 only). The `shell` rule is a guardrail, not a sandbox: the wrapper's argument
 validation is the real bound (ADR-0046, ADR-0047).
 
+### Image agent
+
+`image` (`opencode_vscode/config/image-agent.json:1-86`) is a rule-bounded
+subagent (ADR-0081) with the `playwright` model
+(`opencode-go/deepseek-v4.1-flash#low`, `steps: 10`). Its permissions are a
+global deny, `read`/`glob`/`edit` only on `images/*` and
+`/share/opencode/images/*`, one literal `shell` allow `/etc/atelier-image.sh`
+(no wildcard, no argument) and explicit denies after the allows for `/config`,
+`/data`, `/etc`, `/proc`, `/sys`, secrets, `.storage`, `.git`,
+`.git-credentials`, `.env` and `..` traversal (`:6-83`); no
+`external_directory`, `skill`, `subagent`, `webfetch`, `websearch` or MCP.
+The prompt (`:85`) requires writing `images/.atelier-image-request.json` with
+`edit` (one JSON object `{"type":"image","prompt":"…","name":"…"}`; prompt
+1–500 printable characters, optional `name`, description only, never the
+conversation or personal data), calling `/etc/atelier-image.sh` alone with no
+argument, prefix, redirection or substitution, reading the printed absolute
+PNG path and re-reading the PNG with `read`; it forbids `preview`, secrets
+and sexual/violent/dangerous content.
+
+The wrapper (`opencode_vscode/atelier-image.sh:58-59,108-185`) keeps the family
+mode and adds a main mode when the real cwd is `/share/opencode`: it creates
+`/share/opencode/images` with mode `755` if missing, refuses a symlinked
+`images` (`:114-128`), validates the request with `jq` before calling Node
+(`:143-162`, Node re-validates in `opencode_vscode/atelier-image.mjs:480-498`),
+consumes it (`:168-178`) and the Node script writes `<name>.png` (default
+`image.png`, collision `-2`/`-3`). The wrapper accepts exactly
+`/share/opencode` or a family session directory; any other cwd is refused
+(`:108-141`). The Node script
+(`opencode_vscode/atelier-image.mjs:34-38,177-195,222-233,480-518`) reads
+`atelier_image_token` and `atelier_image_account_id` from `/data/options.json`
+(no environment, `argv` or logs), calls the fixed Cloudflare Workers AI
+provider `@cf/black-forest-labs/flux-1-schnell` with `steps: 4` (30 s
+deadline, JSON ≤ 4 MiB, base64 ≤ 3 MiB, JPEG `FF D8 FF`, ≤ 4096 px),
+converts JPEG → PNG with the image's Chromium (offline, JavaScript disabled),
+and enforces **20/day total in main mode** (account and global caps both 20,
+account key `images`) while the family mode keeps 8/day per account and
+30/day global in `/data/portal/image-quota.json` (UTC reset, atomic file
+write, mode `600`; `writeQuota` creates `/data/portal` mode `700` if missing;
+limits via `globalLimitForOutDir`/`accountLimitForOutDir`, `:177-183`). Quota
+or billing errors fail closed. The quota increment remains unlocked (ADR-0079
+limit).
+`image_agent_enabled` is `true` in the read-write profile and `false` in the
+read-only and family profiles (`opencode_vscode/config.yaml:44-46,75-77`,
+`opencode_vscode_ro/config.yaml:44,73`); `run.sh` provisions `agents.image`
+only when enabled (`opencode_vscode/run.sh:90,507,510,530,545,733,851-853,890`,
+Dockerfile copy `opencode_vscode/Dockerfile:158`) and the orchestrator routes
+image requests to `image` (`opencode_vscode/config/orchestrator-agent.json:19,58`).
+
 **The app default agent remains `plan`.** The orchestrator is opt-in: set
 `default_agent: orchestrator` in the app options to use it, or select it in the
 session. A subagent report is a claim, not evidence: the orchestrator verifies a
@@ -524,6 +576,11 @@ consultation and API reads, and the write agents are opt-in there.
 `orchestrator`, `retrieval`, `reviewer`, `docs-checker` and `playwright` remain
 available; `playwright_agent_enabled` defaults to `true` in both Home Assistant
 profiles and to `false` in the family profile (ADR-0046, ADR-0048).
+`image_agent_enabled` defaults to `true` only in the read-write profile and to
+`false` in the read-only and family profiles (ADR-0081); only the read-only
+profile carries no Workers AI token option. `atelier_image_token` and
+`atelier_image_account_id` exist in the read-write and family `config.yaml`
+(the family app documents them in its own DOCS, ADR-0079).
 
 The `RO_PROFILE` detection in `run.sh` (a read-only `/config` mount) is only a
 safety net for a **missing** option: the Supervisor normally writes every

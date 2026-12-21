@@ -66,8 +66,12 @@ trap 'rm -rf "$tmpdir"' EXIT
 bindir="$tmpdir/bin"
 root="$tmpdir/atelier"
 session="$root/Alice"
+main_root="$tmpdir/workspace"
+main_images="$main_root/images"
 browsers="$tmpdir/browsers"
-mkdir -p "$bindir" "$root" "$session" "$session/sub" "$root/bad.dir" "$tmpdir/outside" "$browsers"
+mkdir -p "$bindir" "$root" "$session" "$session/sub" "$root/bad.dir" "$tmpdir/outside" "$browsers" "$main_root"
+main_root="$(realpath -e "$main_root")"
+main_images="$main_root/images"
 log="$tmpdir/node.log"
 : > "$log"
 
@@ -105,12 +109,13 @@ printf '%s\n' '// faux script image' > "$fake_script"
 wrapper="$tmpdir/atelier-image.sh"
 
 make_wrapper() {
-  local out="$1" script_path="$2" root_dir="$3" browsers_dir="$4" path_bin="${5:-$bindir}"
+  local out="$1" script_path="$2" root_dir="$3" browsers_dir="$4" path_bin="${5:-$bindir}" main_root_dir="${6:-$main_root}"
   sed \
     -e "s|^PATH=.*|PATH=$path_bin|" \
     -e "s|^SCRIPT=.*|SCRIPT=$script_path|" \
     -e "s|^BROWSERS_DIR=.*|BROWSERS_DIR=$browsers_dir|" \
     -e "s|^ATELIER_ROOT=.*|ATELIER_ROOT=$root_dir|" \
+    -e "s|^MAIN_ROOT=.*|MAIN_ROOT=$main_root_dir|" \
     "$src" > "$out"
   chmod +x "$out"
 }
@@ -162,6 +167,10 @@ refuse_request() {
   local label="$1" json="$2"
   write_req "$json"
   refuse_in "$session" "$label"
+}
+
+write_main_req() {
+  printf '%s' "$1" > "$main_images/.atelier-image-request.json"
 }
 
 valid_case() {
@@ -250,6 +259,81 @@ rm -f "$session/.atelier-image-request.json"
 valid_case "image valide" '{"type":"image","prompt":"un chat sur un mur"}'
 valid_case "image avec nom" '{"type":"image","prompt":"une maison au bord de la mer","name":"maison"}'
 valid_case "prompt 500 caracteres" "$(jq -nc '{type:"image",prompt:("x"*500)}')"
+
+# (c2) mode principal : cwd exactement MAIN_ROOT, dossier images/ cree 755,
+# demande dans images/, sortie dans images/, refus des liens symboliques et
+# des autres cwd.
+[ ! -e "$main_images" ] || err "mode principal : images present avant le test"
+: > "$log"
+rc=0
+run_in "$main_root"
+[ "$rc" -eq 1 ] || err "mode principal : demande absente code $rc (attendu 1)"
+[ ! -s "$log" ] || err "mode principal : node appele sans demande"
+grep -q '^\[atelier-image\] erreur:' "$tmpdir/err" \
+  || err "mode principal : message demande absente absent : $(cat "$tmpdir/err")"
+[ -d "$main_images" ] || err "mode principal : dossier images non cree"
+[ ! -L "$main_images" ] || err "mode principal : dossier images est un lien"
+[ "$(stat -c %a "$main_images")" = "755" ] \
+  || err "mode principal : mode images $(stat -c %a "$main_images") (attendu 755)"
+main_images_real="$(realpath -e "$main_images")"
+
+write_main_req '{"type":"image","prompt":"un chat sur un mur"}'
+: > "$log"
+run_in "$main_root"
+[ "$rc" -eq 0 ] || err "mode principal valide : code $rc : $(cat "$tmpdir/err")"
+[ -s "$log" ] || err "mode principal valide : node non appele"
+[ ! -e "$main_images/.atelier-image-request.json" ] \
+  || err "mode principal valide : demande non supprimee"
+if compgen -G "$main_images/.atelier-image-request.*.json" >/dev/null; then
+  err "mode principal valide : temporaire de demande restant"
+fi
+count="$(grep -c '^ARG=' "$log" || true)"
+[ "$count" -eq 3 ] || err "mode principal valide : $count arguments (attendu 3)"
+[ "$(log_arg 1)" = "$fake_script" ] \
+  || err "mode principal valide : script transmis inattendu : $(log_arg 1)"
+case "$(log_arg 2)" in
+  "$main_images_real"/.atelier-image-request.*.json) ;;
+  *) err "mode principal valide : chemin JSON inattendu : $(log_arg 2)" ;;
+esac
+[ "$(log_arg 3)" = "image" ] || err "mode principal valide : type transmis inattendu"
+[ "$(log_field JSON_PRESENT)" = "yes" ] \
+  || err "mode principal valide : JSON valide absent"
+[ "$(log_field CWD)" = "$main_images_real" ] \
+  || err "mode principal valide : cwd inattendu : $(log_field CWD)"
+[ "$(log_field HOME)" = "/data/home" ] \
+  || err "mode principal valide : HOME inattendu"
+[ "$(log_field BROWSERS)" = "/opt/ms-playwright" ] \
+  || err "mode principal valide : PLAYWRIGHT_BROWSERS_PATH inattendu"
+
+write_main_req '{"type":"image","prompt":""}'
+refuse_in "$main_root" "mode principal prompt vide"
+[ -f "$main_images/.atelier-image-request.json" ] \
+  || err "mode principal refuse : demande supprimee"
+rm -f "$main_images/.atelier-image-request.json"
+
+printf '%s' '{"type":"image","prompt":"chat"}' > "$tmpdir/main-valid-target.json"
+ln -s "$tmpdir/main-valid-target.json" "$main_images/.atelier-image-request.json"
+refuse_in "$main_root" "mode principal demande lien symbolique"
+[ -L "$main_images/.atelier-image-request.json" ] \
+  || err "mode principal : lien demande supprime pendant le refus"
+rm -f "$main_images/.atelier-image-request.json"
+
+refuse_in "$main_images" "mode principal cwd sous-dossier images"
+
+main_link_root="$tmpdir/workspace-link"
+linked_images="$tmpdir/linked-images"
+mkdir -p "$main_link_root" "$linked_images"
+ln -s "$linked_images" "$main_link_root/images"
+wrapper_mainlink="$tmpdir/atelier-image-mainlink.sh"
+make_wrapper "$wrapper_mainlink" "$fake_script" "$root" "$browsers" "$bindir" "$main_link_root"
+: > "$log"
+rc=0
+( cd "$main_link_root" && "$wrapper_mainlink" ) > "$tmpdir/out" 2> "$tmpdir/err" || rc=$?
+[ "$rc" -eq 1 ] || err "mode principal images lien : code $rc (attendu 1)"
+[ ! -s "$log" ] || err "mode principal images lien : node appele"
+grep -q 'images interdit (lien symbolique)' "$tmpdir/err" \
+  || err "mode principal images lien : message absent : $(cat "$tmpdir/err")"
+[ -L "$main_link_root/images" ] || err "mode principal images lien : lien supprime"
 
 # (d) environnement herite vide (jetons compris) et HOME fige.
 write_req '{"type":"image","prompt":"un arbre"}'
@@ -347,10 +431,41 @@ if [ -n "$real_node" ]; then
   parity_case "champ inconnu" refuse '{"type":"image","prompt":"x","extra":1}'
   parity_case "name invalide" refuse '{"type":"image","prompt":"x","name":"-bad"}'
 
+  parity_main_case() {
+    local label="$1" expect="$2" json="$3"
+    local want=1 jq_rc node_rc parity_main="$main_images/parity-main.json"
+    if [ "$expect" = "accept" ]; then
+      want=0
+    fi
+    write_main_req "$json"
+    : > "$log"
+    run_in "$main_root"
+    jq_rc="$rc"
+    printf '%s' "$json" > "$parity_main"
+    node_rc=0
+    "$real_node" "$mjs_abs" --validate "$parity_main" \
+      > "$tmpdir/parity.out" 2> "$tmpdir/parity.err" || node_rc=$?
+    [ "$jq_rc" -eq "$want" ] \
+      || err "parite principale $label : wrapper rc=$jq_rc (attendu $want) : $(cat "$tmpdir/err")"
+    [ "$node_rc" -eq "$want" ] \
+      || err "parite principale $label : node rc=$node_rc (attendu $want) : $(cat "$tmpdir/parity.err")"
+    rm -f "$parity_main" "$main_images/.atelier-image-request.json"
+  }
+  parity_main_case "image valide" accept '{"type":"image","prompt":"une pomme","name":"pomme"}'
+  parity_main_case "prompt vide" refuse '{"type":"image","prompt":""}'
+
   cat > "$tmpdir/unit.mjs" <<UNIT
 const m = await import('$mjs_url');
+const fsMod = await import('node:fs/promises');
 if (m.DAILY_ACCOUNT_LIMIT !== 8) throw new Error('limite compte');
-if (m.DAILY_GLOBAL_LIMIT !== 30) throw new Error('limite globale');
+if (m.DAILY_GLOBAL_LIMIT !== 30) throw new Error('limite globale famille');
+if (m.MAIN_DAILY_ACCOUNT_LIMIT !== 20) throw new Error('limite compte principale');
+if (m.MAIN_DAILY_GLOBAL_LIMIT !== 20) throw new Error('limite globale principale');
+if (m.MAIN_IMAGES_DIR !== '/share/opencode/images') throw new Error('dossier images principal');
+if (m.globalLimitForOutDir('/share/opencode/images') !== 20) throw new Error('mode principal 20');
+if (m.globalLimitForOutDir('/data/atelier/lea') !== 30) throw new Error('mode famille 30');
+if (m.accountLimitForOutDir('/share/opencode/images') !== 20) throw new Error('compte principal 20');
+if (m.accountLimitForOutDir('/data/atelier/lea') !== 8) throw new Error('compte famille 8');
 let rejected = false;
 try {
   m.extractImageConfig({});
@@ -393,7 +508,31 @@ try {
   globalFull = /global/.test(err.message);
 }
 if (!globalFull) throw new Error('quota global non refuse');
+let mainGlobalFull = false;
+try {
+  m.assertQuotaAvailable({ date, global: 20, accounts: { images: 1 } }, 'images', date, m.MAIN_DAILY_GLOBAL_LIMIT, m.MAIN_DAILY_ACCOUNT_LIMIT);
+} catch (err) {
+  mainGlobalFull = /global/.test(err.message) && err.message.includes('20');
+}
+if (!mainGlobalFull) throw new Error('quota global principal 20 non refuse');
+m.assertQuotaAvailable({ date, global: 19, accounts: { images: 19 } }, 'images', date, m.MAIN_DAILY_GLOBAL_LIMIT, m.MAIN_DAILY_ACCOUNT_LIMIT);
+let mainAccountFull = false;
+try {
+  m.assertQuotaAvailable({ date, global: 5, accounts: { images: 20 } }, 'images', date, m.MAIN_DAILY_GLOBAL_LIMIT, m.MAIN_DAILY_ACCOUNT_LIMIT);
+} catch (err) {
+  mainAccountFull = /compte/.test(err.message) && err.message.includes('20');
+}
+if (!mainAccountFull) throw new Error('quota compte principal 20 non refuse');
 m.assertQuotaAvailable({ date: '2026-12-20', global: 30, accounts: { lea: 8 } }, 'lea', date);
+const quotaDir = '$tmpdir/quota-test/portal';
+const quotaFile = quotaDir + '/image-quota.json';
+await m.writeQuota({ date, global: 1, accounts: { images: 1 } }, quotaFile);
+const dirSt = await fsMod.stat(quotaDir);
+if ((dirSt.mode & 0o777) !== 0o700) throw new Error('mode dossier quota: ' + (dirSt.mode & 0o777).toString(8));
+const fileSt = await fsMod.stat(quotaFile);
+if ((fileSt.mode & 0o777) !== 0o600) throw new Error('mode fichier quota: ' + (fileSt.mode & 0o777).toString(8));
+const quotaRead = JSON.parse(await fsMod.readFile(quotaFile, 'utf8'));
+if (quotaRead.global !== 1 || quotaRead.accounts.images !== 1) throw new Error('contenu quota');
 console.log('unite-ok');
 UNIT
   unit_out="$("$real_node" "$tmpdir/unit.mjs" 2>&1)" \
@@ -406,4 +545,4 @@ fi
 if [ "$fail" -ne 0 ]; then
   exit 1
 fi
-echo "atelier-image: arguments, cwd confine, schema jq, demande, environnement, options/quota et node/script/navigateurs absents verifies"
+echo "atelier-image: arguments, cwd confine (famille et images principal), schema jq, demande, environnement, options/quota, dossier /data/portal et node/script/navigateurs absents verifies"

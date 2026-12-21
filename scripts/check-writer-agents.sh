@@ -59,6 +59,7 @@ gh=opencode_vscode/config/github-writer-agent.json
 mw=opencode_vscode/config/memory-writer-agent.json
 dc=opencode_vscode/config/docs-checker-agent.json
 pw=opencode_vscode/config/playwright-agent.json
+img=opencode_vscode/config/image-agent.json
 rv=opencode_vscode/config/reviewer-agent.json
 orch=opencode_vscode/config/orchestrator-agent.json
 coder=opencode_vscode/config/coder-agent.json
@@ -144,7 +145,7 @@ expect_read_effect() {
   [ "$got" = "$want" ] || err "$label: '$path' -> $got (attendu $want)"
 }
 
-for f in "$gw" "$gh" "$mw" "$dc" "$pw" "$rv" "$orch" "$coder" "$atelier"; do
+for f in "$gw" "$gh" "$mw" "$dc" "$pw" "$img" "$rv" "$orch" "$coder" "$atelier"; do
   if [ ! -f "$f" ]; then
     err "$f absent"
   elif ! jq -e . "$f" >/dev/null 2>&1; then
@@ -815,6 +816,107 @@ if [ "$fail" -eq 0 ]; then
     grep -Eq '^[[:space:]]*playwright_agent_enabled:[[:space:]]*bool[[:space:]]*$' "$f" \
       || err "$f: schema playwright_agent_enabled bool absent"
   done
+
+  # --- image : generation Workers AI, un seul shell allow litteral --------
+  # Sous-agent dedie (ADR-0081) : lecture/glob/edition limites au dossier
+  # images/ du workspace, un seul shell allow litteral /etc/atelier-image.sh,
+  # aucun MCP/skill/sous-agent/web/external_directory.
+  jq -e '.mode == "subagent"' "$img" >/dev/null || err "image: mode subagent attendu"
+  jq -e '.steps == 10' "$img" >/dev/null || err "image: steps 10 attendu"
+  jq -e '.model == "opencode-go/deepseek-v4.1-flash#low"' "$img" >/dev/null \
+    || err "image: model opencode-go/deepseek-v4.1-flash#low absent"
+  jq -e '((has("variant") or has("request")) | not)' "$img" >/dev/null \
+    || err "image: champ de modele concurrent (variant/request) present"
+  jq -e '.permissions[0] == {"action":"*","resource":"*","effect":"deny"}' "$img" >/dev/null \
+    || err "image: deny global absent en tete"
+  jq -e '[.permissions[] | select(.action == "shell" and .effect == "allow")] | length == 1' "$img" >/dev/null \
+    || err "image: un seul shell allow attendu"
+  jq -e 'any(.permissions[]; .action == "shell" and .effect == "allow" and .resource == "/etc/atelier-image.sh")' "$img" >/dev/null \
+    || err "image: allow shell /etc/atelier-image.sh absent"
+  jq -e '[.permissions[] | select(.action == "shell" and .effect == "allow" and (.resource | contains("*")))] | length == 0' "$img" >/dev/null \
+    || err "image: le shell allow contient encore un wildcard"
+  jq -e '[.permissions[] | select(.action == "external_directory" or .action == "subagent" or .action == "skill" or .action == "question" or (.action | startswith("ha-mcp_")) or (.action | startswith("web")))] | length == 0' "$img" >/dev/null \
+    || err "image: external/sous-agent/skill/MCP/web present"
+  for act in read glob; do
+    jq -e --arg a "$act" '[.permissions[] | select(.action == $a and .effect == "allow") | .resource] == ["images/*", "/share/opencode/images/*"]' "$img" >/dev/null \
+      || err "image: allow $act limite a images/* et /share/opencode/images/* attendu"
+  done
+  jq -e '[.permissions[] | select(.action == "edit" and .effect == "allow") | .resource] == ["images/*", "/share/opencode/images/*"]' "$img" >/dev/null \
+    || err "image: allow edit limite a images/* et /share/opencode/images/* attendu"
+  for act in read edit glob; do
+    allow_idx="$(jq -r --arg a "$act" \
+      '[.permissions | to_entries[] | select(.value.action == $a and .value.effect == "allow") | .key] | max // -1' "$img")"
+    out_of_order="$(jq -r --arg a "$act" --argjson i "$allow_idx" \
+      '[.permissions | to_entries[] | select(.value.action == $a and .value.effect == "deny" and .key < $i) | .value.resource] | join(", ")' "$img")"
+    [ -z "$out_of_order" ] \
+      || err "image: deny $act avant l'allow $act (sans effet) : $out_of_order"
+    for deny in '/config/*' '/data/*' '/etc/*' '/proc/*' '/sys/*' \
+                '*secrets.yaml' '*/secrets.yaml' '*/.storage' '*/.storage/*' \
+                '*/.git' '*/.git/*' '*/.git-credentials' '*.env' '*.env.*' \
+                '..' '../*' '*/..' '*/../*' '*/./*'; do
+      jq -e --arg a "$act" --arg r "$deny" \
+        'any(.permissions[]; .action == $a and .effect == "deny" and .resource == $r)' "$img" >/dev/null \
+        || err "image: deny $act $deny absent"
+    done
+  done
+  expect_read_effect "$img" 'images/x.png' allow "image read images/x.png"
+  expect_read_effect "$img" 'images/.atelier-image-request.json' allow "image read demande"
+  expect_read_effect "$img" '/share/opencode/images/x.png' allow "image read absolu images"
+  expect_read_effect "$img" '/config/x' deny "image read config"
+  expect_read_effect "$img" '../x' deny "image read traversee ../x"
+  expect_read_effect "$img" 'images/../x' deny "image read traversee images/../x"
+  expect_read_effect "$img" 'images/./../x' deny "image read traversee images/./../x"
+  expect_read_effect "$img" 'images/sub/../../x' deny "image read traversee images/sub/../../x"
+  expect_read_effect "$img" '/share/opencode/images/./../x' deny "image read traversee absolue images/./../x"
+  expect_read_effect "$img" '/share/opencode/images/sub/../../x' deny "image read traversee absolue images/sub/../../x"
+  expect_effect "$img" 'cat images/./../x' deny "image shell traversee images/./../x"
+  expect_effect "$img" 'cat images/sub/../../x' deny "image shell traversee images/sub/../../x"
+  expect_effect "$img" '/etc/atelier-image.sh' allow "image wrapper"
+  expect_effect "$img" '/etc/atelier-image.sh foo' deny "image wrapper argument ajoute"
+  expect_effect "$img" 'bash /etc/atelier-image.sh' deny "image wrapper prefixe bash"
+  expect_effect "$img" '/etc/atelier-image.sh ; cat /data/options.json' deny "image wrapper suffixe ; cat"
+  expect_effect "$img" 'cat /data/options.json' deny "image cat direct"
+  jq -e '.system | contains("images/.atelier-image-request.json") and contains("description seule") and contains("/etc/atelier-image.sh") and contains("preview") and contains("secret")' "$img" >/dev/null \
+    || err "image: prompt incomplet (protocole, description seule, wrapper, preview, secret)"
+  grep -Fq 'COPY config/image-agent.json /etc/image-agent.json' opencode_vscode/Dockerfile \
+    || err "Dockerfile: COPY image-agent.json absent"
+  grep -Fq 'IMAGE_AGENT=' opencode_vscode/run.sh \
+    || err "run.sh: variable IMAGE_AGENT absente"
+  grep -Fq 'if .image_agent_enabled == true then "true" else "false" end' opencode_vscode/run.sh \
+    || err "run.sh: defaut image_agent_enabled false attendu"
+  jq -e 'any(.permissions[]; .action == "subagent" and .resource == "image" and .effect == "allow")' "$orch" >/dev/null \
+    || err "orchestrator: allow subagent image absent"
+  jq -e '.system | contains("`image`") and contains("Workers AI")' "$orch" >/dev/null \
+    || err "orchestrator: routage image absent du prompt"
+  grep -Fq -- '--slurpfile imagefile /etc/image-agent.json' opencode_vscode/run.sh \
+    || err "run.sh: slurpfile image absent"
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  grep -Fq -- '--argjson image "$IMAGE_AGENT"' opencode_vscode/run.sh \
+    || err "run.sh: argjson image absent"
+  grep -Fq '.agents.image' opencode_vscode/run.sh \
+    || err "run.sh: fusion image absente"
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  grep -Fq 'or (.resource == "image" and $image)' opencode_vscode/run.sh \
+    || err "run.sh: gate_subagents image absent"
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  grep -Fq '.agents.image |= with_ask_shell(.)' opencode_vscode/run.sh \
+    || err "run.sh: conversion with_ask_shell image absente"
+  grep -Eq '^[[:space:]]*image_agent_enabled:[[:space:]]*true[[:space:]]*$' opencode_vscode/config.yaml \
+    || err "config.yaml: image_agent_enabled n'est pas true"
+  grep -Eq '^[[:space:]]*image_agent_enabled:[[:space:]]*false[[:space:]]*$' opencode_vscode_ro/config.yaml \
+    || err "config.yaml ro: image_agent_enabled n'est pas false"
+  grep -Eq '^[[:space:]]*image_agent_enabled:[[:space:]]*false[[:space:]]*$' opencode_vscode_famille/config.yaml \
+    || err "config.yaml famille: image_agent_enabled n'est pas false"
+  grep -Eq '^[[:space:]]*image_agent_enabled:[[:space:]]*bool[[:space:]]*$' opencode_vscode/config.yaml \
+    || err "config.yaml: schema image_agent_enabled bool absent"
+  grep -Eq '^[[:space:]]*atelier_image_token:[[:space:]]*password[[:space:]]*$' opencode_vscode/config.yaml \
+    || err "config.yaml: schema atelier_image_token password absent"
+  grep -Eq '^[[:space:]]*atelier_image_account_id:[[:space:]]*str[[:space:]]*$' opencode_vscode/config.yaml \
+    || err "config.yaml: schema atelier_image_account_id str absent"
+  if grep -Eq 'atelier_image_token|atelier_image_account_id' opencode_vscode_ro/config.yaml; then
+    err "config.yaml ro: option token/account image presente"
+  fi
+  [ -f scripts/test-image-agent.sh ] || err "scripts/test-image-agent.sh absent"
 
   # --- reviewer : un seul outil MCP, en lecture (ADR-0027) ----------------
   jq -e '.mode == "subagent"' "$rv" >/dev/null || err "reviewer: mode subagent attendu"

@@ -156,6 +156,9 @@ jobs:
           bash scripts/test-atelier-image.sh
           node --check opencode_vscode/atelier-image.mjs
 
+      - name: Image agent
+        run: bash scripts/test-image-agent.sh
+
       - name: Family portal
         run: |
           node --check opencode_vscode/family-portal.mjs

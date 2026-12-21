@@ -36,6 +36,7 @@ run_prog() {
   local pw="${8:-true}"
   local atelier="${9:-false}"
   local family_mode="${10:-false}"
+  local img="${11:-false}"
   jq -f "$prog" \
     --arg agent "" --arg model "" \
     --argjson deny_secrets "$deny" --argjson ask_config "$ask_c" --argjson ask_shell "$ask_s" \
@@ -46,6 +47,7 @@ run_prog() {
     --argjson memory_writer "$mw" \
     --argjson docs_checker true \
     --argjson playwright "$pw" \
+    --argjson image "$img" \
     --argjson atelier "$atelier" \
     --argjson family_mode "$family_mode" \
     --argjson builtin_read_only "$bro" \
@@ -60,6 +62,7 @@ run_prog() {
     --slurpfile memory_writerfile opencode_vscode/config/memory-writer-agent.json \
     --slurpfile docs_checkerfile opencode_vscode/config/docs-checker-agent.json \
     --slurpfile playwrightfile opencode_vscode/config/playwright-agent.json \
+    --slurpfile imagefile opencode_vscode/config/image-agent.json \
     --slurpfile atelierfile opencode_vscode/config/atelier-agent.json \
     "$input" > "$output"
 }
@@ -493,6 +496,31 @@ echo "sortie playwright=false: $pw_off_values"
 pw_off_subagent="$(jq -r '.subagent_playwright' <<<"$pw_off_values")"
 pw_off_agent="$(jq -r '.agent_playwright' <<<"$pw_off_values")"
 
+# Option image=true : l'agent est emis et la route subagent existe.
+img_on_rc=0
+run_prog "$empty" "$out" true false false true false true false false true || img_on_rc=$?
+img_on_values="$(jq '{
+  subagent_image: ([.agents.orchestrator.permissions[] | select(.action == "subagent" and .resource == "image" and .effect == "allow")] | length),
+  agent_image: (if (.agents | has("image")) then 1 else 0 end),
+  agent_image_mode: (.agents.image.mode // "")
+}' "$out")"
+echo "sortie image=true: $img_on_values"
+img_on_subagent="$(jq -r '.subagent_image' <<<"$img_on_values")"
+img_on_agent="$(jq -r '.agent_image' <<<"$img_on_values")"
+img_on_mode="$(jq -r '.agent_image_mode' <<<"$img_on_values")"
+
+# Option image=false : branche « desactive » (.agents sans image, aucune route
+# subagent vers lui).
+img_off_rc=0
+run_prog "$empty" "$out" true false false true false true false false false || img_off_rc=$?
+img_off_values="$(jq '{
+  subagent_image: ([.agents.orchestrator.permissions[] | select(.action == "subagent" and .resource == "image")] | length),
+  agent_image: (if (.agents | has("image")) then 1 else 0 end)
+}' "$out")"
+echo "sortie image=false: $img_off_values"
+img_off_subagent="$(jq -r '.subagent_image' <<<"$img_off_values")"
+img_off_agent="$(jq -r '.agent_image' <<<"$img_off_values")"
+
 # Mode famille : chemins relatifs uniquement (le dossier courant est celui du
 # compte), aucun allow racine /data/atelier/*, plan et explore desactives,
 # atelier emis, denies historiques conserves.
@@ -538,6 +566,8 @@ def resolve2($rules; $a; $r): [ $rules[] | select((.action | m(.; $a)) and (.res
   agent_image_read: resolve2($c.agents.atelier.permissions; "read"; "image.png"),
   agent_image_glob: resolve2($c.agents.atelier.permissions; "glob"; "image.png"),
   agent_image_edit: resolve2($c.agents.atelier.permissions; "edit"; "image.png"),
+  image_route: ([.agents.orchestrator.permissions[] | select(.action == "subagent" and .resource == "image")] | length),
+  agent_image_present: (if (.agents | has("image")) then 1 else 0 end),
   plan_disabled: (.agents.plan.disabled // null),
   explore_disabled: (.agents.explore.disabled // null),
   atelier_present: (if (.agents | has("atelier")) then 1 else 0 end),
@@ -591,6 +621,8 @@ fam_agent_traversal_edit="$(jq -r '.agent_traversal_edit | if all(.[]; . == "den
 fam_agent_image_read="$(jq -r '.agent_image_read' <<<"$fam_values")"
 fam_agent_image_glob="$(jq -r '.agent_image_glob' <<<"$fam_values")"
 fam_agent_image_edit="$(jq -r '.agent_image_edit' <<<"$fam_values")"
+fam_image_route="$(jq -r '.image_route' <<<"$fam_values")"
+fam_agent_image_present="$(jq -r '.agent_image_present' <<<"$fam_values")"
 fam_plan_disabled="$(jq -r '.plan_disabled' <<<"$fam_values")"
 fam_explore_disabled="$(jq -r '.explore_disabled' <<<"$fam_values")"
 fam_atelier_present="$(jq -r '.atelier_present' <<<"$fam_values")"
@@ -700,6 +732,14 @@ fail=0
 [ "$pw_off_subagent" = "0" ] || { echo "erreur: playwright=false subagent playwright emis ($pw_off_subagent)" >&2; fail=1; }
 [ "$pw_off_agent" = "0" ] || { echo "erreur: playwright=false .agents contient playwright" >&2; fail=1; }
 
+[ "$img_on_rc" = "0" ] || { echo "erreur: image=true rc=$img_on_rc (attendu 0)" >&2; fail=1; }
+[ "$img_on_subagent" = "1" ] || { echo "erreur: image=true subagent image absent ($img_on_subagent)" >&2; fail=1; }
+[ "$img_on_agent" = "1" ] || { echo "erreur: image=true .agents ne contient pas image" >&2; fail=1; }
+[ "$img_on_mode" = "subagent" ] || { echo "erreur: image=true mode=$img_on_mode (attendu subagent)" >&2; fail=1; }
+[ "$img_off_rc" = "0" ] || { echo "erreur: image=false rc=$img_off_rc (attendu 0)" >&2; fail=1; }
+[ "$img_off_subagent" = "0" ] || { echo "erreur: image=false subagent image emis ($img_off_subagent)" >&2; fail=1; }
+[ "$img_off_agent" = "0" ] || { echo "erreur: image=false .agents contient image" >&2; fail=1; }
+
 [ "$fam_atelier_read" = "deny" ] || { echo "erreur: mode famille read /data/atelier/lea/x=$fam_atelier_read (attendu deny)" >&2; fail=1; }
 [ "$fam_username" = "opencode" ] || { echo "erreur: mode famille username=$fam_username (attendu opencode)" >&2; fail=1; }
 [ "$fam_atelier_allow_count" = "0" ] || { echo "erreur: mode famille allow racine /data/atelier/* encore present ($fam_atelier_allow_count)" >&2; fail=1; }
@@ -740,6 +780,8 @@ fi
 [ "$fam_agent_image_read" = "allow" ] || { echo "erreur: mode famille agent read image=$fam_agent_image_read (attendu allow)" >&2; fail=1; }
 [ "$fam_agent_image_glob" = "allow" ] || { echo "erreur: mode famille agent glob image=$fam_agent_image_glob (attendu allow)" >&2; fail=1; }
 [ "$fam_agent_image_edit" = "allow" ] || { echo "erreur: mode famille agent edit image=$fam_agent_image_edit (attendu allow)" >&2; fail=1; }
+[ "$fam_image_route" = "0" ] || { echo "erreur: mode famille route subagent image presente ($fam_image_route)" >&2; fail=1; }
+[ "$fam_agent_image_present" = "0" ] || { echo "erreur: mode famille .agents.image present" >&2; fail=1; }
 [ "$fam_idem_ok" = "1" ] || fail=1
 [ "$fam_plan_disabled" = "true" ] || { echo "erreur: mode famille plan.disabled=$fam_plan_disabled (attendu true)" >&2; fail=1; }
 [ "$fam_explore_disabled" = "true" ] || { echo "erreur: mode famille explore.disabled=$fam_explore_disabled (attendu true)" >&2; fail=1; }

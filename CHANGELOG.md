@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.17.0
+
+- **Main app: dedicated `image` agent for Cloudflare Workers AI (ADR-0081,
+  amending ADR-0079)**: new `opencode_vscode/config/image-agent.json:1-86`
+  (`mode: subagent`, `model: opencode-go/deepseek-v4.1-flash#low`,
+  `steps: 10`, global deny, `read`/`glob`/`edit` only on `images/*` and
+  `/share/opencode/images/*`, one literal `shell` allow
+  `/etc/atelier-image.sh`, explicit denies after the allows, no
+  external_directory/skill/subagent/web/MCP; prompt requires
+  `images/.atelier-image-request.json`, description only, wrapper alone, PNG
+  re-read, no `preview`). Options `image_agent_enabled` (`true` in the
+  read-write app, `false` in read-only and family) plus
+  `atelier_image_token` (`password`) and `atelier_image_account_id` (`str`) in
+  the read-write app (`opencode_vscode/config.yaml:44-46,75-77`), already
+  carried by the family app (`opencode_vscode_famille/config.yaml:35-36,61-62`);
+  only the read-only profile has neither token option
+  (`opencode_vscode_ro/config.yaml:44,73`). `run.sh` reads the option, merges
+  `agents.image`, gates the orchestrator route and converts its shell allow
+  under `hardening_ask_shell` (`opencode_vscode/run.sh:90,507,510,530,545,733,851-853,890`);
+  Dockerfile copies the agent (`opencode_vscode/Dockerfile:158`); the
+  orchestrator grants and routes `image`
+  (`opencode_vscode/config/orchestrator-agent.json:19,58`).
+- **Image wrapper: main-app mode and 20/day quota**: the shared wrapper keeps
+  the family mode unchanged and accepts a real cwd of `/share/opencode`
+  (`opencode_vscode/atelier-image.sh:58-59,108-185`): request in
+  `/share/opencode/images/.atelier-image-request.json`, directory created mode
+  `755` if missing (symlink refused), output `<name>.png` there. The Node
+  script selects **20/day in total** for `/share/opencode/images`
+  (per-account and global caps both 20) and keeps family mode at 8/day per
+  account and 30/day global; the main-mode account key is `images`;
+  `/data/portal` is created mode `700` when missing
+  (`opencode_vscode/atelier-image.mjs:34-38,177-195,222-233,480-518`).
+- Tests: `scripts/test-atelier-image.sh` covers main mode, symlink/cwd
+  refusals, jq/Node parity, the 20/day total vs family 8/30 caps and
+  `/data/portal` creation; new
+  `scripts/test-image-agent.sh` checks the agent, options, `run.sh`,
+  Dockerfile, orchestrator and wrapper markers; `scripts/check-writer-agents.sh:820-919`
+  asserts the `image` policy, option values and integration; `.github/workflows/lint.yml`
+  runs the new test. Docs updated: `docs/adr/0081-main-app-image-agent.md`,
+  `docs/adr/README.md`, `docs/adr/0079-cloudflare-image-generation.md`,
+  `opencode_vscode/DOCS.md`, `opencode_vscode_famille/DOCS.md`, READMEs.
+- App version bumped to 0.17.0 in the three `config.yaml` files and
+  `integrations/opencode_assist/manifest.json`; the four CHANGELOG copies are
+  identical. ADR-0081 is accepted in `docs/adr/README.md`. ADR: 0010, 0046,
+  0079, 0081.
+
 ## 0.16.0
 
 - **Family portal: accumulated draft across assistant messages (ADR-0080,

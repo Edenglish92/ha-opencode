@@ -155,6 +155,7 @@ COPY config/github-writer-agent.json /etc/github-writer-agent.json
 COPY config/docs-checker-agent.json /etc/docs-checker-agent.json
 COPY config/memory-writer-agent.json /etc/memory-writer-agent.json
 COPY config/playwright-agent.json /etc/playwright-agent.json
+COPY config/image-agent.json /etc/image-agent.json
 COPY config/atelier-agent.json /etc/atelier-agent.json
 COPY github-api.sh /etc/github-api.sh
 COPY github-dispatch.sh /etc/github-dispatch.sh

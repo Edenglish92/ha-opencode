@@ -84,6 +84,10 @@ MEMORY_WRITER_AGENT="$(jq -r --argjson d "$MEMORY_WRITER_DEFAULT" 'if .memory_wr
 DOCS_CHECKER_AGENT="$(jq -r 'if .docs_checker_agent_enabled == false then "false" else "true" end' "$OPTIONS")"
 # L'agent de captures n'ecrit rien hors du workspace (wrapper borne) : livre dans les deux profils.
 PLAYWRIGHT_AGENT="$(jq -r 'if .playwright_agent_enabled == false then "false" else "true" end' "$OPTIONS")"
+# L'agent image n'ecrit que dans /share/opencode/images (wrapper borne) : actif
+# seulement si l'option vaut explicitement true (profil rw par config.yaml ;
+# absent = false).
+IMAGE_AGENT="$(jq -r 'if .image_agent_enabled == true then "true" else "false" end' "$OPTIONS")"
 # Chemins sensibles propres a l'installation (fichiers de secrets d'autres
 # add-ons, par exemple) : refuses en lecture et en ecriture. Seuls les chemins
 # absolus sont acceptes ; les autres sont signales et ignores.
@@ -500,9 +504,10 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
    || [ "$MEMORY_WRITER_AGENT" = "true" ] \
    || [ "$DOCS_CHECKER_AGENT" = "true" ] \
    || [ "$PLAYWRIGHT_AGENT" = "true" ] \
+   || [ "$IMAGE_AGENT" = "true" ] \
    || [ "$ATELIER_AGENT" = "true" ] \
    || [ "$HA_WRITE_RULES" = "true" ] \
-   || { [ -f "$CFG" ] && jq -e '.agents.assist // .agents.retrieval // .agents.reviewer // .agents.orchestrator // .agents.coder // .agents["ha-writer"] // .agents["git-writer"] // .agents["github-writer"] // .agents["memory-writer"] // .agents["docs-checker"] // .agents.playwright // .agents.build.disabled // .agents.general.disabled' "$CFG" >/dev/null 2>&1; }; then
+   || { [ -f "$CFG" ] && jq -e '.agents.assist // .agents.retrieval // .agents.reviewer // .agents.orchestrator // .agents.coder // .agents["ha-writer"] // .agents["git-writer"] // .agents["github-writer"] // .agents["memory-writer"] // .agents["docs-checker"] // .agents.playwright // .agents.image // .agents.build.disabled // .agents.general.disabled' "$CFG" >/dev/null 2>&1; }; then
   if jq \
       --arg agent "$DEFAULT_AGENT_OPT" \
       --arg model "$DEFAULT_MODEL_OPT" \
@@ -522,6 +527,7 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
       --argjson memory_writer "$MEMORY_WRITER_AGENT" \
       --argjson docs_checker "$DOCS_CHECKER_AGENT" \
       --argjson playwright "$PLAYWRIGHT_AGENT" \
+      --argjson image "$IMAGE_AGENT" \
       --argjson atelier "$ATELIER_AGENT" \
       --argjson family_mode "$FAMILY_MODE" \
       --argjson builtin_read_only "$BUILTIN_READ_ONLY" \
@@ -536,6 +542,7 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
       --slurpfile memory_writerfile /etc/memory-writer-agent.json \
       --slurpfile docs_checkerfile /etc/docs-checker-agent.json \
       --slurpfile playwrightfile /etc/playwright-agent.json \
+      --slurpfile imagefile /etc/image-agent.json \
       --slurpfile atelierfile /etc/atelier-agent.json '
         # BEGIN JQ PROGRAM
         def items($v): ($v // []) | if type == "array" then .[] else empty end;
@@ -723,6 +730,7 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
             or (.resource == "memory-writer" and $memory_writer)
             or (.resource == "docs-checker" and $docs_checker)
             or (.resource == "playwright" and $playwright)
+            or (.resource == "image" and $image)
             or (.resource == "atelier" and $atelier and $family_mode)
           ) ];
 
@@ -840,6 +848,9 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
          | (if $playwright and ($playwrightfile | length) > 0 then
              .agents.playwright = $playwrightfile[0]
            else del(.agents.playwright) end)
+         | (if $image and ($imagefile | length) > 0 then
+             .agents.image = $imagefile[0]
+           else del(.agents.image) end)
          | (if $family_mode then
              (if $atelier and ($atelierfile | length) > 0 then
                 .agents.atelier = $atelierfile[0]
@@ -863,9 +874,9 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
            else . end)
         # Le ask global (permissions racine) couvre plan/build et les agents sans
         # regle shell. Pour orchestrator, coder, git-writer, github-writer,
-        # memory-writer et playwright, seuls agents a declarer leur propre allow
-        # shell, l option convertit ces allow en ask sur place : les deny restent
-        # et gagnent. Le
+        # memory-writer, playwright et image, seuls agents a declarer leur propre
+        # allow shell, l option convertit ces allow en ask sur place : les deny
+        # restent et gagnent. Le
         # shell * ask racine reste quand l option repasse a false ; la conversion
         # est reevaluee a chaque demarrage et disparait avec l option (definitions
         # reecrites depuis l image). Les agents utilisateur ne sont pas modifies.
@@ -876,6 +887,7 @@ if [ -n "$DEFAULT_AGENT_OPT$DEFAULT_MODEL_OPT" ] \
              | (if (.agents["github-writer"] // null) != null then .agents["github-writer"] |= with_ask_shell(.) else . end)
              | (if (.agents["memory-writer"] // null) != null then .agents["memory-writer"] |= with_ask_shell(.) else . end)
              | (if (.agents.playwright // null) != null then .agents.playwright |= with_ask_shell(.) else . end)
+             | (if (.agents.image // null) != null then .agents.image |= with_ask_shell(.) else . end)
              | (if $family_mode and (.agents.atelier // null) != null then .agents.atelier |= with_ask_shell(.) else . end)
            else . end)
         | (if (.agents // {}) == {} then del(.agents) else . end)
@@ -939,14 +951,16 @@ if [ "$FAMILY_MODE" != "true" ] && [ "$SEED_AGENTS_MD" = "true" ] && [ ! -f /sha
 - Pour une relecture adversariale, utilise le sous-agent `reviewer` sur un corpus
   fixe ; il juge, il n'execute pas les tests.
 - Les agents `orchestrator`, `coder`, `ha-writer`, `git-writer`,
-  `github-writer`, `docs-checker` et `playwright` sont fournis par l'app :
+  `github-writer`, `docs-checker`, `playwright` et `image` sont fournis par l'app :
   l'orchestrator route, le coder ecrit, le ha-writer appelle un service
   approuve, le git-writer committe et pousse une branche, le github-writer
   passe par `/etc/github-api.sh` (dry-run d'abord), le docs-checker verifie la
   doc avant le reviewer, le playwright produit les captures visuelles locales
   via `/etc/playwright-capture.sh` (deck, page HTML/SVG/image, PDF, PPTX/ODP ;
   `page`/`pdf`/`office` ecrivent dans `/share/opencode/captures/`, `deck` dans
-  `presentations/cyber-2026-12/shots/` ; options bornees, jamais `/config`).
+  `presentations/cyber-2026-12/shots/` ; options bornees, jamais `/config`),
+  et l'image genere une image via `/etc/atelier-image.sh` a partir d'une
+  description seule, dans `/share/opencode/images/` (quota 20/jour).
   Pour utiliser l'orchestrator par defaut : option `default_agent: orchestrator`.
 - `/share/opencode` = espace de travail, `/config` = configuration Home Assistant,
   `/data` = etat prive de l'app.
