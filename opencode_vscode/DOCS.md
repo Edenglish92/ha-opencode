@@ -96,7 +96,7 @@ configuration also carries the root key `username: "opencode"`
 The `opencode_assist` component sends `Accept: application/json` on its calls
 (`integrations/opencode_assist/api.py:166-173`,
 `integrations/opencode_assist/config_flow.py:48-53`), as does the family portal
-on its outgoing OpenCode requests (`opencode_vscode/family-portal.mjs:2312-2336`);
+on its outgoing OpenCode requests (`opencode_vscode/family-portal.mjs:2685`);
 both are OpenCode 2.6.x requirements (ADR-0051). The family portal UI itself
 (documented in [opencode_vscode_famille/DOCS.md](../opencode_vscode_famille/DOCS.md))
 ships the 0.14.2 accessibility/layout polish (44 px mobile targets, `theme.js`
@@ -112,20 +112,20 @@ contained mobile theme panel, truncated status text and service worker
 (`Ma galerie` for `/app/files`, `Fichiers des comptes` for `/admin/files`,
 current page rendered as a non-clickable `span.nav-current[aria-current="page"]`
 only on the exact `/app`, `/app/files`, `/admin` and `/admin/files` pages,
-redundant `/admin` files link removed; `opencode_vscode/family-portal.mjs:895-949,1453,1503,1532,1556`),
+redundant `/admin` files link removed; `opencode_vscode/family-portal.mjs:1255-1272,1460,1534,1711,1809,1863,1892,1916`),
 stretch the thread rename/delete actions to the full thread-item height
 (`opencode_vscode/family-portal/app.css:734-756`), and add type filter and
 sorting controls to `Ma galerie` (ADR-0067). The 0.14.5 addition embeds an
 integrated viewer in `Ma galerie` (`#viewer-dialog`, hidden modal with backdrop,
 `#viewer-close`, `#viewer-body`, `#viewer-meta`, `#viewer-position`,
 `#viewer-prev`/`#viewer-next`/`#viewer-download`;
-`opencode_vscode/family-portal.mjs:1221-1239`): a plain left click on `.file-name`
+`opencode_vscode/family-portal.mjs:1581-1599`): a plain left click on `.file-name`
 or the preview link `.file-preview-link` (wrapping the `<img>`) opens raster
 images directly in `<img>`, SVG fetched same-origin and shown as
 `data:image/svg+xml;charset=utf-8,…` in `<img>` (1 MiB cap, 401 → `/login`),
 HTML fetched same-origin in a `sandbox="allow-same-origin"` iframe without
 `allow-scripts` (portal CSP grants `frame-src 'self'` and
-`font-src 'self' data:`, `opencode_vscode/family-portal.mjs:97-101`) and with a
+`font-src 'self' data:`, `opencode_vscode/family-portal.mjs:103-107`) and with a
 `DOMParser`-injected CSP (`default-src 'none'; img-src 'self' data:; style-src
 'self' 'unsafe-inline'; font-src 'self' data:; navigate-to 'none'; base-uri
 'none'; form-action 'none'`, `<base>`/meta refresh removed, click/auxclick on
@@ -139,14 +139,14 @@ targets (`opencode_vscode/family-portal/app.js:190-366,532-1807`,
 `opencode_vscode/family-portal/app.css:1655-1908`); `/admin/files` gains the
 same Type/Sort controls, selection and deletion in 0.14.6 (ADR-0069), and the
 suite has 108 green tests (7 new in 0.14.6: 2 route tests at
-`scripts/test-family-portal.mjs:2108-2277,2283-2438` and 5 UI tests at
-`:11409-12399`; earlier 0.14.5 tests at `:9692-11088`; ADR-0068). The 0.14.6 addition adds selection and deletion to `Ma galerie`
+`scripts/test-family-portal.mjs:2112-2281,2287-2442` and 5 UI tests at
+`:11938-12928`; earlier 0.14.5 tests at `:10221-11617`; ADR-0068). The 0.14.6 addition adds selection and deletion to `Ma galerie`
 (`.file-select`, `#gallery-select-all`, `#gallery-delete-selected`,
 `#gallery-delete-dialog`; `POST /api/me/files/delete`) and the same Type/Sort
 controls, multi-account selection and deletion to `/admin/files`
 (`#admin-files-*`, `POST /api/admin/files/delete`), with confirmation modal,
 `inert` background, focus restoration to an attached trigger or a stable
-neighbour (`opencode_vscode/family-portal.mjs:1199-1220,1312-1400,2540-2568,2819-2954`,
+neighbour (`opencode_vscode/family-portal.mjs:1559-1580,1736-1757,3244-3271,3273-3315`,
 `opencode_vscode/family-portal/app.js:532-1807`, `opencode_vscode/family-portal/app.css:1693-1776`,
 ADR-0069).
 

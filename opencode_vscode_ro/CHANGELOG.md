@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.18.0
+
+- **Family portal: per-turn draft accumulator (ADR-0082, amending ADR-0080)**:
+  the read window stays bounded at `DRAFT_READ_LIMIT = 10`
+  (`opencode_vscode/family-portal.mjs:49`, URL at `:3624`) with the same 2 s
+  cache, in-flight sharing, late-response guard and `busy && promptAccepted`
+  gate, but `fetchThreadActivity` (`:3607-3676`) now keeps a per-session
+  accumulator map (`draftAccumulators`, `:2287`, capped at 256 sessions,
+  `:901,3650-3663`). The pure `accumulateDraftFromMessages`
+  (`:1099-1200`, helpers `:900-1092`) keys the turn on the last `user`
+  message (`id`/`info.id`, else role + text with an occurrence index when
+  identical user messages coexist), keeps the current key when the window
+  slides past the user message with overlap, resets on a new key, a nascent
+  turn (no assistant after the user), a repeated fallback user key without
+  assistant overlap, an `idle` boundary in the window, or a window without
+  user whose assistant messages overlap none of the stored entries. Assistant messages are merged in
+  chronological order (identity by `id`/`info.id`, else a distinct fallback
+  key per message; growing text updated in place without duplication;
+  messages without text keep their position and complete in place). Stored
+  memory is bounded to `DRAFT_MAX_ENTRIES = 80` entries (oldest dropped) and
+  12 000 characters of stored text (prefix, `DRAFT_MAX_CHARS`, `:46`); the
+  draft joins the texts, trims and caps at 12 000 characters. A newer `idle`
+  marker or no assistant text yields `null`; the map is purged with the
+  session mapping (`clearThreadSessionMapping`, `:3526-3538`;
+  `deleteOpencodeSessionBestEffort`, `:3559-3570`). UI unchanged; tests cover
+  window overflow, new-turn reset (same-text fallback, nascent turn, `idle`
+  boundary, no-overlap window), growing text, no-id assistant messages and
+  empty entries completed later, the entry/text caps, session isolation and
+  purge.
+- **Docs**: ADR-0082 accepted and ADR-0080 updated, `docs/adr/README.md`,
+  `opencode_vscode_famille/DOCS.md` live-draft section and line references
+  re-based. ADR: 0075, 0080, 0082.
+- App version bumped to 0.18.0 in the three `config.yaml` files and
+  `integrations/opencode_assist/manifest.json`; the four CHANGELOG copies are
+  identical. ADR-0082 is accepted in `docs/adr/README.md`.
+
 ## 0.17.0
 
 - **Main app: dedicated `image` agent for Cloudflare Workers AI (ADR-0081,

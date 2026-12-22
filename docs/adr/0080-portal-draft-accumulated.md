@@ -37,9 +37,9 @@ did show the intermediate texts again.
   no assistant text exists yet in the turn or when a newer `idle` marker ends
   the turn.
 - The `message?order=desc&limit=3` read of `fetchThreadActivity`
-  (`:3297-3342`) uses `DRAFT_READ_LIMIT = 10` (`:49`) at `:3312`, so a long
+  (`:3607-3676`) uses `DRAFT_READ_LIMIT = 10` (`:49`) at `:3624`, so a long
   multi-step turn is covered. The existing cache, `inFlight` sharing,
-  late-response guard (`:3299-3301,3324-3332`), 2 s TTL and
+  late-response guard (`:3609-3611,3641-3649`), 2 s TTL and
   `busy && promptAccepted` gate are unchanged.
 - The UI does not change: same provisional `.msg-draft` bubble
   (`opencode_vscode/family-portal/app.js:2455-2489`, updated from

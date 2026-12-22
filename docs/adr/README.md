@@ -117,3 +117,4 @@ Four digits, assigned at creation, never reused. No file is deleted.
 | [0079](0079-cloudflare-image-generation.md) | Atelier: image generation through Cloudflare Workers AI | accepted | 2026-12-21 |
 | [0080](0080-portal-draft-accumulated.md) | Family portal: accumulate draft text across assistant messages of the turn (amends ADR-0075) | accepted | 2026-12-21 |
 | [0081](0081-main-app-image-agent.md) | Main app: dedicated `image` agent for Cloudflare Workers AI image generation (amends ADR-0079) | accepted | 2026-12-21 |
+| [0082](0082-portal-draft-turn-accumulator.md) | Family portal: per-turn draft accumulator surviving read-window overflow (amends ADR-0080) | accepted | 2026-12-22 |
