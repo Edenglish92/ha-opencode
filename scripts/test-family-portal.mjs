@@ -19,6 +19,9 @@ import {
   totpCode,
   deriveActivityFromMessages,
   deriveDraftFromMessages,
+  accumulateDraftFromMessages,
+  DRAFT_MAX_ENTRIES,
+  DRAFT_READ_LIMIT,
   DEFAULT_ACTIVITY_TIMEOUT_MS,
   DEFAULT_ACTIVITY_CACHE_MS,
   DEFAULT_TASK_TIMEOUT_MS,
@@ -7539,6 +7542,389 @@ test('brouillon : deriveDraftFromMessages extrait le texte assistant en cours', 
     }),
     null,
   );
+});
+
+test('brouillon : accumulateur par tour conserve le texte hors fenetre, repart au nouveau tour et plafonne', () => {
+  const user1 = { type: 'user', id: 'u1', content: [{ type: 'text', text: 'Fais un site' }] };
+  const text1 = {
+    type: 'assistant',
+    id: 'a1',
+    content: [{ type: 'text', text: 'Je commence par le plan' }],
+  };
+  const tool1 = {
+    type: 'assistant',
+    id: 'tool-1',
+    content: [{ type: 'reasoning', text: 'outil' }],
+  };
+  // tool1 est plus recent que text1 : il reste dans la fenetre glissee
+  // suivante et sert de recouvrement quand text1 en sort.
+  let res = accumulateDraftFromMessages({ data: [tool1, text1, user1] });
+  assert.equal(res.draft, 'Je commence par le plan');
+  let state = res.state;
+
+  // La fenetre glisse : 10 messages plus recents sans texte ni user, le
+  // message texte initial est sorti de la fenetre mais reste accumule.
+  const newerTools = Array.from({ length: 9 }, (_, i) => ({
+    type: 'assistant',
+    id: `tool-${i + 2}`,
+    content: [{ type: 'reasoning', text: 'etape outil' }],
+  }));
+  res = accumulateDraftFromMessages({ data: [...newerTools, tool1] }, state);
+  assert.equal(res.draft, 'Je commence par le plan');
+  state = res.state;
+
+  // Un texte assistant ulterieur du meme tour s'ajoute a la suite.
+  const textLate = {
+    type: 'assistant',
+    id: 'a2',
+    content: [{ type: 'text', text: 'Le site est pret' }],
+  };
+  res = accumulateDraftFromMessages(
+    { data: [textLate, newerTools[0], newerTools[1]] },
+    state,
+  );
+  assert.equal(res.draft, 'Je commence par le plan\nLe site est pret');
+  state = res.state;
+
+  // Nouveau message user (forme info.id/info.role) : remise a zero.
+  const user2 = {
+    info: { id: 'u2', role: 'user' },
+    parts: [{ type: 'text', text: 'Autre demande' }],
+  };
+  res = accumulateDraftFromMessages({ data: [user2, textLate] }, state);
+  assert.equal(res.draft, null, 'nouveau tour sans assistant : aucun ancien texte');
+  state = res.state;
+  const text2 = {
+    info: { id: 'a4', role: 'assistant' },
+    parts: [{ type: 'text', text: 'Nouveau tour' }],
+  };
+  res = accumulateDraftFromMessages({ data: [text2, user2] }, state);
+  assert.equal(res.draft, 'Nouveau tour');
+  state = res.state;
+
+  // Un message dont le texte grandit (meme id) est mis a jour sans doublon.
+  const grown = {
+    info: { id: 'a4', role: 'assistant' },
+    parts: [{ type: 'text', text: 'Nouveau tour developpe' }],
+  };
+  res = accumulateDraftFromMessages({ data: [grown, user2] }, state);
+  assert.equal(res.draft, 'Nouveau tour developpe');
+  state = res.state;
+  assert.equal(
+    res.state.entries.filter((entry) => entry.key === 'id:a4').length,
+    1,
+    'aucune duplication du message assistant',
+  );
+
+  // Repli sans id : role + texte user, et croissance par prefixe sans doublon.
+  const userNoId = { type: 'user', content: [{ type: 'text', text: 'Sans id' }] };
+  const m1 = { type: 'assistant', content: [{ type: 'text', text: 'Debut' }] };
+  let fb = accumulateDraftFromMessages({ data: [m1, userNoId] });
+  assert.equal(fb.draft, 'Debut');
+  const m2 = { type: 'assistant', content: [{ type: 'text', text: 'Debut et suite' }] };
+  fb = accumulateDraftFromMessages({ data: [m2, userNoId] }, fb.state);
+  assert.equal(fb.draft, 'Debut et suite');
+  assert.equal(fb.state.entries.length, 1, 'croissance sans id : une seule entree');
+
+  // null avant tout texte assistant ; un message assistant sans texte n'ajoute rien.
+  const user3 = { type: 'user', id: 'u3', content: [{ type: 'text', text: 'Rien' }] };
+  res = accumulateDraftFromMessages({
+    data: [
+      { type: 'assistant', id: 'empty', content: [{ type: 'reasoning', text: 'x' }] },
+      user3,
+    ],
+  });
+  assert.equal(res.draft, null);
+
+  // Plafond de 12 000 caracteres sur les textes accumules.
+  const user4 = { type: 'user', id: 'u4', content: [{ type: 'text', text: 'Long' }] };
+  const long1 = {
+    type: 'assistant',
+    id: 'long1',
+    content: [{ type: 'text', text: 'x'.repeat(8000) }],
+  };
+  const long2 = {
+    type: 'assistant',
+    id: 'long2',
+    content: [{ type: 'text', text: 'y'.repeat(8000) }],
+  };
+  res = accumulateDraftFromMessages({ data: [long2, long1, user4] });
+  assert.equal(res.draft.length, 12000);
+  assert.ok(res.draft.startsWith('x'.repeat(8000)));
+  assert.ok(/^y+$/.test(res.draft.slice(8001)));
+
+  // Isolation par session : deux etats distincts ne partagent pas leurs textes.
+  const sessionAMessage = {
+    type: 'assistant',
+    id: 'a-sess',
+    content: [{ type: 'text', text: 'Session A' }],
+  };
+  const sessionA = accumulateDraftFromMessages({
+    data: [sessionAMessage, { type: 'user', id: 'u-sess-a', content: [{ type: 'text', text: 'A' }] }],
+  });
+  const sessionB = accumulateDraftFromMessages({
+    data: [
+      { type: 'assistant', id: 'b-sess', content: [{ type: 'text', text: 'Session B' }] },
+      { type: 'user', id: 'u-sess-b', content: [{ type: 'text', text: 'B' }] },
+    ],
+  });
+  assert.equal(sessionA.draft, 'Session A');
+  assert.equal(sessionB.draft, 'Session B');
+  const sessionAUpdate = accumulateDraftFromMessages(
+    {
+      data: [
+        { type: 'assistant', id: 'tool-x', content: [{ type: 'reasoning', text: 'x' }] },
+        sessionAMessage,
+      ],
+    },
+    sessionA.state,
+  );
+  assert.equal(sessionAUpdate.draft, 'Session A');
+  assert.equal(sessionB.draft, 'Session B');
+
+  // Un idle plus recent que tout assistant termine le tour : null.
+  res = accumulateDraftFromMessages(
+    { data: [{ type: 'idle' }, text1] },
+    { turnKey: 'id:u1', entries: [{ key: 'id:a1', text: 'Ancien', explicit: true }] },
+  );
+  assert.equal(res.draft, null);
+  assert.equal(res.state, null);
+});
+
+test('brouillon : accumulateur borne entrees et texte stocke, garde les messages sans id et leur ordre', () => {
+  assert.ok(DRAFT_MAX_ENTRIES >= 60 && DRAFT_MAX_ENTRIES <= 80);
+  const messages = Array.from({ length: 95 }, (_, i) => ({
+    type: 'assistant',
+    id: `m-${i}`,
+    content: [{ type: 'text', text: `msg ${i}` }],
+  }));
+  const user = { type: 'user', id: 'u-cap', content: [{ type: 'text', text: 'Beaucoup' }] };
+  let res = accumulateDraftFromMessages({ data: [...messages.slice().reverse(), user] });
+  assert.equal(res.state.entries.length, DRAFT_MAX_ENTRIES);
+  assert.equal(res.state.entries[0].key, 'id:m-15', 'les plus anciennes entrees sont retirees');
+  assert.equal(res.state.entries[res.state.entries.length - 1].key, 'id:m-94');
+
+  const longMessages = [0, 1, 2].map((i) => ({
+    type: 'assistant',
+    id: `long-${i}`,
+    content: [{ type: 'text', text: String.fromCharCode(97 + i).repeat(8000) }],
+  }));
+  res = accumulateDraftFromMessages({
+    data: [...longMessages.slice().reverse(), { type: 'user', id: 'u-long', content: [{ type: 'text', text: 'Long' }] }],
+  });
+  const storedText = res.state.entries.reduce((sum, entry) => sum + entry.text.length, 0);
+  assert.ok(storedText <= 12000, `texte stocke borne : ${storedText}`);
+  assert.equal(res.draft.length, 12000);
+
+  // Deux messages assistant sans id et de meme texte restent deux entrees
+  // distinctes, dans l ordre.
+  const sameUser = { type: 'user', content: [{ type: 'text', text: 'Deux messages' }] };
+  const dup1 = { type: 'assistant', content: [{ type: 'text', text: 'Meme' }] };
+  const dup2 = { type: 'assistant', content: [{ type: 'text', text: 'Meme' }] };
+  res = accumulateDraftFromMessages({ data: [dup2, dup1, sameUser] });
+  assert.equal(res.draft, 'Meme\nMeme');
+  assert.equal(res.state.entries.length, 2);
+  assert.equal(new Set(res.state.entries.map((entry) => entry.key)).size, 2);
+
+  // Un message outil sans texte ni id conserve sa position ; son texte
+  // complete plus tard met a jour la meme entree, a la meme place.
+  const toolUser = { type: 'user', id: 'u-tool', content: [{ type: 'text', text: 'Outil' }] };
+  const toolEmpty = {
+    type: 'assistant',
+    content: [{ type: 'reasoning', text: 'x' }],
+  };
+  const second = {
+    type: 'assistant',
+    content: [{ type: 'text', text: 'Deuxieme' }],
+  };
+  res = accumulateDraftFromMessages({ data: [second, toolEmpty, toolUser] });
+  assert.equal(res.draft, 'Deuxieme');
+  assert.equal(res.state.entries.length, 2);
+  const toolFilled = {
+    type: 'assistant',
+    content: [{ type: 'text', text: 'Premier' }],
+  };
+  res = accumulateDraftFromMessages({ data: [second, toolFilled, toolUser] }, res.state);
+  assert.equal(res.draft, 'Premier\nDeuxieme');
+  assert.equal(res.state.entries.length, 2);
+});
+
+test('brouillon : nouveau tour sans id, tour naissant, frontiere idle et reset sans recouvrement', () => {
+  const sameText = 'Encore';
+  const oldAssistant = { type: 'assistant', id: 'old-a', content: [{ type: 'text', text: 'Ancien' }] };
+  const oldUser = { type: 'user', content: [{ type: 'text', text: sameText }] };
+  let res = accumulateDraftFromMessages({ data: [oldAssistant, oldUser] });
+  assert.equal(res.draft, 'Ancien');
+  assert.equal(res.state.turnKey, 'fallback:user:Encore#1');
+  let state = res.state;
+
+  // Nouveau tour rapide, meme texte user sans id et assistant deja present :
+  // aucun recouvrement avec l ancien assistant memorise -> reset.
+  const fastNewAssistant = {
+    type: 'assistant',
+    id: 'fast-new',
+    content: [{ type: 'text', text: 'Tour rapide' }],
+  };
+  const fastUser = { type: 'user', content: [{ type: 'text', text: sameText }] };
+  res = accumulateDraftFromMessages({ data: [fastNewAssistant, fastUser] }, state);
+  assert.equal(res.draft, 'Tour rapide', 'nouveau tour rapide sans id : reset');
+  state = res.state;
+
+  // Tour naissant sans id, meme texte user, aucun assistant apres le user :
+  // reset malgre la cle identique.
+  res = accumulateDraftFromMessages({ data: [oldUser] }, state);
+  assert.equal(res.draft, null, 'tour naissant meme texte sans id : reset');
+  state = res.state;
+
+  // Deux messages user identiques sans id coexistent : cles distinctes et
+  // nouveau tour detecte.
+  const newUser = { type: 'user', content: [{ type: 'text', text: sameText }] };
+  const newAssistant = { type: 'assistant', id: 'new-a', content: [{ type: 'text', text: 'Nouveau' }] };
+  res = accumulateDraftFromMessages(
+    { data: [newAssistant, newUser, oldAssistant, oldUser] },
+    state,
+  );
+  assert.equal(res.draft, 'Nouveau');
+  assert.equal(res.state.turnKey, 'fallback:user:Encore#2');
+
+  // Un idle dans la fenetre est une frontiere : seuls les assistants plus
+  // recents sont conserves, l ancien etat n est jamais fusionne.
+  state = accumulateDraftFromMessages({
+    data: [
+      { type: 'assistant', id: 'pre-idle', content: [{ type: 'text', text: 'Avant' }] },
+      oldUser,
+    ],
+  }).state;
+  const afterIdle = {
+    type: 'assistant',
+    id: 'post-idle',
+    content: [{ type: 'text', text: 'Apres' }],
+  };
+  res = accumulateDraftFromMessages(
+    { data: [afterIdle, { type: 'idle' }, { type: 'assistant', id: 'before-idle', content: [{ type: 'text', text: 'Avant' }] }] },
+    state,
+  );
+  assert.equal(res.draft, 'Apres');
+
+  // Fenetre sans user et sans aucun recouvrement avec l etat memorise :
+  // nouveau tour, reset.
+  state = accumulateDraftFromMessages({
+    data: [
+      { type: 'assistant', id: 'memo', content: [{ type: 'text', text: 'Memoire' }] },
+      oldUser,
+    ],
+  }).state;
+  res = accumulateDraftFromMessages(
+    { data: [{ type: 'assistant', id: 'autre', content: [{ type: 'text', text: 'Autre' }] }] },
+    state,
+  );
+  assert.equal(res.draft, 'Autre', 'fenetre sans user sans recouvrement : reset');
+
+  // Fenetre glissee normale sans user mais avec recouvrement : conserve.
+  const memoMessage = { type: 'assistant', id: 'memo', content: [{ type: 'text', text: 'Memoire' }] };
+  res = accumulateDraftFromMessages(
+    {
+      data: [
+        { type: 'assistant', id: 'suite', content: [{ type: 'text', text: 'Suite' }] },
+        memoMessage,
+      ],
+    },
+    state,
+  );
+  assert.equal(res.draft, 'Memoire\nSuite');
+});
+
+test('brouillon : fenetre glissee conserve le draft via les endpoints et purge statique', async () => {
+  const portalText = fs.readFileSync(
+    new URL('../opencode_vscode/family-portal.mjs', import.meta.url),
+    'utf8',
+  );
+  assert.equal(DRAFT_READ_LIMIT, 10);
+  assert.match(portalText, /const draftAccumulators = new Map\(\);/);
+  assert.match(portalText, /DRAFT_ACCUMULATOR_MAX_SESSIONS = 256/);
+  assert.match(
+    portalText,
+    /activityCache\.delete\(id\);\s*activityInFlight\.delete\(id\);\s*draftAccumulators\.delete\(id\);/,
+  );
+  assert.match(
+    portalText,
+    /activityCache\.delete\(sessionId\);\s*activityInFlight\.delete\(sessionId\);\s*draftAccumulators\.delete\(sessionId\);/,
+  );
+  assert.match(portalText, /draftAccumulators\.(get|set)\(sessionId/);
+
+  const harness = await startPortal({
+    portal: { taskTimeoutMs: 5000, activityCacheMs: 30 },
+  });
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const thread = (await createThread(lea)).data.thread;
+
+    let currentWindow = [
+      {
+        type: 'assistant',
+        id: 'keep-1',
+        content: [{ type: 'reasoning', text: 'outil de recouvrement' }],
+      },
+      {
+        type: 'assistant',
+        id: 'a1',
+        content: [{ type: 'text', text: 'Texte initial du tour' }],
+      },
+      { type: 'user', id: 'u1', content: [{ type: 'text', text: 'Question longue' }] },
+    ];
+    harness.fake.messageData = () => currentWindow;
+    let releaseWait;
+    harness.fake.waitGate = new Promise((resolve) => {
+      releaseWait = resolve;
+    });
+    assert.equal((await sendThreadMessage(lea, thread.id, 'Question longue')).status, 202);
+    const first = await waitForThreadState(
+      lea,
+      thread.id,
+      (state) => state.busy === true && state.draft === 'Texte initial du tour',
+      4000,
+    );
+    assert.equal(first.draft, 'Texte initial du tour');
+
+    // Fenetre de 10 messages plus recents : le message texte est sorti,
+    // keep-1 (plus recent que lui) reste en tete de fenetre.
+    const newerIntegrationTools = Array.from({ length: 9 }, (_, i) => ({
+      type: 'assistant',
+      id: `tool-${i + 10}`,
+      content: [{ type: 'reasoning', text: 'outil' }],
+    }));
+    currentWindow = [
+      ...newerIntegrationTools,
+      {
+        type: 'assistant',
+        id: 'keep-1',
+        content: [{ type: 'reasoning', text: 'outil de recouvrement' }],
+      },
+    ];
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const overflow = await getThreadState(lea, thread.id);
+    assert.equal(overflow.status, 200);
+    assert.equal(overflow.data.draft, 'Texte initial du tour');
+
+    // Nouveau message user dans la fenetre : le tour repart de zero.
+    currentWindow = [
+      { type: 'user', id: 'u2', content: [{ type: 'text', text: 'Nouveau tour' }] },
+      { type: 'assistant', id: 'a1', content: [{ type: 'text', text: 'Texte initial du tour' }] },
+    ];
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const reset = await getThreadState(lea, thread.id);
+    assert.equal(reset.data.draft, null, 'nouveau tour : aucun texte du tour precedent');
+
+    releaseWait();
+    harness.fake.waitGate = null;
+    await waitForThreadState(lea, thread.id, (state) => !state.busy, 5000);
+  } finally {
+    await harness.close();
+  }
 });
 
 test('activite : web search/fetch, lectures, ecritures, glob et outils inconnus', () => {

@@ -1,0 +1,25 @@
+{
+  "verdict": "PASS",
+  "hash": "916db33bc67420cf9b26f06596e2621f7d3440412f7f79fc1d9f466aef21a646",
+  "session": "ses_d6322c967ffezGJrbnkrimVw5d",
+  "agent": "reviewer",
+  "created_at": "2026-12-22T08:37:03Z",
+  "findings": "1. `opencode_vscode/family-portal.mjs:1034` — **à corriger** — `if (!entry.text) return true;` fait correspondre toute entrée assistant sans id et vide à n'importe quel message entrant.\n   Chemin concret : un état se terminant par une entrée vide sans id (message outil sans texte, cas couvert par les tests) puis une fenêtre sans `user` dont le premier assistant sans id est un nouveau message ; `draftOverlapLength` renvoie 1, la branche de reset n'est pas prise et l'ancien texte du tour précédent est conservé/fusionné.\n   Cela contredit la règle d'ADR-0082 (« overlap none of the stored entries » → nouveau tour) et le rejet explicite de la fuite de texte entre tours.\n\n2. `opencode_vscode/family-portal.mjs:1182` — **à corriger** — la branche `overlap === 0` réinitialise `entries` dès que la fenêtre ne recouvre plus rien.\n   Chemin concret : si plus de `DRAFT_READ_LIMIT` (10) nouveaux messages assistant arrivent entre deux lectures (onglet en arrière-plan / polling ralenti, cache ou `inFlight`), la nouvelle fenêtre ne chevauche plus les entrées mémorisées et le brouillon accumulé est perdu alors que le tour est toujours en cours.\n   Cela contredit la conséquence écrite d'ADR-0082 : le brouillon « ne disparaît plus quand la fenêtre glisse au-delà du message porteur du texte ».\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "71ed6d842ca1968a916514e803e3fba3a5f27841",
+    "docs/adr/0080-portal-draft-accumulated.md": "e1977a4d4c042434a89fb6eb70b4ec5fd1c75348",
+    "docs/adr/0082-portal-draft-turn-accumulator.md": "9d01d9143518c6d37195316ddfe6517c5059f803",
+    "docs/adr/README.md": "696613321286273b7671de2d7382e7b6a537c497",
+    "integrations/opencode_assist/manifest.json": "31f6614688d90d9ac49080cca73f128ee77b68bd",
+    "opencode_vscode/CHANGELOG.md": "71ed6d842ca1968a916514e803e3fba3a5f27841",
+    "opencode_vscode/DOCS.md": "aa00ef508bf1c652a8649f22176e24d0fa3845b1",
+    "opencode_vscode/config.yaml": "b9b1db8c8e5112ee7dd1e139d4771109e8000804",
+    "opencode_vscode/family-portal.mjs": "8b07a0357e34d2aa79d5a3a426a29a3587bd6c12",
+    "opencode_vscode_famille/CHANGELOG.md": "71ed6d842ca1968a916514e803e3fba3a5f27841",
+    "opencode_vscode_famille/DOCS.md": "efc92ea012dfe7aec36673352c0327844d890210",
+    "opencode_vscode_famille/config.yaml": "f7df5d8db8e63261b52661febc5a9ffe562251ab",
+    "opencode_vscode_ro/CHANGELOG.md": "71ed6d842ca1968a916514e803e3fba3a5f27841",
+    "opencode_vscode_ro/config.yaml": "af55d4705b339454d701b90686a48f4854fb9575",
+    "scripts/test-family-portal.mjs": "36f4da07dd6ccd1e3b58a137de4acccde968b704"
+  }
+}

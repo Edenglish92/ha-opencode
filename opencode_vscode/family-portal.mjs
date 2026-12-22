@@ -46,7 +46,7 @@ const ACTIVITY_DETAIL_MAX_CHARS = 60;
 const DRAFT_MAX_CHARS = 12000;
 // Le brouillon cumule les messages assistant du tour (etapes multi-outils) :
 // la lecture partagee couvre plusieurs messages, pas seulement le dernier.
-const DRAFT_READ_LIMIT = 10;
+export const DRAFT_READ_LIMIT = 10;
 // Attente d'un tour OpenCode : le long-poll /wait est decoupe en tranches
 // sous le headersTimeout par defaut de Node/undici (300 s), sinon fetch
 // rejette avant la fin d'un tour long et le fil est classe injoignable.
@@ -890,6 +890,313 @@ export function deriveActivityFromMessages(data) {
     if (part.type === 'text') return 'Rédaction de la réponse…';
   }
   return null;
+}
+
+// --- Accumulateur de brouillon par tour (ADR-0082) -----------------------
+// La fenetre lue reste bornee par DRAFT_READ_LIMIT : sur un tour tres long,
+// le message qui portait le texte sort de la fenetre. L'accumulateur garde,
+// par session, les textes des messages assistant du tour courant.
+
+export const DRAFT_MAX_ENTRIES = 80;
+const DRAFT_ACCUMULATOR_MAX_SESSIONS = 256;
+
+function draftRawMessages(data) {
+  return Array.isArray(data)
+    ? data
+    : Array.isArray(data?.data)
+      ? data.data
+      : Array.isArray(data?.messages)
+        ? data.messages
+        : [];
+}
+
+function draftMessageRole(message) {
+  return message && typeof message === 'object'
+    ? (message.role ?? message.type ?? message.info?.role)
+    : null;
+}
+
+function draftMessageId(message) {
+  if (!message || typeof message !== 'object') return null;
+  for (const value of [message.id, message.info?.id]) {
+    if (typeof value === 'string' && value) return value;
+    if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  }
+  return null;
+}
+
+function draftMessageText(message) {
+  if (!message || typeof message !== 'object') return '';
+  const parts = Array.isArray(message.content)
+    ? message.content
+    : Array.isArray(message.parts)
+      ? message.parts
+      : null;
+  if (parts) {
+    const chunks = [];
+    for (const part of parts) {
+      if (!part || typeof part !== 'object') continue;
+      if (part.type !== 'text') continue;
+      if (typeof part.text !== 'string') continue;
+      chunks.push(part.text);
+    }
+    if (chunks.length > 0) return chunks.join('\n');
+  }
+  return typeof message.text === 'string' ? message.text : '';
+}
+
+function draftUserKeysInWindow(raw) {
+  const occurrences = new Map();
+  const keys = new Map();
+  // Ordre chronologique (plus ancien au plus recent) : deux messages user
+  // identiques sans id recoivent des cles distinctes (#1, #2).
+  for (let i = raw.length - 1; i >= 0; i -= 1) {
+    const message = raw[i];
+    if (!message || typeof message !== 'object') continue;
+    if (draftMessageRole(message) !== 'user') continue;
+    const id = draftMessageId(message);
+    if (id !== null) {
+      keys.set(message, `id:${id}`);
+      continue;
+    }
+    const text = draftMessageText(message);
+    const count = (occurrences.get(text) || 0) + 1;
+    occurrences.set(text, count);
+    keys.set(message, `fallback:user:${text}#${count}`);
+  }
+  return keys;
+}
+
+function splitFallbackUserKey(key) {
+  if (typeof key !== 'string' || !key.startsWith('fallback:user:')) return null;
+  const cut = key.lastIndexOf('#');
+  if (cut === -1) return { base: key, count: 1 };
+  const count = Number(key.slice(cut + 1));
+  return { base: key.slice(0, cut), count: Number.isFinite(count) ? count : 1 };
+}
+
+function draftTextFromEntries(entries) {
+  if (!Array.isArray(entries)) return null;
+  const text = entries
+    .filter((entry) => entry && typeof entry.text === 'string' && entry.text)
+    .map((entry) => entry.text)
+    .join('\n')
+    .trim();
+  if (!text) return null;
+  return text.slice(0, DRAFT_MAX_CHARS);
+}
+
+function boundDraftEntries(entries) {
+  const kept = entries.slice(-DRAFT_MAX_ENTRIES).map((entry) => ({
+    key: entry.key,
+    text: typeof entry.text === 'string' ? entry.text : '',
+    explicit: entry.explicit === true,
+  }));
+  let remaining = DRAFT_MAX_CHARS;
+  let hasText = false;
+  const out = [];
+  for (const entry of kept) {
+    if (!entry.text) {
+      out.push(entry);
+      continue;
+    }
+    const sep = hasText ? 1 : 0;
+    const available = Math.max(0, remaining - sep);
+    if (available <= 0) {
+      out.push({ ...entry, text: '' });
+      continue;
+    }
+    const text = entry.text.slice(0, available);
+    out.push({ ...entry, text });
+    remaining -= sep + text.length;
+    hasText = true;
+  }
+  return out;
+}
+
+function draftNextFallbackAssistantKey(entries) {
+  let max = 0;
+  for (const entry of entries) {
+    if (entry.explicit) continue;
+    const match = typeof entry.key === 'string'
+      ? entry.key.match(/^fallback:assistant:#(\d+)$/)
+      : null;
+    if (match) max = Math.max(max, Number(match[1]));
+  }
+  return `fallback:assistant:#${max + 1}`;
+}
+
+function draftEntryMatchesIncoming(item, entry) {
+  if (item.id !== null || entry.explicit) {
+    return item.id !== null && entry.explicit && entry.key === `id:${item.id}`;
+  }
+  if (entry.text === item.text) return true;
+  if (!entry.text) return true;
+  if (item.text && item.text.startsWith(entry.text)) return true;
+  if (item.text && entry.text.startsWith(item.text)) return true;
+  return false;
+}
+
+function draftOverlapLength(entries, incoming) {
+  const max = Math.min(entries.length, incoming.length);
+  for (let length = max; length > 0; length -= 1) {
+    const start = entries.length - length;
+    let matches = true;
+    for (let i = 0; i < length; i += 1) {
+      if (!draftEntryMatchesIncoming(incoming[i], entries[start + i])) {
+        matches = false;
+        break;
+      }
+    }
+    if (matches) return length;
+  }
+  return 0;
+}
+
+function mergeDraftEntries(entries, incoming) {
+  const next = entries.map((entry) => ({
+    key: entry.key,
+    text: typeof entry.text === 'string' ? entry.text : '',
+    explicit: entry.explicit === true,
+  }));
+  const overlap = draftOverlapLength(next, incoming);
+  const matchedStart = next.length - overlap;
+  for (let i = 0; i < overlap; i += 1) {
+    const entry = next[matchedStart + i];
+    const item = incoming[i];
+    if (item.text && (entry.text.length === 0 || item.text.length >= entry.text.length)) {
+      entry.text = item.text;
+    }
+  }
+  for (let i = overlap; i < incoming.length; i += 1) {
+    const item = incoming[i];
+    if (item.id !== null) {
+      const key = `id:${item.id}`;
+      const existing = next.findIndex((entry) => entry.explicit && entry.key === key);
+      if (existing !== -1) {
+        if (item.text && item.text.length >= next[existing].text.length) {
+          next[existing].text = item.text;
+        }
+      } else {
+        next.push({ key, text: item.text, explicit: true });
+      }
+      continue;
+    }
+    next.push({
+      key: draftNextFallbackAssistantKey(next),
+      text: item.text,
+      explicit: false,
+    });
+  }
+  return next;
+}
+
+// Retourne { draft, state }. `state` porte la cle de tour (dernier message
+// user vu, avec occurrence de repli) et la liste ordonnee des messages
+// assistant du tour. Un `idle` plus recent que tout assistant termine le tour
+// (draft null, state null) ; un `idle` plus ancien est une frontiere de tour
+// (les entrees precedentes ne sont jamais fusionnees).
+export function accumulateDraftFromMessages(data, previousState = null) {
+  const raw = draftRawMessages(data);
+  const userKeys = draftUserKeysInWindow(raw);
+  const assistantDesc = [];
+  let newestUserKey = null;
+  let sawAssistant = false;
+  let idleBoundary = false;
+  let endedByNewestIdle = false;
+  for (const message of raw) {
+    if (!message || typeof message !== 'object') continue;
+    if (message.type === 'idle') {
+      if (!sawAssistant) endedByNewestIdle = true;
+      else idleBoundary = true;
+      break;
+    }
+    const role = draftMessageRole(message);
+    if (role === 'user') {
+      newestUserKey = userKeys.get(message) ?? null;
+      break;
+    }
+    if (role !== 'assistant') continue;
+    sawAssistant = true;
+    assistantDesc.push({
+      id: draftMessageId(message),
+      text: draftMessageText(message),
+    });
+  }
+  if (endedByNewestIdle) return { draft: null, state: null };
+  const incoming = assistantDesc.reverse();
+  const previous =
+    previousState &&
+    typeof previousState === 'object' &&
+    Array.isArray(previousState.entries)
+      ? previousState
+      : null;
+  let turnKey;
+  let entries;
+  if (newestUserKey !== null) {
+    const prevKey = previous ? previous.turnKey : null;
+    let sameTurn = prevKey === newestUserKey;
+    if (!sameTurn && prevKey && newestUserKey) {
+      const prevFallback = splitFallbackUserKey(prevKey);
+      const nextFallback = splitFallbackUserKey(newestUserKey);
+      // Meme texte sans id : une occurrence qui baisse signifie qu'un ancien
+      // doublon est sorti de la fenetre, pas un nouveau tour.
+      if (
+        prevFallback &&
+        nextFallback &&
+        prevFallback.base === nextFallback.base &&
+        nextFallback.count < prevFallback.count
+      ) {
+        sameTurn = true;
+      }
+    }
+    if (
+      sameTurn &&
+      previous &&
+      typeof prevKey === 'string' &&
+      prevKey.startsWith('fallback:user:') &&
+      previous.entries.length > 0 &&
+      incoming.length > 0 &&
+      draftOverlapLength(previous.entries, incoming) === 0
+    ) {
+      // Cle user de repli identique mais aucun message assistant memorise ne
+      // recouvre la fenetre : nouveau tour (ou tour rapide), on repart de zero.
+      sameTurn = false;
+    }
+    if (previous && sameTurn && incoming.length > 0) {
+      turnKey = prevKey;
+      entries = previous.entries.map((entry) => ({ ...entry }));
+    } else {
+      // Nouveau tour, ou tour naissant sans assistant apres le user : reset.
+      turnKey = newestUserKey;
+      entries = [];
+    }
+  } else if (idleBoundary) {
+    // Frontiere idle dans la fenetre : ne jamais fusionner l'ancien tour.
+    turnKey = null;
+    entries = [];
+  } else if (previous) {
+    const overlap = previous.entries.length > 0
+      ? draftOverlapLength(previous.entries, incoming)
+      : 0;
+    if (previous.entries.length > 0 && incoming.length > 0 && overlap === 0) {
+      // Fenetre sans user ni aucun message deja memorise : nouveau tour.
+      turnKey = null;
+      entries = [];
+    } else {
+      // Fenetre glissee du meme tour (user sorti, recouvrement present).
+      turnKey = previous.turnKey ?? null;
+      entries = previous.entries.map((entry) => ({ ...entry }));
+    }
+  } else {
+    turnKey = null;
+    entries = [];
+  }
+  entries = boundDraftEntries(mergeDraftEntries(entries, incoming));
+  return {
+    draft: draftTextFromEntries(entries),
+    state: { turnKey, entries },
+  };
 }
 
 // --- Rendu HTML -----------------------------------------------------------
@@ -1977,6 +2284,7 @@ export function createPortal(options = {}) {
   const historyInFlight = new Map();
   const activityCache = new Map();
   const activityInFlight = new Map();
+  const draftAccumulators = new Map();
   let server = null;
   let actualPort = configuredPort;
 
@@ -3221,6 +3529,7 @@ export function createPortal(options = {}) {
     if (!id) return null;
     activityCache.delete(id);
     activityInFlight.delete(id);
+    draftAccumulators.delete(id);
     thread.opencodeSessionId = null;
     account.updatedAt = new Date(now()).toISOString();
     syncLegacyMirror(account);
@@ -3252,6 +3561,7 @@ export function createPortal(options = {}) {
     // Purge le cache d'activite de cette session (supprimee ou remplacee).
     activityCache.delete(sessionId);
     activityInFlight.delete(sessionId);
+    draftAccumulators.delete(sessionId);
     void opencodeRequest('DELETE', `/api/session/${encodeURIComponent(sessionId)}`, {
       timeoutMs: 5000,
     }).catch(() => {
@@ -3306,6 +3616,8 @@ export function createPortal(options = {}) {
     task = (async () => {
       let activity = null;
       let draft = null;
+      const previousEntry = draftAccumulators.get(sessionId);
+      let draftState = previousEntry ? previousEntry.state : null;
       try {
         const data = await opencodeRequest(
           'GET',
@@ -3313,10 +3625,15 @@ export function createPortal(options = {}) {
           { timeoutMs: Math.min(opencodeRequestTimeoutMs, activityTimeoutMs) },
         );
         activity = deriveActivityFromMessages(data);
-        draft = deriveDraftFromMessages(data);
+        const accumulated = accumulateDraftFromMessages(data, draftState);
+        draft = accumulated.draft;
+        draftState = accumulated.state;
       } catch {
         activity = null;
-        draft = null;
+        // Erreur transitoire : le brouillon deja accumule n'est pas efface.
+        const preserved = accumulateDraftFromMessages([], draftState);
+        draft = preserved.draft;
+        draftState = preserved.state;
       }
       // Une session purgee/remplacee pendant l activite ne doit pas etre
       // reecrite par une reponse tardive : ne mettre en cache que si cette
@@ -3330,6 +3647,23 @@ export function createPortal(options = {}) {
           if (activityCache.size >= 256) activityCache.clear();
         }
         activityCache.set(sessionId, { at: Date.now(), activity, draft });
+        if (draftState) {
+          if (
+            draftAccumulators.size >= DRAFT_ACCUMULATOR_MAX_SESSIONS &&
+            !draftAccumulators.has(sessionId)
+          ) {
+            const current = Date.now();
+            for (const [key, entry] of draftAccumulators) {
+              if (current - entry.at >= activityCacheMs) draftAccumulators.delete(key);
+            }
+            if (draftAccumulators.size >= DRAFT_ACCUMULATOR_MAX_SESSIONS) {
+              draftAccumulators.clear();
+            }
+          }
+          draftAccumulators.set(sessionId, { at: Date.now(), state: draftState });
+        } else {
+          draftAccumulators.delete(sessionId);
+        }
       }
       return { activity, draft };
     })();
