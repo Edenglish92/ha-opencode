@@ -3,8 +3,8 @@
 # etape 3) : aucun acces reseau ni Node reel n'est utilise pour le wrapper.
 # Une copie du wrapper est adaptee (racine /data/atelier, script, PATH de
 # test) avec un faux `node` qui journalise son cwd, ses arguments et son
-# environnement, et imprime un marqueur. Seul `node --check` reel de
-# atelier-web.mjs utilise Node quand il est present sur l'hote.
+# environnement, et imprime un marqueur. Seuls `node --check` et la parite
+# `--validate` de atelier-web.mjs utilisent Node quand il est present sur l'hote.
 #
 # Cas couverts :
 #   (a) argument refuse (le wrapper n'en accepte aucun), cwd hors de la racine,
@@ -27,6 +27,7 @@ src="opencode_vscode/atelier-web.sh"
 mjs="opencode_vscode/atelier-web.mjs"
 [ -f "$src" ] || { echo "wrapper introuvable : $src" >&2; exit 1; }
 [ -f "$mjs" ] || { echo "script web introuvable : $mjs" >&2; exit 1; }
+mjs_url="file://$PWD/$mjs"
 
 real_node=""
 if command -v node >/dev/null 2>&1; then
@@ -39,7 +40,8 @@ trap 'rm -rf "$tmpdir"' EXIT
 bindir="$tmpdir/bin"
 root="$tmpdir/atelier"
 session="$root/Alice"
-mkdir -p "$bindir" "$root" "$session" "$session/sub" "$root/bad.dir" "$tmpdir/outside"
+browsers="$tmpdir/browsers"
+mkdir -p "$bindir" "$root" "$session" "$session/sub" "$root/bad.dir" "$tmpdir/outside" "$browsers"
 log="$tmpdir/node.log"
 : > "$log"
 
@@ -47,7 +49,7 @@ log="$tmpdir/node.log"
 # commande reelle de l'hote n'est visible hors des liens explicites ci-dessous.
 link_base() {
   local dir="$1" tool tool_path
-  for tool in realpath tr mkdir cat jq stat mktemp mv rm chmod; do
+  for tool in realpath tr mkdir cat jq stat mktemp mv rm chmod timeout; do
     tool_path="$(command -v "$tool")" \
       || { echo "outil de base introuvable pour le test : $tool" >&2; exit 1; }
     ln -sf "$tool_path" "$dir/$tool"
@@ -64,6 +66,7 @@ cat > "$bindir/node" <<'FAKE'
     printf 'ENV_%s=%s\n' "$v" "${!v-}"
   done
   printf 'JSON_PRESENT=%s\n' "$( [ -f "${2-}" ] && printf yes || printf no )"
+  printf 'BROWSERS=%s\n' "${PLAYWRIGHT_BROWSERS_PATH-}"
   for a in "$@"; do printf 'ARG=%s\n' "$a"; done
 } > "__LOG__"
 type_arg="${3-}"
@@ -77,11 +80,12 @@ printf '%s\n' '// faux script web' > "$fake_script"
 wrapper="$tmpdir/atelier-web.sh"
 
 make_wrapper() {
-  local out="$1" script_path="$2" root_dir="$3" path_bin="${4:-$bindir}"
+  local out="$1" script_path="$2" root_dir="$3" path_bin="${4:-$bindir}" browsers_dir="${5:-$browsers}"
   sed \
     -e "s|^PATH=.*|PATH=$path_bin|" \
     -e "s|^SCRIPT=.*|SCRIPT=$script_path|" \
     -e "s|^ATELIER_ROOT=.*|ATELIER_ROOT=$root_dir|" \
+    -e "s|PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright|PLAYWRIGHT_BROWSERS_PATH=$browsers_dir|g" \
     "$src" > "$out"
   chmod +x "$out"
 }
@@ -107,9 +111,28 @@ for needle in \
   'const MAX_REDIRECTS = 5;' \
   'const DEADLINE_MS = 15000;' \
   "'application/xhtml+xml'" \
-  '[reponse tronquee a 1 Mio]'; do
+  '[reponse tronquee a 1 Mio]' \
+  'const IMAGE_DEADLINE_MS = 30000;' \
+  'const MAX_IMAGE_COUNT = 2;' \
+  'const MAX_IMAGE_CANDIDATES = 12;' \
+  'const MAX_IMAGE_BODY_BYTES = 2 * 1024 * 1024;' \
+  'const MAX_IMAGE_SIDE = 2048;' \
+  'const SHUTDOWN_CLOSE_MS = 5000;' \
+  "const IMAGE_ROUTE_URL = 'https://atelier-web.invalid/image';" \
+  'await closeQuietly(' \
+  'route.fulfill({' \
+  'contentType: mime,' \
+  'body: imageBuffer,' \
+  "const COMMONS_HOST = 'commons.wikimedia.org';" \
+  "const UPLOAD_HOST = 'upload.wikimedia.org';" \
+  "const ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];" \
+  "'image-web'" \
+  'IMAGES: '; do
   grep -Fq -- "$needle" "$mjs" || err "bornes web ADR-0077 : '$needle' absent de $mjs"
 done
+if grep -Fq "data:\${mime};base64" "$mjs" || grep -Fq "imageBuffer.toString('base64')" "$mjs"; then
+  err "image web : data URL base64 encore presente (doit passer par context.route/fulfill)"
+fi
 for old in \
   'const MAX_RESULTS = 8;' \
   'const MAX_REDIRECTS = 3;' \
@@ -190,6 +213,10 @@ valid_case() {
     || err "$label : cwd inattendu : $(log_field CWD)"
   [ "$(cat "$tmpdir/out")" = "fake-web-$want_type" ] \
     || err "$label : stdout inattendu : $(cat "$tmpdir/out")"
+  if [ "$want_type" = "image" ]; then
+    [ "$(log_field BROWSERS)" = "$browsers" ] \
+      || err "$label : PLAYWRIGHT_BROWSERS_PATH inattendu : $(log_field BROWSERS)"
+  fi
 }
 
 # (a) argument refuse et cwd confine.
@@ -249,6 +276,22 @@ refuse_request "fetch hote invalide" '{"type":"fetch","url":"https://ex..com/"}'
 refuse_request "fetch espace dans url" '{"type":"fetch","url":"https://example.com/a b"}'
 printf '%s' '{"type":"fetch","url":"https://example.com/a\u0001b"}' > "$session/.atelier-web-request.json"
 refuse_in "$session" "fetch controle dans url"
+refuse_request "image query absente" '{"type":"image"}'
+refuse_request "image query non texte" '{"type":"image","query":42}'
+refuse_request "image query vide" '{"type":"image","query":""}'
+jq -nc '{type:"image",query:("x"*201)}' > "$session/.atelier-web-request.json"
+refuse_in "$session" "image query 201 caracteres"
+printf '%s' '{"type":"image","query":"a\u0007b"}' > "$session/.atelier-web-request.json"
+refuse_in "$session" "image query caractere de controle (BEL)"
+printf '%s' '{"type":"image","query":"a\nb"}' > "$session/.atelier-web-request.json"
+refuse_in "$session" "image query retour a la ligne"
+refuse_request "image champ url refuse" '{"type":"image","query":"chat","url":"https://upload.wikimedia.org/x.png"}'
+refuse_request "image champ inconnu" '{"type":"image","query":"chat","extra":1}'
+refuse_request "image max zero" '{"type":"image","query":"chat","max":0}'
+refuse_request "image max 3" '{"type":"image","query":"chat","max":3}'
+refuse_request "image max 4" '{"type":"image","query":"chat","max":4}'
+refuse_request "image max non entier" '{"type":"image","query":"chat","max":1.5}'
+refuse_request "image max texte" '{"type":"image","query":"chat","max":"2"}'
 jq -nc --arg u "https://example.com/$(printf 'a%.0s' {1..2050})" '{type:"fetch",url:$u}' \
   > "$session/.atelier-web-request.json"
 refuse_in "$session" "fetch url trop longue"
@@ -261,6 +304,12 @@ valid_case "search query 200" search \
 valid_case "fetch valide" fetch '{"type":"fetch","url":"https://example.com/"}'
 valid_case "fetch port 443 explicite" fetch \
   '{"type":"fetch","url":"https://example.com:443/page?q=1"}'
+valid_case "image valide (max par defaut)" image \
+  '{"type":"image","query":"chat sur la neige"}'
+valid_case "image avec max 1" image \
+  '{"type":"image","query":"chat","max":1}'
+valid_case "image query 200 max 2" image \
+  "$(jq -nc '{type:"image",query:("x"*200),max:2}')"
 
 # (d) environnement herite vide et HOME fige.
 write_req '{"type":"fetch","url":"https://example.com/"}'
@@ -278,6 +327,66 @@ for v in NODE_OPTIONS NODE_PATH HTTPS_PROXY HTTP_PROXY; do
 done
 [ "$(log_field CWD)" = "$session_real" ] \
   || err "environnement : cwd inattendu : $(log_field CWD)"
+
+# (e2) navigateurs absents : image echoue explicitement, node non appele.
+wrapper_nobrowsers="$tmpdir/atelier-web-nobrowsers.sh"
+make_wrapper "$wrapper_nobrowsers" "$fake_script" "$root" "$bindir" "$tmpdir/no-browsers"
+write_req '{"type":"image","query":"chat"}'
+: > "$log"
+rc=0
+( cd "$session" && "$wrapper_nobrowsers" ) > "$tmpdir/out" 2> "$tmpdir/err" || rc=$?
+[ "$rc" -eq 1 ] || err "navigateurs absents : code $rc (attendu 1)"
+grep -q 'navigateurs Playwright absents' "$tmpdir/err" \
+  || err "navigateurs absents : message absent : $(cat "$tmpdir/err")"
+[ ! -s "$log" ] || err "navigateurs absents : node a ete appele"
+rm -f "$session/.atelier-web-request.json"
+
+# (e2b) timeout absent : image echoue explicitement, node non appele.
+notimeout_bin="$tmpdir/bin-notimeout"
+mkdir -p "$notimeout_bin"
+link_base "$notimeout_bin"
+cp "$bindir/node" "$notimeout_bin/node"
+chmod +x "$notimeout_bin/node"
+rm -f "$notimeout_bin/timeout"
+wrapper_notimeout="$tmpdir/atelier-web-notimeout.sh"
+make_wrapper "$wrapper_notimeout" "$fake_script" "$root" "$notimeout_bin"
+write_req '{"type":"image","query":"chat"}'
+: > "$log"
+rc=0
+( cd "$session" && "$wrapper_notimeout" ) > "$tmpdir/out" 2> "$tmpdir/err" || rc=$?
+[ "$rc" -eq 1 ] || err "timeout absent : code $rc (attendu 1)"
+grep -q 'timeout introuvable' "$tmpdir/err" \
+  || err "timeout absent : message absent : $(cat "$tmpdir/err")"
+[ ! -s "$log" ] || err "timeout absent : node a ete appele"
+rm -f "$session/.atelier-web-request.json"
+
+# (e2c) codes 124 et 137 de timeout : message clair, code non nul, pas de fuite.
+timeout_bin="$tmpdir/bin-timeout"
+mkdir -p "$timeout_bin"
+link_base "$timeout_bin"
+cp "$bindir/node" "$timeout_bin/node"
+chmod +x "$timeout_bin/node"
+rm -f "$timeout_bin/timeout"
+wrapper_timeout="$tmpdir/atelier-web-timeout.sh"
+make_wrapper "$wrapper_timeout" "$fake_script" "$root" "$timeout_bin"
+for code in 124 137; do
+  printf '#!/bin/bash\nexit %s\n' "$code" > "$timeout_bin/timeout"
+  chmod +x "$timeout_bin/timeout"
+  write_req '{"type":"image","query":"chat"}'
+  : > "$log"
+  rc=0
+  ( cd "$session" && "$wrapper_timeout" ) > "$tmpdir/out" 2> "$tmpdir/err" || rc=$?
+  [ "$rc" -eq 1 ] || err "timeout $code : code $rc (attendu 1)"
+  grep -q "delai externe depasse, code $code" "$tmpdir/err" \
+    || err "timeout $code : message absent : $(cat "$tmpdir/err")"
+  [ ! -s "$tmpdir/out" ] || err "timeout $code : stdout non vide"
+  [ ! -s "$log" ] || err "timeout $code : node a ete appele"
+  [ ! -e "$session/.atelier-web-request.json" ] \
+    || err "timeout $code : demande non consommee"
+  if compgen -G "$session/.atelier-web-request.*.json" >/dev/null; then
+    err "timeout $code : temporaire de demande restant"
+  fi
+done
 
 # (e) node ou script absents : echec explicite, node non appele.
 nonode_bin="$tmpdir/bin-nonode"
@@ -307,6 +416,136 @@ grep -q 'script web introuvable' "$tmpdir/err" \
 [ ! -s "$log" ] || err "script absent : node a ete appele"
 rm -f "$session/.atelier-web-request.json"
 
+if [ -n "$real_node" ]; then
+  parity_case() {
+    local label="$1" expect="$2" json="$3"
+    local jq_rc node_rc want_rc=1 parity_file="$tmpdir/parity.json"
+    if [ "$expect" = "accept" ]; then
+      want_rc=0
+    fi
+    printf '%s' "$json" > "$parity_file"
+    write_req "$json"
+    : > "$log"
+    run_in "$session"
+    jq_rc="$rc"
+    node_rc=0
+    "$real_node" "$mjs" --validate "$parity_file" \
+      > "$tmpdir/parity.out" 2> "$tmpdir/parity.err" || node_rc=$?
+    [ "$jq_rc" -eq "$want_rc" ] \
+      || err "parite $label : jq rc=$jq_rc (attendu $want_rc) : $(cat "$tmpdir/err")"
+    [ "$node_rc" -eq "$want_rc" ] \
+      || err "parite $label : node rc=$node_rc (attendu $want_rc) : $(cat "$tmpdir/parity.err")"
+    if [ "$want_rc" -eq 1 ] && ! grep -q '^\[atelier-web\] erreur:' "$tmpdir/parity.err"; then
+      err "parite $label : message node absent : $(cat "$tmpdir/parity.err")"
+    fi
+    rm -f "$session/.atelier-web-request.json"
+  }
+  parity_case "image valide" accept '{"type":"image","query":"une pomme"}'
+  parity_case "image max 1" accept '{"type":"image","query":"une pomme","max":1}'
+  parity_case "image max 2" accept '{"type":"image","query":"une pomme","max":2}'
+  parity_case "image query 200" accept "$(jq -nc '{type:"image",query:("x"*200)}')"
+  parity_case "image query vide" refuse '{"type":"image","query":""}'
+  parity_case "image query 201" refuse "$(jq -nc '{type:"image",query:("x"*201)}')"
+  parity_case "image query controle" refuse '{"type":"image","query":"a\u0007b"}'
+  parity_case "image max zero" refuse '{"type":"image","query":"x","max":0}'
+  parity_case "image max 3" refuse '{"type":"image","query":"x","max":3}'
+  parity_case "image max 4" refuse '{"type":"image","query":"x","max":4}'
+  parity_case "image max 1.5" refuse '{"type":"image","query":"x","max":1.5}'
+  parity_case "image max texte" refuse '{"type":"image","query":"x","max":"2"}'
+  parity_case "image champ url" refuse '{"type":"image","query":"x","url":"https://upload.wikimedia.org/x.png"}'
+  parity_case "image champ inconnu" refuse '{"type":"image","query":"x","extra":1}'
+  cat > "$tmpdir/unit-write.mjs" <<UNIT
+import fs from 'node:fs/promises';
+import path from 'node:path';
+const m = await import('${mjs_url}');
+const dir = process.argv[2];
+const first = await m.writePngExclusive(dir, 'image-web', Buffer.from('premier'));
+if (path.basename(first) !== 'image-web.png') throw new Error('premier nom: ' + first);
+const second = await m.writePngExclusive(dir, 'image-web', Buffer.from('deuxieme'));
+if (path.basename(second) !== 'image-web-2.png') throw new Error('second nom: ' + second);
+await fs.writeFile(path.join(dir, 'image-web-3.png'), 'sentinelle', { flag: 'wx', mode: 0o644 });
+const third = await m.writePngExclusive(dir, 'image-web', Buffer.from('troisieme'));
+if (path.basename(third) !== 'image-web-4.png') throw new Error('collision non sautee: ' + third);
+const sentinel = await fs.readFile(path.join(dir, 'image-web-3.png'), 'utf8');
+if (sentinel !== 'sentinelle') throw new Error('fichier existant ecrase');
+const [a, b] = await Promise.all([
+  m.writePngExclusive(dir, 'image-web', Buffer.from('parallele-a')),
+  m.writePngExclusive(dir, 'image-web', Buffer.from('parallele-b')),
+]);
+if (path.basename(a) === path.basename(b)) throw new Error('noms paralleles identiques: ' + a);
+if (!m.decodedDimensionsValid(1536, 2048)) throw new Error('paire permutee EXIF refusee');
+if (!m.decodedDimensionsValid(2048, 1536)) throw new Error('2048x1536 refusee');
+if (m.decodedDimensionsValid(2049, 100)) throw new Error('dimension > 2048 acceptee');
+if (m.decodedDimensionsValid(0, 100)) throw new Error('dimension nulle acceptee');
+const vp8x = Buffer.alloc(30);
+vp8x.write('RIFF', 0, 'ascii'); vp8x.write('WEBP', 8, 'ascii'); vp8x.write('VP8X', 12, 'ascii');
+const vw = 1023; const vh = 767;
+vp8x[24] = vw & 0xff; vp8x[25] = (vw >> 8) & 0xff; vp8x[26] = (vw >> 16) & 0xff;
+vp8x[27] = vh & 0xff; vp8x[28] = (vh >> 8) & 0xff; vp8x[29] = (vh >> 16) & 0xff;
+const webpDims = m.imageDimensions(vp8x, 'image/webp');
+if (!webpDims || webpDims.width !== 1024 || webpDims.height !== 768) throw new Error('dimensions WebP VP8X');
+const vp8l = Buffer.alloc(30);
+vp8l.write('RIFF', 0, 'ascii'); vp8l.write('WEBP', 8, 'ascii'); vp8l.write('VP8L', 12, 'ascii');
+vp8l[20] = 0x2f; vp8l.writeUInt32LE(((640 - 1) | ((480 - 1) << 14)) >>> 0, 21);
+const webpLossless = m.imageDimensions(vp8l, 'image/webp');
+if (!webpLossless || webpLossless.width !== 640 || webpLossless.height !== 480) throw new Error('dimensions WebP VP8L');
+let unhandled = null;
+const onUnhandled = (reason) => { unhandled = reason; };
+process.on('unhandledRejection', onUnhandled);
+let expiredFunction = false;
+try {
+  await m.withDeadline(() => Promise.reject(new Error('ne doit pas partir')), Date.now() - 1, 'delai expire');
+} catch (err) {
+  expiredFunction = /delai expire/.test(err.message);
+}
+if (!expiredFunction) throw new Error('withDeadline expire (fonction) non rejete');
+const latePromise = Promise.reject(new Error('promesse deja rejetee'));
+let expiredPromise = false;
+try {
+  await m.withDeadline(latePromise, Date.now() - 1, 'delai expire');
+} catch (err) {
+  expiredPromise = /delai expire/.test(err.message);
+}
+if (!expiredPromise) throw new Error('withDeadline expire (promesse) non rejete');
+await new Promise((resolve) => setTimeout(resolve, 20));
+process.removeListener('unhandledRejection', onUnhandled);
+if (unhandled) throw new Error('unhandledRejection: ' + String(unhandled));
+let writeExpired = false;
+try {
+  await m.writePngExclusive(dir, 'image-web-expire', Buffer.from('x'), Date.now() - 1);
+} catch (err) {
+  writeExpired = /delai/.test(err.message);
+}
+if (!writeExpired) throw new Error('writePngExclusive expire non rejete');
+const afterExpire = await fs.readdir(dir);
+if (afterExpire.some((name) => name.startsWith('image-web-expire') || name.startsWith('.image-web-expire'))) {
+  throw new Error('fichier partiel apres expiration: ' + afterExpire.join(','));
+}
+let closeCalled = false;
+await m.closeQuietly(() => { closeCalled = true; return Promise.reject(new Error('fermeture')); }, 50, 'close');
+if (!closeCalled) throw new Error('closeQuietly n a pas tente la fermeture');
+let hangingCalled = false;
+const closeStart = Date.now();
+await m.closeQuietly(() => { hangingCalled = true; return new Promise(() => {}); }, 40, 'close');
+if (!hangingCalled) throw new Error('closeQuietly n a pas tente la fermeture bloquee');
+if (Date.now() - closeStart > 1000) throw new Error('closeQuietly a depasse son budget');
+
+const names = await fs.readdir(dir);
+if (names.some((name) => name.startsWith('.'))) throw new Error('temporaire restant: ' + names.join(','));
+const files = ['image-web.png', 'image-web-2.png', 'image-web-4.png', path.basename(a), path.basename(b)];
+for (const name of files) {
+  const st = await fs.stat(path.join(dir, name));
+  if ((st.mode & 0o777) !== 0o644) throw new Error('mode non 644: ' + name);
+}
+UNIT
+  unit_dir="$tmpdir/unit-write"; mkdir -p "$unit_dir"
+  if ! "$real_node" "$tmpdir/unit-write.mjs" "$unit_dir" > "$tmpdir/unit-write.out" 2> "$tmpdir/unit-write.err"; then
+    err "ecriture exclusive/collision : $(cat "$tmpdir/unit-write.err")"
+  fi
+  parity_case "search valide" accept '{"type":"search","query":"abeilles"}'
+  parity_case "fetch valide" accept '{"type":"fetch","url":"https://example.com/"}'
+fi
+
 if [ -z "$real_node" ]; then
   echo "node absent : node --check non verifie (test continue)"
 fi
@@ -314,4 +553,4 @@ fi
 if [ "$fail" -ne 0 ]; then
   exit 1
 fi
-echo "atelier-web: arguments, cwd confine, schema jq, search/fetch, environnement et node/script absents verifies"
+echo "atelier-web: arguments, cwd confine, schema jq, search/fetch/image, environnement et node/script absents verifies"

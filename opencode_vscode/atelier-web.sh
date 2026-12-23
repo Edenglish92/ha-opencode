@@ -17,7 +17,9 @@
 #   {"type":"fetch","url":"https://..."}  URL https uniquement, 2 048
 #                                    caracteres au plus, sans identifiants
 #                                    user:pass@, sans IP litterale, sans port
-#                                    autre que 443.
+#                                    autre que 443 ;
+#   {"type":"image","query":"...","max":2}  query : meme regle que search ;
+#                                    max optionnel, entier de 1 a 2 (defaut 2).
 # Champs inconnus refuses.
 #
 # Le wrapper construit les arguments de /etc/atelier-web.mjs (chemin du JSON
@@ -27,8 +29,19 @@
 # 20 000 / 12 000 caracteres, corps 1 Mio, 5 redirections, delai 15 s) vivent
 # dans atelier-web.mjs.
 #
-# Sortie : le resultat sur stdout ; erreurs sur stderr avec le prefixe
-# [atelier-web], code 1.
+# Le type image interroge l'API Wikimedia Commons sans cle (namespace 6) puis
+# telecharge 1 a 2 fichiers JPEG/PNG/WebP des hotes commons.wikimedia.org et
+# upload.wikimedia.org seulement (corps 2 Mio, 2048 px par cote, 30 s, au plus
+# 12 candidats examines), les convertit en PNG via Chromium hors ligne et les
+# ecrit dans le dossier de session courant sous image-web.png puis
+# image-web-2.png... (mode 644, temporaire puis lien exclusif, supprime en cas
+# d'echec). C'est la seule ecriture de fichier du wrapper ; search et fetch
+# n'ecrivent rien. Le lancement Node de image est en outre borne par un
+# timeout externe dur (45 s, kill 5 s).
+#
+# Sortie : search/fetch, le resultat sur stdout ; image, un chemin absolu par
+# ligne puis une derniere ligne IMAGES: {...} (fichier, page source Commons,
+# auteur, licence). Erreurs sur stderr avec le prefixe [atelier-web], code 1.
 set -euo pipefail
 umask 077
 # `#!/usr/bin/env bash` + un PATH herite sont le vecteur : on fige
@@ -55,6 +68,8 @@ ATELIER_ROOT=/data/atelier
 SCRIPT=/etc/atelier-web.mjs
 REQUEST_NAME=.atelier-web-request.json
 MAX_REQUEST_BYTES=65536
+IMAGE_TIMEOUT_SECONDS=45
+IMAGE_TIMEOUT_KILL_SECONDS=5
 
 JQ_PROGRAM=$(cat <<'JQ'
 def fail($m): error($m);
@@ -94,18 +109,29 @@ def check_url($u):
         fail("url : hote invalide")
       else true end
   end;
+def check_max($r):
+  if ($r | has("max")) then
+    if ($r.max | type) != "number" then fail("max : entier attendu")
+    elif $r.max != ($r.max | floor) then fail("max : entier attendu")
+    elif $r.max < 1 then fail("max : trop petit (min 1)")
+    elif $r.max > 2 then fail("max : trop grand (max 2)")
+    else $r.max end
+  else 2 end;
 def check_type($r):
   if ($r | type) != "object" then fail("demande : objet JSON attendu")
   elif ($r | has("type") | not) then fail("type : champ requis")
   elif ($r.type | type) != "string" then fail("type : texte attendu")
-  elif (["search","fetch"] | index($r.type)) == null then fail("type inconnu: " + $r.type)
+  elif (["search","fetch","image"] | index($r.type)) == null then fail("type inconnu: " + $r.type)
   else $r.type end;
 . as $r
 | (check_type($r)) as $type
 | (if $type == "search" then
      (check_keys($r; ["type","query"]; "search") | check_query($r.query) | true)
-   else
+   elif $type == "fetch" then
      (check_keys($r; ["type","url"]; "fetch") | check_url($r.url) | true)
+   else
+     (check_keys($r; ["type","query","max"]; "image") | check_query($r.query)
+      | (check_max($r) | true))
    end)
 | [$type, "ok"] | join("\n")
 JQ
@@ -156,11 +182,20 @@ type="${fields[0]}"
 case "$type" in
   search) ;;
   fetch) ;;
+  image) ;;
   *) die "type invalide: $type" ;;
 esac
 
 [ -f "$SCRIPT" ] || die "script web introuvable: $SCRIPT"
 command -v node >/dev/null 2>&1 || die "node introuvable : image sans Node 22 ?"
+if [ "$type" = "image" ]; then
+  PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
+  export PLAYWRIGHT_BROWSERS_PATH
+  [ -d "$PLAYWRIGHT_BROWSERS_PATH" ] \
+    || die "navigateurs Playwright absents ($PLAYWRIGHT_BROWSERS_PATH) : image sans Chromium ?"
+  command -v timeout >/dev/null 2>&1 \
+    || die "timeout introuvable : image sans delai externe ?"
+fi
 
 validated=""
 cleanup() {
@@ -176,7 +211,15 @@ chmod 600 -- "$validated" 2>/dev/null || true
 
 cd "$out_dir" || die "dossier de session introuvable: $out_dir"
 rc=0
-node "$SCRIPT" "$validated" "$type" || rc=$?
+if [ "$type" = "image" ]; then
+  timeout -k "$IMAGE_TIMEOUT_KILL_SECONDS" "$IMAGE_TIMEOUT_SECONDS" \
+    node "$SCRIPT" "$validated" "$type" || rc=$?
+else
+  node "$SCRIPT" "$validated" "$type" || rc=$?
+fi
 if [ "$rc" -ne 0 ]; then
+  if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+    die "requete web en echec (delai externe depasse, code $rc)"
+  fi
   die "requete web en echec (code $rc)"
 fi

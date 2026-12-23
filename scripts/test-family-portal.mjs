@@ -5833,6 +5833,98 @@ test('Markdown maison : titres, listes, styles, code, citations, liens http(s) e
   assert.ok(preText.includes('const x = 1;'));
 });
 
+test('Markdown : image locale /api/me/files uniquement, alt echappe et liens intacts', () => {
+  const source = fs.readFileSync(
+    new URL('../opencode_vscode/family-portal/markdown.js', import.meta.url),
+    'utf8',
+  );
+  assert.ok(!source.includes('innerHTML'), 'markdown.js ne doit pas utiliser innerHTML');
+  const context = vm.createContext({});
+  vm.runInContext(source, context, { filename: 'markdown.js' });
+  const md = context.AtelierMarkdown;
+  assert.ok(md && typeof md.safeImageUrl === 'function');
+  assert.equal(md.safeImageUrl('/api/me/files/image-web.png'), '/api/me/files/image-web.png');
+  assert.equal(md.safeImageUrl('/api/me/files/IMAGE.PNG'), '/api/me/files/IMAGE.PNG');
+  for (const bad of [
+    'https://example.org/x.png',
+    'http://example.org/x.png',
+    'data:image/png;base64,AAAA',
+    '/api/me/files/../image-web.png',
+    '/api/me/files/a/b.png',
+    '/api/me/files/a%2Fb.png',
+    '/api/me/files/image-web.png?x=1',
+    '/api/me/files/image-web.png#x',
+    '/api/me/files/schema.svg',
+    '/api/me/files/page.html',
+    '/api/me/files/.hidden.png',
+    '/static/icon-192.png',
+    'api/me/files/image-web.png',
+  ]) {
+    assert.equal(md.safeImageUrl(bad), '', `URL d image refusee attendue: ${bad}`);
+  }
+
+  const nodes = md.renderMarkdown(
+    makeFakeDocument(),
+    [
+      '[lien](https://example.org/x)',
+      '',
+      '![Un chat](/api/me/files/image-web.png)',
+      '',
+      '![Photo distante](https://example.org/x.png)',
+      '',
+      '![Data](data:image/png;base64,AAAA)',
+      '',
+      '![Traversee](/api/me/files/../image-web.png)',
+      '',
+      '![Autre chemin](/static/icon-192.png)',
+      '',
+      '![Requete](/api/me/files/image-web.png?x=1)',
+      '',
+      '![Svg](/api/me/files/schema.svg)',
+      '',
+      '![Un \\] chat <script>alert(1)</script>](/api/me/files/image-web-2.png)',
+    ].join('\n'),
+  );
+  const imgs = [];
+  const anchors = [];
+  walkFakeNodes(nodes, (node) => {
+    if (!node || node.nodeType !== 1) return;
+    if (node.tagName === 'img') imgs.push(node);
+    if (node.tagName === 'a') anchors.push(node);
+  });
+  assert.equal(imgs.length, 2, 'deux images locales rendues');
+  assert.equal(anchors.length, 1, 'le lien http reste rendu');
+  assert.equal(anchors[0].attributes.href, 'https://example.org/x');
+  assert.equal(imgs[0].attributes.src, '/api/me/files/image-web.png');
+  assert.equal(imgs[0].attributes.alt, 'Un chat');
+  assert.equal(imgs[0].attributes.loading, 'lazy');
+  assert.equal(imgs[0].className, 'markdown-image');
+  assert.equal(imgs[1].attributes.src, '/api/me/files/image-web-2.png');
+  assert.equal(imgs[1].attributes.alt, 'Un ] chat <script>alert(1)</script>');
+  assert.equal(imgs[1].attributes.loading, 'lazy');
+  for (const img of imgs) {
+    for (const [name, value] of Object.entries(img.attributes || {})) {
+      assert.ok(!/^on/i.test(name), `attribut evenement rendu: ${name}`);
+      assert.ok(
+        !/^\s*(?:javascript|data):/i.test(String(value)),
+        `valeur dangereuse rendue: ${value}`,
+      );
+    }
+  }
+  assert.ok(!collectFakeTags(nodes).includes('script'), 'aucune balise script');
+  const text = collectFakeText(nodes);
+  for (const literal of [
+    '![Photo distante](https://example.org/x.png)',
+    '![Data](data:image/png;base64,AAAA)',
+    '![Traversee](/api/me/files/../image-web.png)',
+    '![Autre chemin](/static/icon-192.png)',
+    '![Requete](/api/me/files/image-web.png?x=1)',
+    '![Svg](/api/me/files/schema.svg)',
+  ]) {
+    assert.ok(text.includes(literal), `texte litteral attendu: ${literal}`);
+  }
+});
+
 test('Markdown maison : profondeur de recursion bornee pour les citations imbriquees', () => {
   const source = fs.readFileSync(
     new URL('../opencode_vscode/family-portal/markdown.js', import.meta.url),

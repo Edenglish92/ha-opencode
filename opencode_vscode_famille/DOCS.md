@@ -302,7 +302,7 @@ follows the image pin (ADR-0037).
   `running`/`pending`) or `reasoning`/`text` fallbacks through
   `activityForToolPart` (`:754-795`): creation types from
   `.atelier-request.json` (presentation, chart, image, HTML page, preview),
-  web search/fetch from `.atelier-web-request.json`, attachment `read
+  web search/fetch/image from `.atelier-web-request.json`, attachment `read
   upload-*`, `edit`/`write`, `glob`, « Analyse et rédaction… » and
   « Rédaction de la réponse… ». Details (title/query) are sanitized and
   truncated to 60 characters (`ACTIVITY_DETAIL_MAX_CHARS`, `:43`, truncation `:657-658`); raw commands, paths and message
@@ -735,7 +735,11 @@ cite their names and leave them in the session directory, a « Génération
 d'images » section (request `{"type":"image","prompt":"…","name":"…"}`,
 description only, no personal data, `.atelier-image-request.json`, only
 `/etc/atelier-image.sh`, read the PNG with `read`, use only for a requested
-image/photo/illustration, schemas/icons/charts stay SVG/`chart`), and a
+image/photo/illustration, schemas/icons/charts stay SVG/`chart`), a « Images du
+web et affichage dans la réponse » section (type web `image` on Wikimedia
+Commons only, 2 `image` calls with `max` 1 or 2 and 4 images per answer
+(2 × 2) inside the 4-call web quota, PNG re-read and refusal, source/author/licence citation, inline
+`![description](/api/me/files/<nom-du-fichier>)` display), and a
 « Budget d'étapes (impératif) » section
 (`opencode_vscode/config/atelier-agent.json:190`): only the three wrappers are
 allowed in shell (never `magick`, `convert`, `identify`, `python3`, `ls`,
@@ -744,7 +748,7 @@ allowed in shell (never `magick`, `convert`, `identify`, `python3`, `ls`,
 `.atelier-web-request.json` without a `-2` suffix, no identical retry after an
 error or refusal, always finish with a text answer (even short), and one image
 read is usually enough.
-`scripts/check-writer-agents.sh:1383-1404` asserts `steps == 45` and the key
+`scripts/check-writer-agents.sh:1383-1416` asserts `steps == 45` and the key
 substrings of those sections in the prompt.
 
 The three wrappers take **no argument** and read a JSON request in the current
@@ -752,7 +756,7 @@ directory of the session (`.atelier-request.json`, `.atelier-image-request.json`
 or `.atelier-web-request.json`). For the creation and web wrappers the cwd must
 be a direct subdirectory of `/data/atelier` named `[A-Za-z0-9_-]+`
 (`opencode_vscode/atelier-create.sh:369-371,373-383`,
-`atelier-web.sh:117-133`); the image wrapper also accepts the main-app mode
+`atelier-web.sh:149-160`); the image wrapper also accepts the main-app mode
 when its real cwd is exactly `/share/opencode`, with the request in
 `/share/opencode/images/.atelier-image-request.json` (images directory created
 mode `755` if missing, symlink refused) (`atelier-image.sh:108-152`). The
@@ -760,7 +764,7 @@ request must be a regular non-symlink file (2 MiB max for creation, 64 KiB for
 image and web), is validated with `jq` before Node (`atelier-create.sh:397-400`,
 `atelier-image.sh:154-162`), then moved to a private temporary file and
 consumed (`atelier-create.sh:465-468`, `atelier-image.sh:168-185`,
-`atelier-web.sh:134-177`).
+`atelier-web.sh:162-225`).
 
 ### Creation — `/etc/atelier-create.sh`
 
@@ -860,26 +864,99 @@ and generated pages carry a CSP with `default-src 'none'`
 - `search` — `query` 1–200 printable characters; DuckDuckGo Lite with
   SafeSearch forced (`kp=1`), at most 12 results, hosts that are blocked or not
   publicly resolvable are discarded, output ≤ 12 000 characters
-  (`atelier-web.mjs:42-45,79-90,759-835`).
+  (`atelier-web.mjs:54-62,114-127,790-902`).
 - `fetch` — `https://` only, URL ≤ 2 048 characters, no credentials, no literal
   IPv4/IPv6, no port other than 443; body ≤ 1 MiB, content types
   `text/html`, `application/xhtml+xml`, `text/plain`, `application/json`,
   `text/markdown`, text output ≤ 20 000 characters
-  (`atelier-web.sh:72-96`, `atelier-web.mjs:39-53,122-166,686-701`).
+  (`atelier-web.sh:87-111`, `atelier-web.mjs:72-78,157-214,579-640,754-768`).
+- `image` — `{"type":"image","query":"…","max":2}`: `query` follows the same
+  1–200 printable-character rule, optional `max` is an integer 1–2 (default 2),
+  unknown fields and any agent-supplied `url` are refused
+  (`atelier-web.sh:112-136,182-187`, `atelier-web.mjs:189-214`). It queries the
+  Wikimedia Commons API without a key
+  (`action=query&generator=search&gsrnamespace=6`, `prop=imageinfo`,
+  `iiprop=url|size|mime|extmetadata`, metadata filtered to
+  `Artist|LicenseShortName|LicenseUrl|ObjectName|Credit`; bounded retries on
+  `cirrussearch-too-busy-error`), with the descriptive User-Agent
+  `AtelierFamilial (family portal; https://github.com/Edenglish92/ha-opencode)`,
+  and examines at most 12 candidates (`atelier-web.mjs:63-88,913-980`). The
+  only allowed hosts are `commons.wikimedia.org` (API) and
+  `upload.wikimedia.org` (files), including across redirects
+  (`atelier-web.mjs:79-82,573-640,982-1004`). Files must really be JPEG, PNG or
+  WebP (magic bytes and dimensions checked, not just Content-Type), ≤ 2 MiB
+  and ≤ 2048 px per side (refused above, never resized); Chromium applies EXIF
+  orientation, so declared and decoded dimensions may be swapped and each pair
+  is bounded to 2048 px rather than required equal. They are loaded without a
+  data URL: the Chromium context keeps `setOffline(true)` and a
+  `context.route` handler intercepts the synthetic URL
+  `https://atelier-web.invalid/image` (`IMAGE_ROUTE_URL`, `:70`), answers it
+  in memory with `route.fulfill({ status: 200, contentType: mime, body:
+  imageBuffer })` (`:1219-1246`), lets `data:`, `blob:` and `about:blank`
+  continue and aborts every other URL, so no network request leaves the
+  context; `route.fulfill` under `setOffline(true)` was verified with
+  Playwright. This avoids Chromium's ~2 MiB data-URL limit. JavaScript is
+  disabled; the 30 s deadline bounds the network calls and every Chromium wait
+  — `import`, launch, context, `setOffline`, `route`, `newPage`, `setContent`,
+  decode, viewport and capture — via `withDeadline`, converted to 8-bit PNG
+  and verified (`atelier-web.mjs:1043-1172,1174-1302,1378-1412`). It writes at
+  most `max` PNGs in the session directory: `image-web.png`, then
+  `image-web-2.png`… (mode `644`, temporary file then atomic exclusive
+  `link`/`unlink`, never overwriting an existing file). Local file steps are
+  awaited to completion (not raced against 30 s): remaining time is checked
+  before `writeFile`, `chmod` and `link` only
+  (`atelier-web.mjs:1347,1349,1351`); the temporary removal
+  (`await fs.rm(tmp, { force: true })`, `:1363-1367`) is not subject to the
+  deadline and always executes. The normal removal is asynchronous and awaited
+  (`:1364`); only the failure fallback (`cleanupTmp` with `rmSync`,
+  `:1326-1332`) is synchronous. No partial/temporary/unnamed file survives an
+  expiry. Context/browser closures always run with a fresh independent 5 s
+  budget each
+  (`SHUTDOWN_CLOSE_MS`; at most 10 s after the 30 s deadline, errors swallowed)
+  even when the main deadline is expired. The hard external `timeout -k 5 45`
+  around Node is the final filet for a pathological local block
+  (`atelier-web.mjs:63,69,1121-1151,1320-1376,1444-1450`,
+  `atelier-web.sh:71-72,214-225`). stdout prints one absolute path per line,
+  then a last line
+  `IMAGES: {"images":[{"file":…,"source":…,"author":…,"license":…}]}` so the
+  agent can cite the Commons page, author and licence
+  (`atelier-web.mjs:1378-1431`).
 - DNS resolution is explicit via **Cloudflare for Families** `1.1.1.3` /
   `1.0.0.3` (A and AAAA); every resolved address must be public (loopback,
   RFC1918, link-local, CGNAT, ULA, multicast, unspecified, 6to4/Teredo and
   documentation ranges are refused); the HTTPS connection is pinned to the
   resolved IP while SNI/certificate still verify the hostname; each redirect
-  (max 5) is revalidated and re-resolved; the whole request has a ~15 s
-  deadline (`atelier-web.mjs:39-45,240-362,379-424,426-502,515-572`).
-- The wrapper does no file writes: result on stdout (`atelier-web.mjs:700,834`),
-  errors on stderr (`atelier-web.mjs:848-852`, `atelier-web.sh:114-116`).
+  (max 5) is revalidated, re-resolved and (for `image`) re-checked against the
+  host allowlist; the whole request has a ~15 s deadline (30 s for `image`)
+  (`atelier-web.mjs:63,71,364-410,414-425,427-561,579-640`).
+- `search` and `fetch` do no file writes: result on stdout
+  (`atelier-web.mjs:768,902`), errors on stderr
+  (`atelier-web.mjs:1459-1465`, `atelier-web.sh:140-143`). `image` is the
+  only writer (above).
 
 **Filter limits**: this is a domain/resolver-level filter (family DNS,
 SafeSearch, blocked result filtering), not a content filter. Pages are not
 inspected; DuckDuckGo Lite markup changes could degrade search parsing
-(`docs/adr/0049-atelier-wrappers.md`).
+(`docs/adr/0049-atelier-wrappers.md`; ADR-0077, ADR-0083).
+
+### Inline images in the portal — `![alt](/api/me/files/<file>)`
+
+`opencode_vscode/family-portal/markdown.js` renders `![alt](url)` as an image
+only when the URL is the existing gallery route `/api/me/files/<file>`
+(`opencode_vscode/family-portal/app.js:834,537`;
+`opencode_vscode/family-portal.mjs:5778-5785,3106-3125`): the decoded file name
+is ≤ 120 characters, has no leading dot, `..`, slash, backslash, query,
+fragment or control character, and ends with a gallery raster extension
+(`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`) (`markdown.js:20-45`). Any other
+URL (`http(s)://`, `data:`, another path, `.svg`, `.html`, query string) stays
+literal text (`markdown.js:104-123`); the HTML is never interpreted. The node
+is created with `createElement` as `<img class="markdown-image"
+loading="lazy">`, its `alt` is escaped plain text (`decodeAltText`,
+`markdown.js:48-52,545-555`), and the responsive style
+(`max-width: 100%; height: auto`) is in
+`opencode_vscode/family-portal/app.css:1106-1114`. CSP is unchanged, with
+`img-src 'self' data:` (`family-portal.mjs:103-107`). Tests:
+`scripts/test-family-portal.mjs:5836-5926`.
 
 ### Image generation — `/etc/atelier-image.sh`
 
@@ -1284,6 +1361,6 @@ mobile browser allows installing it as "Atelier Famille".
 | Member cannot download a file | Only `.pptx`, `.png`, `.svg`, `.html`, `.jpg`, `.jpeg`, `.webp`, `.gif` regular files in its own `/data/atelier/<compte>` are listed; uploaded `.txt/.md/.csv` are for the agent, not the gallery (`family-portal.mjs:134-144,2767-2775`). |
 | Attachment refused (`413`, `415`, `409`, `429`) | Check size (5 Mio max), extension and real content (PNG/JPEG/WEBP/GIF magic bytes or UTF-8 text, no SVG/HTML/PDF/Office/archive), account quota (100 `upload-*` files or 100 Mio) and whether another upload is already in flight for the same account (`family-portal.mjs:82-86,249-337,5074-5190`). |
 | Upload times out | A body that stops arriving is closed after 15 s (`UPLOAD_BODY_TIMEOUT_MS`, `family-portal.mjs:81,2053-2125`); the account upload slot is released in `finally`. |
-| Agent cannot create or search | Check its request JSON in the session directory and the wrapper error on stderr (`atelier-create.sh:354-390`, `atelier-web.sh:112-115`). |
+| Agent cannot create or search | Check its request JSON in the session directory and the wrapper error on stderr (`atelier-create.sh:354-390`, `atelier-web.sh:140-143`). |
 | `preview` returns no PNG or a `409` page error | Read the `REPORT:` line and stderr: `.pptx`/`.odp` need `pages` 1–20, an output side is capped at 4096 px, and a too-long document only renders the first 20 pages with a warning (`atelier-create.mjs:2363-2417,2576-2582`). |
 | Web content missing | The filter refuses a blocked or non-public host (`atelier-web.mjs:340-354`); no bypass exists. |

@@ -1,0 +1,29 @@
+{
+  "verdict": "PASS",
+  "hash": "35eee37b1d110fe0e40f86671eab1caf7fc5f16be17a66a67703ed9c2c605ccb",
+  "session": "ses_d5ba671d1ffe1kqVnM1QZ7CPZJ",
+  "agent": "reviewer",
+  "created_at": "2026-12-23T19:23:51Z",
+  "findings": "Aucun défaut réel identifié dans le delta : le changement de chargement de l’image (data URL remplacée par `context.route`/`route.fulfill` sur l’URL synthétique) est cohérent avec le code, les tests et les références de lignes mises à jour ; aucune contradiction ni régression manifeste relevée.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "cf0c683167515eb262d9d53f4fe2a4b6e07184ce",
+    "docs/adr/0083-atelier-web-images.md": "07b3f3ffc2c0e152e6b2d95af18f951cd4094b15",
+    "docs/adr/README.md": "cb50be620c9e0c3dd4d51217b80a3e3dfd7d3a74",
+    "integrations/opencode_assist/manifest.json": "ad080109303352a9d1cae6d6c524322f47dc30a4",
+    "opencode_vscode/CHANGELOG.md": "cf0c683167515eb262d9d53f4fe2a4b6e07184ce",
+    "opencode_vscode/atelier-web.mjs": "93be945672678178f3579bb6efb33a4041880dba",
+    "opencode_vscode/atelier-web.sh": "670abd9f7e38d7066dd496c662c4e36ef38e96c1",
+    "opencode_vscode/config.yaml": "004b1bb0ea7be675f53354bf074850fb7e05a425",
+    "opencode_vscode/config/atelier-agent.json": "0957947f6e9597f1ebc481540c3c998cabc84680",
+    "opencode_vscode/family-portal/app.css": "e076ec2b5104f52348dae8ac375fe0775356e97d",
+    "opencode_vscode/family-portal/markdown.js": "4cefe3482406418a3db3f1903f520c1bbfd4574c",
+    "opencode_vscode_famille/CHANGELOG.md": "cf0c683167515eb262d9d53f4fe2a4b6e07184ce",
+    "opencode_vscode_famille/DOCS.md": "f90751bcd8889583b25f099cd65d2ed34dcb77ed",
+    "opencode_vscode_famille/config.yaml": "5c22ed7ebf86e991be3ec9405aaabc5dc511f326",
+    "opencode_vscode_ro/CHANGELOG.md": "cf0c683167515eb262d9d53f4fe2a4b6e07184ce",
+    "opencode_vscode_ro/config.yaml": "85a1c2a8f4e57afb18023d43cfe2b3a86e44c9b9",
+    "scripts/check-writer-agents.sh": "c76103d63d752d82ae693c8cc23b0438bbf58175",
+    "scripts/test-atelier-web.sh": "bd853a0b4e5d1d32645ba8e6a957acfbb8011f26",
+    "scripts/test-family-portal.mjs": "55cbc594b92f7116f3ce806e38de0592eae04aaf"
+  }
+}
