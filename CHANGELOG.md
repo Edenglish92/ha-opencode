@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.19.1
+
+- **Atelier image choice (ADR-0084, amending ADR-0083)**: the `system` prompt
+  (`opencode_vscode/config/atelier-agent.json:190`) now distinguishes a
+  generated image from a real web image; both sections no longer trigger on
+  the same wording. `/etc/atelier-image.sh` creates a **new or imagined**
+  image (created, invented or drawn, or when no suitable free existing image
+  exists and an illustration is acceptable), while `/etc/atelier-web.sh` type
+  `image` finds an **existing and real** image or illustrates a document with
+  real images; explicit tie-break: real image ⇒ Commons first (source, author,
+  licence cited), created or imagined ⇒ generation, Commons finding nothing
+  suitable when the user accepts an illustration ⇒ generation, generation
+  unavailable (unconfigured, quota reached, service failing) ⇒ no loop, stated
+  simply, fallback to a Commons image, SVG/`chart` or text. No code,
+  permission, schema, quota or bound change;
+  `scripts/check-writer-agents.sh:1404-1409,1421-1422` asserts the new
+  substrings; `opencode_vscode_famille/DOCS.md:734-753,883-891,978-991`
+  documents the rule; `docs/adr/0084-atelier-image-choice.md` records it.
+- App version bumped to 0.19.1 in the three `config.yaml` files and
+  `integrations/opencode_assist/manifest.json`; the four CHANGELOG copies are
+  identical. ADR-0084 is accepted in `docs/adr/README.md`. ADR: 0084, 0083.
+
 ## 0.19.0
 
 - **Family atelier web: Wikimedia Commons images and inline portal display

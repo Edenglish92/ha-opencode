@@ -1,0 +1,23 @@
+{
+  "verdict": "PASS",
+  "hash": "acc86f2ecd91acef067d6de786a3d0036a46a7243a4ed21cb870631131224c59",
+  "session": "ses_d5b09d269ffeJv5CHWvfYiHeUh",
+  "agent": "reviewer",
+  "created_at": "2026-12-23T22:13:21Z",
+  "findings": "Aucun constat réel identifié sur le delta joint.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "141a61af658af048c195b048ee1ef46be1ed79cf",
+    "docs/adr/0084-atelier-image-choice.md": "952d030bdbd753182dd3fe21b252f69fb687ce88",
+    "docs/adr/README.md": "e0846ce4a7459a0ad5df1a65d34a3a23d5d52136",
+    "integrations/opencode_assist/manifest.json": "5ab186a1b11a9b0edfd1a625bf21e738908bd355",
+    "opencode_vscode/CHANGELOG.md": "141a61af658af048c195b048ee1ef46be1ed79cf",
+    "opencode_vscode/config.yaml": "b5babc299586ada78ce3530c3933d8878fa242af",
+    "opencode_vscode/config/atelier-agent.json": "198892fbc4ae35b8a19974ca1906ee27774b949f",
+    "opencode_vscode_famille/CHANGELOG.md": "141a61af658af048c195b048ee1ef46be1ed79cf",
+    "opencode_vscode_famille/DOCS.md": "e81a23f35d6574b265cea5c21c4719df4af670ab",
+    "opencode_vscode_famille/config.yaml": "f310b15d446b689a6a9e6e6882d6de94368342e2",
+    "opencode_vscode_ro/CHANGELOG.md": "141a61af658af048c195b048ee1ef46be1ed79cf",
+    "opencode_vscode_ro/config.yaml": "ff4e45e9351a7d21fbcab9897c7ce311a70147d1",
+    "scripts/check-writer-agents.sh": "f9f661b40d6af1940fbacc83478e2ae9909b8259"
+  }
+}
