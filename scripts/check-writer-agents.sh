@@ -1400,7 +1400,13 @@ if [ "$fail" -eq 0 ]; then
     and (.system | contains("`image-text`"))
     and (.system | contains("bloc `table`"))
     and (.system | contains(".atelier-image-request.json"))
-    and (.system | contains("description seule"))' "$atelier" >/dev/null \
+    and (.system | contains("description seule"))
+    and (.system | contains("image **nouvelle ou imaginée**"))
+    and (.system | contains("aucune image libre existante ne convient"))
+    and (.system | contains("Commons d'\''abord"))
+    and (.system | contains("génération est indisponible"))
+    and (.system | contains("se rabattre sur une image Commons"))
+    and (.system | contains("dessine un dragon qui lit"))' "$atelier" >/dev/null \
     || err "atelier: consignes question simple, apercu des documents, schemas et generation d'images incompletes"
   jq -e '(.system | contains("## Images du web et affichage dans la réponse"))
     and (.system | contains("Wikimedia Commons"))
@@ -1412,6 +1418,8 @@ if [ "$fail" -eq 0 ]; then
     and (.system | contains("1 à 2 (défaut 2)"))
     and (.system | contains("4 images au total"))
     and (.system | contains("relis le PNG avec"))
+    and (.system | contains("existante et réelle"))
+    and (.system | contains("image à créer ou imaginée demandée ⇒ génération"))
     and (.system | contains("jamais pour une question simple"))' "$atelier" >/dev/null \
     || err "atelier: consignes images web (schema, bornes, metadonnees, affichage /api/me/files) incompletes"
   jq -e '.permissions[0] == {"action":"*","resource":"*","effect":"deny"}' "$atelier" >/dev/null \

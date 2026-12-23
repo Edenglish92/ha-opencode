@@ -734,9 +734,19 @@ section telling it to read attached images and text documents with `read`,
 cite their names and leave them in the session directory, a « Génération
 d'images » section (request `{"type":"image","prompt":"…","name":"…"}`,
 description only, no personal data, `.atelier-image-request.json`, only
-`/etc/atelier-image.sh`, read the PNG with `read`, use only for a requested
-image/photo/illustration, schemas/icons/charts stay SVG/`chart`), a « Images du
-web et affichage dans la réponse » section (type web `image` on Wikimedia
+`/etc/atelier-image.sh`, read the PNG with `read`, used for a new or imagined
+image — created, invented or drawn, or when no suitable free existing image
+exists and an illustration is acceptable — schemas/icons/charts stay
+SVG/`chart`, with an explicit choice rule: a real or existing image requested
+goes to Commons first (source, author, licence cited), a created or imagined
+image to generation, Commons finding nothing suitable when the user accepts an
+illustration leads to generation, and generation being unavailable
+(unconfigured, quota reached, service failing) means saying so without looping
+and falling back on a Commons image, an SVG/`chart` drawing or a text answer),
+a « Images du
+web et affichage dans la réponse » section (type web `image` for an existing
+and real image — person, place, object, work, news — or to illustrate a
+document with real images, never for a simple question, on Wikimedia
 Commons only, 2 `image` calls with `max` 1 or 2 and 4 images per answer
 (2 × 2) inside the 4-call web quota, PNG re-read and refusal, source/author/licence citation, inline
 `![description](/api/me/files/<nom-du-fichier>)` display), and a
@@ -748,7 +758,7 @@ allowed in shell (never `magick`, `convert`, `identify`, `python3`, `ls`,
 `.atelier-web-request.json` without a `-2` suffix, no identical retry after an
 error or refusal, always finish with a text answer (even short), and one image
 read is usually enough.
-`scripts/check-writer-agents.sh:1383-1416` asserts `steps == 45` and the key
+`scripts/check-writer-agents.sh:1383-1424` asserts `steps == 45` and the key
 substrings of those sections in the prompt.
 
 The three wrappers take **no argument** and read a JSON request in the current
@@ -873,7 +883,12 @@ and generated pages carry a CSP with `default-src 'none'`
 - `image` — `{"type":"image","query":"…","max":2}`: `query` follows the same
   1–200 printable-character rule, optional `max` is an integer 1–2 (default 2),
   unknown fields and any agent-supplied `url` are refused
-  (`atelier-web.sh:112-136,182-187`, `atelier-web.mjs:189-214`). It queries the
+  (`atelier-web.sh:112-136,182-187`, `atelier-web.mjs:189-214`). It is used to
+  find an **existing and real** image (person, place, object, work, news) or
+  to illustrate a document with real images, never for a simple question; a
+  real or existing image requested goes to Commons first (source, author,
+  licence cited), a created or imagined image to `/etc/atelier-image.sh`
+  (ADR-0084 amending ADR-0083). It queries the
   Wikimedia Commons API without a key
   (`action=query&generator=search&gsrnamespace=6`, `prop=imageinfo`,
   `iiprop=url|size|mime|extmetadata`, metadata filtered to
@@ -960,9 +975,20 @@ loading="lazy">`, its `alt` is escaped plain text (`decodeAltText`,
 
 ### Image generation — `/etc/atelier-image.sh`
 
-- **Request**: `/etc/atelier-image.sh` (no argument) is used only when the user
-  asks for an image, photo or illustration; schemas, icons and charts stay
-  SVG/`chart`. In family mode it reads `.atelier-image-request.json` (regular
+- **Request**: `/etc/atelier-image.sh` (no argument) creates a **new or
+  imagined** image from a description: when the user wants a created, invented
+  or drawn image (« crée », « génère », « dessine », « invente une image… »),
+  or when no suitable free existing image exists and an illustration is
+  acceptable; schemas, icons and charts stay SVG/`chart`. Choice rule: a real
+  or existing image requested goes to Commons first (source, author, licence
+  cited, above); a created or imagined image goes to generation; when Commons
+  gives nothing suitable and the user accepts an illustration, generation; if
+  generation is unavailable (unconfigured, quota reached, service failing) the
+  agent does not loop, says so and falls back on a Commons image, an
+  SVG/`chart` drawing or a text answer, e.g. « trouve une photo du mont Blanc »
+  ⇒ Commons, « dessine un dragon qui lit » ⇒ generation
+  (`opencode_vscode/config/atelier-agent.json:190`; ADR-0084 amending
+  ADR-0083). In family mode it reads `.atelier-image-request.json` (regular
   non-symlink, ≤ 65 536 bytes, one direct level below `/data/atelier`); in the
   main app (same wrapper, cwd exactly `/share/opencode`) it reads
   `images/.atelier-image-request.json`, creates `/share/opencode/images` mode
