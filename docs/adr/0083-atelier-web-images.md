@@ -14,7 +14,7 @@ The family `atelier` agent can search and fetch filtered text through
 logo or illustration from the web to illustrate an answer or a document. Its
 web types were limited to `search` and `fetch`, both text-only
 (`opencode_vscode/atelier-web.sh:14-43,112-136`,
-`opencode_vscode/atelier-web.mjs:52-88`), and the portal Markdown parser had
+`opencode_vscode/atelier-web.mjs:52-91`), and the portal Markdown parser had
 only text, links and code (`opencode_vscode/family-portal/markdown.js:104-123`).
 
 A real measurement on 2026-12-23 from the container (no API key, descriptive
@@ -49,7 +49,7 @@ kept unchanged.
   (default 2), unknown fields and any agent-supplied `url` are refused. The
   `jq` validation and the Node validation stay at parity
   (`opencode_vscode/atelier-web.sh:14-43,112-136,182-187`,
-  `opencode_vscode/atelier-web.mjs:50-88,186-211`); `--validate` exposes the
+  `opencode_vscode/atelier-web.mjs:52-91,189-214`); `--validate` exposes the
   Node validator for the test suite.
 - The wrapper header no longer claims that the wrapper never writes files:
   `search` and `fetch` still only write stdout, while `image` writes PNGs in
@@ -60,17 +60,17 @@ kept unchanged.
 - Same network rules as the existing wrapper: Cloudflare for Families
   `1.1.1.3`/`1.0.0.3` (A/AAAA), public addresses only, pinned HTTPS
   connection, redirects revalidated and re-resolved, HTTPS and GET only
-  (`opencode_vscode/atelier-web.mjs:68,245-407,411-422,424-558,576-637`). In addition
+  (`opencode_vscode/atelier-web.mjs:71,248-410,414-425,427-561,579-640`). In addition
   the Commons search only allows `commons.wikimedia.org` and each file download
   only `upload.wikimedia.org`, including after redirects
-  (`opencode_vscode/atelier-web.mjs:76-84,570-637,929-1002`).
+  (`opencode_vscode/atelier-web.mjs:79-82,573-640,982-1004`).
 - The global deadline is 30 s; the Commons search makes up to four bounded
   attempts on `cirrussearch-too-busy-error` within that deadline; at most 12
   candidates are examined, in `index` order, skipping files whose declared MIME
   type, size (> 2 MiB) or dimensions (> 2048 px per side) do not fit, and
   continuing to the next candidate after a download/validation failure, until
   `max` valid images are produced
-  (`opencode_vscode/atelier-web.mjs:62-84,910-1038,1369-1422`). No resizing is
+  (`opencode_vscode/atelier-web.mjs:63-88,913-1041,1378-1431`). No resizing is
   performed: an oversized file is refused. What is bounded at 30 s is precisely:
   the network calls (Commons API, downloads, redirects) and every Chromium wait
   (`import`, launch, `newContext`, `setOffline`, `route`, `newPage`,
@@ -81,27 +81,34 @@ kept unchanged.
   are **not** preempted by the 30 s race: each step (`writeFile`, `chmod`,
   `link`, `rm`) is awaited to completion. The remaining time is checked before
   `writeFile`, `chmod` and `link` only
-  (`opencode_vscode/atelier-web.mjs:1338,1340,1342`); the removal of the
-  temporary (`await fs.rm(tmp, { force: true })`, `:1354-1358`) is not subject
+  (`opencode_vscode/atelier-web.mjs:1347,1349,1351`); the removal of the
+  temporary (`await fs.rm(tmp, { force: true })`, `:1363-1367`) is not subject
   to the deadline and always executes. That normal removal is asynchronous and
-  awaited (`:1355`); only the fallback cleanup on failure (`cleanupTmp`,
-  `rmSync`, `:1317-1323`) is synchronous. No temporary or unnamed
+  awaited (`:1364`); only the fallback cleanup on failure (`cleanupTmp`,
+  `rmSync`, `:1326-1332`) is synchronous. No temporary or unnamed
   `image-web-N.png` survives an expiry. Context/browser closures always run
   with their own fresh `SHUTDOWN_CLOSE_MS = 5000` budget each (`closeQuietly`, at most 10 s after the
   30 s deadline), even when the main deadline is expired, errors swallowed.
   The wrapper adds an external hard `timeout -k 5 45` around Node for `image`,
   the final filet for a pathological local block (30 s + 10 s < 45 s;
-  `opencode_vscode/atelier-web.mjs:1118-1148,1171-1310,1311-1367`,
+  `opencode_vscode/atelier-web.mjs:1121-1151,1174-1318,1320-1376`,
   `opencode_vscode/atelier-web.sh:71-72,191-198,214-225`).
 - Each downloaded body is ≤ 2 MiB (rejected above, not truncated) and its
   Content-Type must be `image/jpeg`, `image/png` or `image/webp`; the actual
   bytes must parse as the matching raster format (magic bytes and dimensions,
-  `opencode_vscode/atelier-web.mjs:1040-1169`). Chromium (already present in
-  the image) opens the bytes offline in a context allowing only
-  `data:`/`blob:`/`about:blank` with JavaScript disabled, checks the real
-  decode via `img.decode()`/`naturalWidth`/`naturalHeight`, screenshots to PNG
-  and the PNG is verified as 8-bit and within 2048 px
-  (`opencode_vscode/atelier-web.mjs:1171-1293`). Chromium applies EXIF
+  `opencode_vscode/atelier-web.mjs:1043-1172`). Chromium (already present in
+  the image) loads the bytes without a data URL: a `context.route` handler
+  intercepts the synthetic URL `https://atelier-web.invalid/image`
+  (`IMAGE_ROUTE_URL`, `:70`) and serves the buffer in memory with
+  `route.fulfill({ status: 200, contentType: mime, body: imageBuffer })`
+  (`:1219-1246`); `data:`, `blob:` and `about:blank` continue and every other
+  URL is aborted. `context.setOffline(true)` is kept: checked with Playwright
+  that `route.fulfill` still delivers while offline, so no network request
+  leaves the context (the router answers or aborts everything; no data URL,
+  avoiding Chromium's ~2 MiB data-URL limit). JavaScript is disabled; it
+  checks the real decode via `img.decode()`/`naturalWidth`/`naturalHeight`,
+  screenshots to PNG and the PNG is verified as 8-bit and within 2048 px
+  (`opencode_vscode/atelier-web.mjs:1174-1302`). Chromium applies EXIF
   orientation, so the stored (declared) and decoded dimensions may be swapped;
   the code does not require equality, bounds both pairs to 2048 px per side and
   captures at the decoded dimensions (WebP VP8/VP8L/VP8X dimensions are parsed
@@ -113,17 +120,17 @@ kept unchanged.
   fails `EEXIST` and never overwrites an existing target, followed by
   `unlink` of the temporary). The remaining time is checked before
   `writeFile`, `chmod` and `link` only
-  (`opencode_vscode/atelier-web.mjs:1338,1340,1342`); the normal temporary
+  (`opencode_vscode/atelier-web.mjs:1347,1349,1351`); the normal temporary
   removal is awaited asynchronously (`await fs.rm(tmp, { force: true })`,
-  `opencode_vscode/atelier-web.mjs:1355`), is not subject to the deadline and
+  `opencode_vscode/atelier-web.mjs:1364`), is not subject to the deadline and
   always executes, and only the failure fallback (`cleanupTmp` with
-  `rmSync`, `opencode_vscode/atelier-web.mjs:1317-1323`) is synchronous; no
+  `rmSync`, `opencode_vscode/atelier-web.mjs:1326-1332`) is synchronous; no
   partial, temporary or unnamed final file remains
-  (`opencode_vscode/atelier-web.mjs:1311-1367,1435-1441`).
+  (`opencode_vscode/atelier-web.mjs:1320-1376,1444-1450`).
 - stdout prints one absolute path per line and then a final line
   `IMAGES: {"images":[{"file":…,"source":…,"author":…,"license":…}]}`, where
   `source` is the Commons file page, `author` and `license` are sanitized text
-  from `extmetadata` (`opencode_vscode/atelier-web.mjs:979-1038,1369-1422`).
+  from `extmetadata` (`opencode_vscode/atelier-web.mjs:982-1041,1378-1431`).
 
 ### Portal inline display and agent prompt
 
@@ -152,7 +159,7 @@ kept unchanged.
   (`opencode_vscode/config/atelier-agent.json:2,190`;
   `scripts/check-writer-agents.sh:1405-1416`). No permission is changed and
   the other agents are untouched.
-- `opencode_vscode_famille/DOCS.md:862-952` documents the new type, the hosts
+- `opencode_vscode_famille/DOCS.md:862-959` documents the new type, the hosts
   and bounds, the `IMAGES:` output and the inline image syntax.
   `scripts/test-atelier-web.sh` covers the `jq` ↔ Node parity, the new
   bounds, the exclusive collisions, the expired-deadline paths (no unhandled

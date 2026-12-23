@@ -35,8 +35,10 @@
  *     upload.wikimedia.org, refuses ailleurs et dans les redirections), delai
  *     global 30 s, au plus 12 candidats examines, 1 a 2 fichiers JPEG/PNG/WebP
  *     reels <= 2 Mio et <= 2048 px par cote (refus au-dela, aucun
- *     redimensionnement), decodage Chromium hors ligne (data:/blob:/about:blank,
- *     JavaScript desactive, orientation EXIF appliquee) et conversion PNG 8 bits.
+ *     redimensionnement), chargement par route memoire (URL synthetique servie
+ *     par context.route/fulfill, aucune data URL), decodage Chromium hors ligne
+ *     (data:/blob:/about:blank, JavaScript desactive, orientation EXIF
+ *     appliquee) et conversion PNG 8 bits.
  */
 import crypto from 'node:crypto';
 import dns from 'node:dns';
@@ -65,6 +67,7 @@ const MAX_IMAGE_BODY_BYTES = 2 * 1024 * 1024;
 const MAX_IMAGE_SIDE = 2048;
 const MAX_METADATA_CHARS = 300;
 const SHUTDOWN_CLOSE_MS = 5000;
+const IMAGE_ROUTE_URL = 'https://atelier-web.invalid/image';
 const DNS_SERVERS = ['1.1.1.3', '1.0.0.3'];
 const ALLOWED_TYPES = [
   'text/html',
@@ -1220,6 +1223,13 @@ async function convertToPng(imageBuffer, mime, width, height, deadline) {
       await withDeadline(
         () => context.route('**/*', (route) => {
           const target = route.request().url();
+          if (target === IMAGE_ROUTE_URL) {
+            return route.fulfill({
+              status: 200,
+              contentType: mime,
+              body: imageBuffer,
+            });
+          }
           if (/^(data|blob):/i.test(target) || /^about:blank(?:[?#].*)?$/i.test(target)) {
             return route.continue();
           }
@@ -1233,8 +1243,7 @@ async function convertToPng(imageBuffer, mime, width, height, deadline) {
         deadline,
         'delai depasse (page Chromium)',
       );
-      const dataUri = `data:${mime};base64,${imageBuffer.toString('base64')}`;
-      const html = `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:0;background:#fff}img{display:block;width:${width}px;height:${height}px}</style></head><body><img id="atelier-web-image" src="${dataUri}"></body></html>`;
+      const html = `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:0;background:#fff}img{display:block;width:${width}px;height:${height}px}</style></head><body><img id="atelier-web-image" src="${IMAGE_ROUTE_URL}"></body></html>`;
       await withDeadline(
         () => page.setContent(html, { waitUntil: 'load', timeout: remaining() }),
         deadline,

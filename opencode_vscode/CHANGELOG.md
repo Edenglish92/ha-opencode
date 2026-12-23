@@ -8,7 +8,7 @@
   `{"type":"image","query":"…","max":2}` (query same 1–200 printable-character
   rule, optional integer `max` 1–2 default 2, no agent-supplied `url`, unknown
   fields refused, `jq` ↔ Node parity with `--validate`;
-  `atelier-web.sh:14-43,112-136,182-187`, `atelier-web.mjs:50-88,186-211`).
+  `atelier-web.sh:14-43,112-136,182-187`, `atelier-web.mjs:52-91,189-214`).
   The Commons API is called without a key (namespace 6, `iiprop=url|size|mime|extmetadata`,
   filtered metadata, descriptive User-Agent, bounded retries on
   `cirrussearch-too-busy-error`), only `commons.wikimedia.org` and
@@ -23,11 +23,14 @@
   candidates, JPEG/PNG/WebP real bytes ≤ 2 MiB and declared/decoded dimensions
   ≤ 2048 px per side (EXIF orientation applied by Chromium, swapped pairs
   accepted, no resize), bounded offline Chromium decode/conversion to 8-bit
-  PNG, then at most `max` files `image-web.png`, `image-web-2.png`… written in
-  the session directory (mode 644, temporary then atomic exclusive link, never
+  PNG (loaded through an in-memory `context.route`/`route.fulfill` of the
+  synthetic `https://atelier-web.invalid/image` while kept offline, not a data
+  URL, avoiding Chromium's ~2 MiB data-URL limit; other URLs aborted), then at
+  most `max` files `image-web.png`, `image-web-2.png`… written in the session
+  directory (mode 644, temporary then atomic exclusive link, never
   overwriting, removed on failure). stdout gives one absolute path per line
   then `IMAGES: {"images":[{"file":…,"source":…,"author":…,"license":…}]}`
-  (`atelier-web.mjs:61-88,910-1293,1311-1422,1435-1441`).
+  (`atelier-web.mjs:63-91,913-1302,1320-1431,1444-1450`).
 - **Family portal inline images**: `opencode_vscode/family-portal/markdown.js`
   renders `![alt](url)` only for the local gallery route
   `/api/me/files/<file>` with a gallery raster extension and a safe file name;
@@ -41,7 +44,7 @@
   calls with `max` 1 or 2 and 4 images total (2 × 2) inside the existing
   4-call web quota, PNG re-read and refusal, source/author/licence citation
   and `![description](/api/me/files/<name>)` display; permissions unchanged.
-  `opencode_vscode_famille/DOCS.md:862-952` documents the type and inline
+  `opencode_vscode_famille/DOCS.md:862-959` documents the type and inline
   display; `scripts/test-atelier-web.sh` (including exclusive collision,
   EXIF/WebP dimension, expired-deadline without unhandled rejection and
   closure-budget unit cases, missing-timeout refusal and wrapper timeout codes

@@ -118,7 +118,11 @@ for needle in \
   'const MAX_IMAGE_BODY_BYTES = 2 * 1024 * 1024;' \
   'const MAX_IMAGE_SIDE = 2048;' \
   'const SHUTDOWN_CLOSE_MS = 5000;' \
+  "const IMAGE_ROUTE_URL = 'https://atelier-web.invalid/image';" \
   'await closeQuietly(' \
+  'route.fulfill({' \
+  'contentType: mime,' \
+  'body: imageBuffer,' \
   "const COMMONS_HOST = 'commons.wikimedia.org';" \
   "const UPLOAD_HOST = 'upload.wikimedia.org';" \
   "const ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];" \
@@ -126,6 +130,9 @@ for needle in \
   'IMAGES: '; do
   grep -Fq -- "$needle" "$mjs" || err "bornes web ADR-0077 : '$needle' absent de $mjs"
 done
+if grep -Fq "data:\${mime};base64" "$mjs" || grep -Fq "imageBuffer.toString('base64')" "$mjs"; then
+  err "image web : data URL base64 encore presente (doit passer par context.route/fulfill)"
+fi
 for old in \
   'const MAX_RESULTS = 8;' \
   'const MAX_REDIRECTS = 3;' \
