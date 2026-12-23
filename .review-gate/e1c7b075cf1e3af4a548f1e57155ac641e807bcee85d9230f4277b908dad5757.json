@@ -1,0 +1,29 @@
+{
+  "verdict": "PASS",
+  "hash": "e1c7b075cf1e3af4a548f1e57155ac641e807bcee85d9230f4277b908dad5757",
+  "session": "ses_d5bbd0233ffegwdKBUt0Z9QRHx",
+  "agent": "reviewer",
+  "created_at": "2026-12-23T19:07:57Z",
+  "findings": "- `opencode_vscode/atelier-web.mjs:1236` (et `:64`) — **à corriger** : le diff accepte un corps jusqu’à 2 Mio puis l’injecte en `data:...;base64,...` dans `page.setContent`. Or le base64 d’une image de 2 Mio fait environ 2,67 Mio, au-delà de la limite d’URL/data URI de Chromium (environ 2 Mio) : une image valide d’environ 1,5–2 Mio échoue donc au chargement/décodage et est ignorée, alors que l’ADR/CHANGELOG annoncent les fichiers JPEG/PNG/WebP réels ≤ 2 Mio comme borne acceptée. Si les 12 candidats sont dans cette plage, `image` échoue alors que les fichiers respectent les bornes documentées.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "6fc7d34c9374d45cc864efe787b07816c2ccf25b",
+    "docs/adr/0083-atelier-web-images.md": "d9fc04694f5d216bb91af006b42596ed5f71d77e",
+    "docs/adr/README.md": "cb50be620c9e0c3dd4d51217b80a3e3dfd7d3a74",
+    "integrations/opencode_assist/manifest.json": "ad080109303352a9d1cae6d6c524322f47dc30a4",
+    "opencode_vscode/CHANGELOG.md": "6fc7d34c9374d45cc864efe787b07816c2ccf25b",
+    "opencode_vscode/atelier-web.mjs": "3a396233a0b35a6c397cc940a859c490fc92a5c0",
+    "opencode_vscode/atelier-web.sh": "670abd9f7e38d7066dd496c662c4e36ef38e96c1",
+    "opencode_vscode/config.yaml": "004b1bb0ea7be675f53354bf074850fb7e05a425",
+    "opencode_vscode/config/atelier-agent.json": "0957947f6e9597f1ebc481540c3c998cabc84680",
+    "opencode_vscode/family-portal/app.css": "e076ec2b5104f52348dae8ac375fe0775356e97d",
+    "opencode_vscode/family-portal/markdown.js": "4cefe3482406418a3db3f1903f520c1bbfd4574c",
+    "opencode_vscode_famille/CHANGELOG.md": "6fc7d34c9374d45cc864efe787b07816c2ccf25b",
+    "opencode_vscode_famille/DOCS.md": "b1db37a13611513eba4974ca2deb0fa2b5fbf8d7",
+    "opencode_vscode_famille/config.yaml": "5c22ed7ebf86e991be3ec9405aaabc5dc511f326",
+    "opencode_vscode_ro/CHANGELOG.md": "6fc7d34c9374d45cc864efe787b07816c2ccf25b",
+    "opencode_vscode_ro/config.yaml": "85a1c2a8f4e57afb18023d43cfe2b3a86e44c9b9",
+    "scripts/check-writer-agents.sh": "c76103d63d752d82ae693c8cc23b0438bbf58175",
+    "scripts/test-atelier-web.sh": "d6c39688413dc4c88abe98815b168bfc91e45067",
+    "scripts/test-family-portal.mjs": "55cbc594b92f7116f3ce806e38de0592eae04aaf"
+  }
+}

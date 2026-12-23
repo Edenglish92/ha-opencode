@@ -1,5 +1,56 @@
 # Changelog
 
+## 0.19.0
+
+- **Family atelier web: Wikimedia Commons images and inline portal display
+  (ADR-0083, amending ADR-0049 and ADR-0077)**: new `image` request type in
+  `opencode_vscode/atelier-web.sh` / `atelier-web.mjs`:
+  `{"type":"image","query":"…","max":2}` (query same 1–200 printable-character
+  rule, optional integer `max` 1–2 default 2, no agent-supplied `url`, unknown
+  fields refused, `jq` ↔ Node parity with `--validate`;
+  `atelier-web.sh:14-43,112-136,182-187`, `atelier-web.mjs:50-88,186-211`).
+  The Commons API is called without a key (namespace 6, `iiprop=url|size|mime|extmetadata`,
+  filtered metadata, descriptive User-Agent, bounded retries on
+  `cirrussearch-too-busy-error`), only `commons.wikimedia.org` and
+  `upload.wikimedia.org` are allowed (redirects revalidated); the 30 s deadline
+  bounds the network calls and every Chromium wait; local file steps are
+  awaited normally, remaining time is checked before `writeFile`, `chmod`
+  and `link` only, the temporary removal is not subject to the deadline and
+  always executes (normal removal awaited asynchronously, only the failure
+  fallback synchronous), context/browser closures always get a fresh
+  independent 5 s budget each (up to 10 s after the 30 s deadline), and a
+  hard external `timeout -k 5 45` around Node is the final filet; at most 12
+  candidates, JPEG/PNG/WebP real bytes ≤ 2 MiB and declared/decoded dimensions
+  ≤ 2048 px per side (EXIF orientation applied by Chromium, swapped pairs
+  accepted, no resize), bounded offline Chromium decode/conversion to 8-bit
+  PNG, then at most `max` files `image-web.png`, `image-web-2.png`… written in
+  the session directory (mode 644, temporary then atomic exclusive link, never
+  overwriting, removed on failure). stdout gives one absolute path per line
+  then `IMAGES: {"images":[{"file":…,"source":…,"author":…,"license":…}]}`
+  (`atelier-web.mjs:61-88,910-1293,1311-1422,1435-1441`).
+- **Family portal inline images**: `opencode_vscode/family-portal/markdown.js`
+  renders `![alt](url)` only for the local gallery route
+  `/api/me/files/<file>` with a gallery raster extension and a safe file name;
+  any other URL stays literal text. `alt` is escaped plain text,
+  `loading="lazy"`, DOM `img` via `createElement`, responsive style in
+  `app.css`; CSP unchanged (`img-src 'self' data:`)
+  (`markdown.js:18-54,104-123,545-555,656-661`, `app.css:1106-1114`;
+  tests `scripts/test-family-portal.mjs:5836-5926`).
+- **Atelier prompt and docs**: `opencode_vscode/config/atelier-agent.json:2,190`
+  documents the `image` schema, bounds, `IMAGES:` metadata, at most 2 `image`
+  calls with `max` 1 or 2 and 4 images total (2 × 2) inside the existing
+  4-call web quota, PNG re-read and refusal, source/author/licence citation
+  and `![description](/api/me/files/<name>)` display; permissions unchanged.
+  `opencode_vscode_famille/DOCS.md:862-952` documents the type and inline
+  display; `scripts/test-atelier-web.sh` (including exclusive collision,
+  EXIF/WebP dimension, expired-deadline without unhandled rejection and
+  closure-budget unit cases, missing-timeout refusal and wrapper timeout codes
+  124/137) and
+  `scripts/check-writer-agents.sh` (numbers 2/4) add the matching assertions.
+- App version bumped to 0.19.0 in the three `config.yaml` files and
+  `integrations/opencode_assist/manifest.json`; the four CHANGELOG copies are
+  identical. ADR-0083 is accepted in `docs/adr/README.md`. ADR: 0083.
+
 ## 0.18.0
 
 - **Family portal: per-turn draft accumulator (ADR-0082, amending ADR-0080)**:

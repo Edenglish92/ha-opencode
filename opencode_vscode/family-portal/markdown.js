@@ -15,6 +15,42 @@
     return value;
   }
 
+  // Image inline : uniquement /api/me/files/<fichier> (route des vignettes de
+  // la galerie), extension raster de la galerie, nom simple sans traversee ni
+  // requete. Toute autre URL reste du texte litteral.
+  var LOCAL_IMAGE_PATH = /^\/api\/me\/files\/([^\/?#]+)$/;
+  var RASTER_IMAGE_EXT = /\.(?:png|jpe?g|webp|gif)$/i;
+  var MAX_IMAGE_NAME_CHARS = 120;
+
+  function safeImageUrl(raw) {
+    var value = String(raw == null ? '' : raw).trim();
+    if (!value) return '';
+    if (/[\u0000-\u001f\u007f\s]/.test(value)) return '';
+    var match = LOCAL_IMAGE_PATH.exec(value);
+    if (!match) return '';
+    var name;
+    try {
+      name = decodeURIComponent(match[1]);
+    } catch (err) {
+      return '';
+    }
+    if (!name || name.length > MAX_IMAGE_NAME_CHARS) return '';
+    if (name.charAt(0) === '.') return '';
+    if (name.indexOf('..') !== -1 || name.indexOf('/') !== -1 || name.indexOf('\\') !== -1) {
+      return '';
+    }
+    if (/[?#]/.test(name)) return '';
+    if (/[\u0000-\u001f\u007f-\u009f]/.test(name)) return '';
+    if (!RASTER_IMAGE_EXT.test(name)) return '';
+    return value;
+  }
+
+  function decodeAltText(raw) {
+    return String(raw == null ? '' : raw).replace(/\\(.)/g, function (match, ch) {
+      return ESCAPABLE.indexOf(ch) !== -1 ? ch : match;
+    });
+  }
+
   var MAX_BLOCK_DEPTH = 8;
   var MAX_INLINE_DEPTH = 8;
 
@@ -63,6 +99,27 @@
         buffer += fence;
         i += tickCount;
         continue;
+      }
+
+      // Image Markdown ![alt](url) : chemin local de la galerie seulement.
+      if (ch === '!' && text.charAt(i + 1) === '[') {
+        var imageMatch = /^!\[((?:\\.|[^\]\\])*)\]\(([^)]*)\)/.exec(text.slice(i));
+        if (imageMatch) {
+          var imageSrc = safeImageUrl(imageMatch[2]);
+          if (imageSrc) {
+            flush();
+            nodes.push({
+              type: 'image',
+              src: imageSrc,
+              alt: decodeAltText(imageMatch[1]),
+            });
+            i += imageMatch[0].length;
+            continue;
+          }
+          buffer += imageMatch[0];
+          i += imageMatch[0].length;
+          continue;
+        }
       }
 
       // Lien Markdown [texte](url) : http(s) uniquement.
@@ -485,6 +542,17 @@
         parent.appendChild(el);
         return;
       }
+      if (node.type === 'image') {
+        var src = safeImageUrl(node.src);
+        if (!src) return;
+        var img = doc.createElement('img');
+        img.setAttribute('src', src);
+        img.setAttribute('alt', typeof node.alt === 'string' ? node.alt : '');
+        img.setAttribute('loading', 'lazy');
+        img.className = 'markdown-image';
+        parent.appendChild(img);
+        return;
+      }
       if (node.type === 'link') {
         var href = safeUrl(node.href);
         if (!href) {
@@ -589,5 +657,6 @@
     parseMarkdown: parseMarkdown,
     renderMarkdown: renderMarkdown,
     safeUrl: safeUrl,
+    safeImageUrl: safeImageUrl,
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

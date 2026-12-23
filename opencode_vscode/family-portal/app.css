@@ -1103,6 +1103,16 @@ summary:focus-visible,
   overflow-wrap: anywhere;
 }
 
+.markdown-body img.markdown-image {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0.6rem 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+}
+
 .markdown-body hr {
   margin: 0.8rem 0;
   border: 0;

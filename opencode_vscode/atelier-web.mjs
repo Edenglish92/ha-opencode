@@ -6,8 +6,13 @@
  *   node /etc/atelier-web.mjs <demande.json> <type>
  *
  * La demande a deja ete validee par le wrapper et deplacee dans le dossier de
- * session ; ce script la revalide. Aucune ecriture de fichier : stdout seulement,
- * erreurs sur stderr avec le prefixe [atelier-web] et code 1.
+ * session ; ce script la revalide. search et fetch n'ecrivent aucun fichier :
+ * stdout seulement. image interroge l'API Wikimedia Commons (sans cle), puis
+ * telecharge et convertit des images en PNG dans le dossier de session :
+ * image-web.png puis image-web-2.png... (mode 644, temporaire puis lien
+ * exclusif, supprime en cas d'echec) ; un chemin absolu par ligne sur stdout puis une
+ * derniere ligne IMAGES: {...} (fichier, page source Commons, auteur,
+ * licence). Erreurs sur stderr avec le prefixe [atelier-web] et code 1.
  *
  * Reseau :
  *   - resolution DNS explicite par le resolveur familial Cloudflare for
@@ -25,14 +30,24 @@
  *     converti en texte (<= 20 000 car.) ;
  *   - search : DuckDuckGo Lite avec SafeSearch force (kp=1), jusqu'a 12
  *     resultats filtres (hote bloque/prive/irresolvable ecarte), sortie
- *     <= 12 000 car.
+ *     <= 12 000 car. ;
+ *   - image : Wikimedia Commons seul (hotes commons.wikimedia.org et
+ *     upload.wikimedia.org, refuses ailleurs et dans les redirections), delai
+ *     global 30 s, au plus 12 candidats examines, 1 a 2 fichiers JPEG/PNG/WebP
+ *     reels <= 2 Mio et <= 2048 px par cote (refus au-dela, aucun
+ *     redimensionnement), decodage Chromium hors ligne (data:/blob:/about:blank,
+ *     JavaScript desactive, orientation EXIF appliquee) et conversion PNG 8 bits.
  */
+import crypto from 'node:crypto';
 import dns from 'node:dns';
+import { rmSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import https from 'node:https';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import zlib from 'node:zlib';
 
-const ATELIER_TYPES = ['search', 'fetch'];
+const ATELIER_TYPES = ['search', 'fetch', 'image'];
 const MAX_REQUEST_BYTES = 65536;
 const MAX_QUERY_CHARS = 200;
 const MAX_URL_CHARS = 2048;
@@ -43,6 +58,13 @@ const MAX_SEARCH_OUTPUT_CHARS = 12000;
 const MAX_RESULTS = 12;
 const MAX_REDIRECTS = 5;
 const DEADLINE_MS = 15000;
+const IMAGE_DEADLINE_MS = 30000;
+const MAX_IMAGE_COUNT = 2;
+const MAX_IMAGE_CANDIDATES = 12;
+const MAX_IMAGE_BODY_BYTES = 2 * 1024 * 1024;
+const MAX_IMAGE_SIDE = 2048;
+const MAX_METADATA_CHARS = 300;
+const SHUTDOWN_CLOSE_MS = 5000;
 const DNS_SERVERS = ['1.1.1.3', '1.0.0.3'];
 const ALLOWED_TYPES = [
   'text/html',
@@ -51,6 +73,16 @@ const ALLOWED_TYPES = [
   'text/markdown',
   'application/xhtml+xml',
 ];
+const ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+const COMMONS_HOST = 'commons.wikimedia.org';
+const UPLOAD_HOST = 'upload.wikimedia.org';
+const ALLOWED_IMAGE_HOSTS = [COMMONS_HOST, UPLOAD_HOST];
+const COMMONS_API_URL = 'https://commons.wikimedia.org/w/api.php';
+const COMMONS_USER_AGENT = 'AtelierFamilial (family portal; https://github.com/Edenglish92/ha-opencode)';
+const COMMONS_MAX_ATTEMPTS = 4;
+const COMMONS_RETRY_MS = 1500;
+const MAX_COMMONS_URL_CHARS = MAX_URL_CHARS + MAX_QUERY_CHARS * 12 + 256;
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const SEARCH_URL = 'https://lite.duckduckgo.com/lite/?kp=1&q=';
 const MAX_SEARCH_URL_CHARS = MAX_URL_CHARS + MAX_QUERY_CHARS * 12 + 64;
 const USER_AGENT = 'Mozilla/5.0 (compatible; atelier-web/1.0)';
@@ -151,6 +183,15 @@ function validateUrl(input, options = {}) {
   return parsed;
 }
 
+function checkImageMax(value) {
+  if (typeof value !== 'number' || !Number.isInteger(value)) {
+    fail('max : entier attendu');
+  }
+  if (value < 1) fail('max : trop petit (min 1)');
+  if (value > MAX_IMAGE_COUNT) fail(`max : trop grand (max ${MAX_IMAGE_COUNT})`);
+  return value;
+}
+
 function validateRequest(req) {
   if (!isObject(req)) fail('demande : objet JSON attendu');
   if (!has(req, 'type')) fail('type : champ requis');
@@ -159,9 +200,13 @@ function validateRequest(req) {
   if (req.type === 'search') {
     checkKeys(req, ['type', 'query'], 'search');
     checkQuery(req.query);
-  } else {
+  } else if (req.type === 'fetch') {
     checkKeys(req, ['type', 'url'], 'fetch');
     validateUrl(req.url);
+  } else {
+    checkKeys(req, ['type', 'query', 'max'], 'image');
+    checkQuery(req.query);
+    if (has(req, 'max')) checkImageMax(req.max);
   }
 }
 
@@ -189,7 +234,7 @@ async function loadRequest(file, expectedType) {
     fail('demande : JSON invalide');
   }
   validateRequest(req);
-  if (req.type !== expectedType) {
+  if (expectedType !== null && req.type !== expectedType) {
     fail(`type transmis (${expectedType}) different de la demande (${req.type})`);
   }
   return req;
@@ -423,7 +468,8 @@ function requestOnce(url, target, deadline, headers) {
   });
 }
 
-function readBody(res, req, deadline) {
+function readBody(res, req, deadline, maxBodyBytes = MAX_BODY_BYTES, rejectOversize = false) {
+  const maxRawBytes = 2 * maxBodyBytes;
   return new Promise((resolve, reject) => {
     const encoding = String(res.headers['content-encoding'] || '').trim().toLowerCase();
     let source = res;
@@ -472,22 +518,31 @@ function readBody(res, req, deadline) {
     function onRawData(chunk) {
       if (done) return;
       rawTotal += chunk.length;
-      if (rawTotal > MAX_RAW_BYTES) {
-        finish(new WebError(`reponse brute trop volumineuse (max ${MAX_RAW_BYTES} octets)`));
+      if (rawTotal > maxRawBytes) {
+        finish(new WebError(`reponse brute trop volumineuse (max ${maxRawBytes} octets)`));
       }
     }
     function onData(chunk) {
       if (done) return;
-      const remaining = MAX_BODY_BYTES - total;
+      if (rejectOversize) {
+        if (total + chunk.length > maxBodyBytes) {
+          finish(new WebError(`reponse trop volumineuse (max ${Math.round(maxBodyBytes / (1024 * 1024))} Mio)`));
+          return;
+        }
+        chunks.push(chunk);
+        total += chunk.length;
+        return;
+      }
+      const remaining = maxBodyBytes - total;
       if (chunk.length > remaining) {
         chunks.push(chunk.subarray(0, remaining));
-        total = MAX_BODY_BYTES;
+        total = maxBodyBytes;
         finish(null, { buffer: Buffer.concat(chunks, total), truncated: true });
         return;
       }
       chunks.push(chunk);
       total += chunk.length;
-      if (total >= MAX_BODY_BYTES) {
+      if (total >= maxBodyBytes) {
         finish(null, { buffer: Buffer.concat(chunks, total), truncated: true });
       }
     }
@@ -502,9 +557,9 @@ function readBody(res, req, deadline) {
   });
 }
 
-function buildHeaders(accept) {
+function buildHeaders(accept, userAgent) {
   return {
-    'user-agent': USER_AGENT,
+    'user-agent': userAgent || USER_AGENT,
     accept,
     'accept-encoding': 'gzip, br',
     'accept-language': 'fr-FR,fr;q=0.9,en;q=0.6',
@@ -512,10 +567,17 @@ function buildHeaders(accept) {
   };
 }
 
+function ensureAllowedHost(host, allowedHosts) {
+  if (Array.isArray(allowedHosts) && allowedHosts.length > 0 && !allowedHosts.includes(host)) {
+    fail(`hote refuse: ${host}`);
+  }
+}
+
 async function fetchRaw(initialInput, deadline, accept, options = {}) {
   let url = validateUrl(initialInput, options);
+  ensureAllowedHost(url.hostname, options.allowedHosts);
   let redirects = 0;
-  const headers = buildHeaders(accept);
+  const headers = buildHeaders(accept, options.userAgent);
   for (;;) {
     const targets = await resolveHost(url.hostname, deadline);
     let response = null;
@@ -548,6 +610,7 @@ async function fetchRaw(initialInput, deadline, accept, options = {}) {
         fail('redirection invalide');
       }
       url = validateUrl(next.href, options);
+      ensureAllowedHost(url.hostname, options.allowedHosts);
       continue;
     }
     if (status < 200 || status >= 300) {
@@ -556,12 +619,14 @@ async function fetchRaw(initialInput, deadline, accept, options = {}) {
       fail(`reponse HTTP ${status}`);
     }
     const contentType = String(res.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
-    if (!ALLOWED_TYPES.includes(contentType)) {
+    const allowedTypes = Array.isArray(options.allowedTypes) ? options.allowedTypes : ALLOWED_TYPES;
+    if (!allowedTypes.includes(contentType)) {
       res.destroy();
       req.destroy();
       fail(`type de contenu refuse: ${contentType || 'absent'}`);
     }
-    const body = await readBody(res, req, deadline);
+    const maxBodyBytes = typeof options.maxBodyBytes === 'number' ? options.maxBodyBytes : MAX_BODY_BYTES;
+    const body = await readBody(res, req, deadline, maxBodyBytes, options.rejectOversize === true);
     return {
       finalUrl: url.href,
       contentType,
@@ -834,19 +899,558 @@ async function runSearch(query, deadline) {
   process.stdout.write(`${truncateChars(out.trimEnd(), MAX_SEARCH_OUTPUT_CHARS)}\n`);
 }
 
+// --- image ----------------------------------------------------------------
+
+function cleanMetadata(value, maxChars = MAX_METADATA_CHARS) {
+  if (typeof value !== 'string') return '';
+  const text = stripControlAndFormat(htmlToText(value), false).replace(/\s+/g, ' ').trim();
+  return truncateChars(text, maxChars, '...');
+}
+
+function commonsSearchUrl(query) {
+  const params = [
+    ['action', 'query'],
+    ['generator', 'search'],
+    ['gsrnamespace', '6'],
+    ['gsrsearch', query],
+    ['gsrlimit', String(MAX_IMAGE_CANDIDATES)],
+    ['prop', 'imageinfo'],
+    ['iiprop', 'url|size|mime|extmetadata'],
+    ['iiextmetadatafilter', 'Artist|LicenseShortName|LicenseUrl|ObjectName|Credit'],
+    ['format', 'json'],
+    ['formatversion', '2'],
+  ];
+  const search = params
+    .map(([key, value]) => `${key}=${encodeURIComponent(value)}`)
+    .join('&');
+  return `${COMMONS_API_URL}?${search}`;
+}
+
+async function commonsCandidates(query, deadline) {
+  const url = commonsSearchUrl(query);
+  const options = {
+    maxChars: MAX_COMMONS_URL_CHARS,
+    allowedHosts: [COMMONS_HOST],
+    allowedTypes: ['application/json'],
+    userAgent: COMMONS_USER_AGENT,
+  };
+  validateUrl(url, options);
+  for (let attempt = 1; attempt <= COMMONS_MAX_ATTEMPTS; attempt += 1) {
+    if (Date.now() >= deadline) fail('delai depasse (recherche Commons)');
+    let page;
+    try {
+      page = await fetchRaw(url, deadline, 'application/json', options);
+    } catch (err) {
+      const message = err instanceof WebError ? err.message : ((err && err.message) || String(err));
+      fail(`recherche Commons impossible: ${message}`);
+    }
+    let payload;
+    try {
+      payload = JSON.parse(page.buffer.toString('utf8'));
+    } catch {
+      fail('reponse de l\'API Commons illisible');
+    }
+    if (isObject(payload) && payload.error) {
+      const code = String(payload.error.code || 'inconnue');
+      const info = cleanMetadata(payload.error.info, 200);
+      if (code === 'cirrussearch-too-busy-error' && attempt < COMMONS_MAX_ATTEMPTS) {
+        const wait = Math.min(COMMONS_RETRY_MS, Math.max(0, deadline - Date.now() - 1000));
+        if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+        continue;
+      }
+      fail(`API Commons en erreur: ${code}${info ? ` (${info})` : ''}`);
+    }
+    const pages = isObject(payload) && isObject(payload.query) && Array.isArray(payload.query.pages)
+      ? payload.query.pages
+      : null;
+    if (!pages) fail('reponse de l\'API Commons sans resultats');
+    return pages
+      .map((item, position) => ({
+        item,
+        order: isObject(item) && Number.isInteger(item.index) ? item.index : position,
+      }))
+      .sort((a, b) => a.order - b.order)
+      .map((entry) => entry.item);
+  }
+  fail('recherche Commons impossible');
+  return null;
+}
+
+function candidateFromPage(page) {
+  if (!isObject(page)) return null;
+  const title = typeof page.title === 'string' ? page.title : '';
+  const info = Array.isArray(page.imageinfo) && isObject(page.imageinfo[0])
+    ? page.imageinfo[0]
+    : null;
+  if (!info) return null;
+  const mime = String(info.mime || '').toLowerCase();
+  if (!ALLOWED_IMAGE_TYPES.includes(mime)) return null;
+  const width = Number(info.width);
+  const height = Number(info.height);
+  const size = Number(info.size);
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1) return null;
+  if (width > MAX_IMAGE_SIDE || height > MAX_IMAGE_SIDE) return null;
+  if (!Number.isFinite(size) || size < 1 || size > MAX_IMAGE_BODY_BYTES) return null;
+  if (typeof info.url !== 'string') return null;
+  let imageUrl;
+  try {
+    imageUrl = validateUrl(info.url);
+  } catch {
+    return null;
+  }
+  if (!ALLOWED_IMAGE_HOSTS.includes(imageUrl.hostname) || imageUrl.hostname !== UPLOAD_HOST) return null;
+  let source = null;
+  if (typeof info.descriptionurl === 'string') {
+    try {
+      const parsed = validateUrl(info.descriptionurl);
+      if (parsed.hostname === COMMONS_HOST) source = parsed.href;
+    } catch {
+      source = null;
+    }
+  }
+  if (!source) {
+    const cleanTitle = title.replace(/^File:/i, '');
+    if (!cleanTitle) return null;
+    try {
+      const parsed = validateUrl(
+        `https://commons.wikimedia.org/wiki/File:${encodeURIComponent(cleanTitle)}`,
+      );
+      if (parsed.hostname === COMMONS_HOST) source = parsed.href;
+    } catch {
+      return null;
+    }
+  }
+  if (!source) return null;
+  const extmeta = isObject(info.extmetadata) ? info.extmetadata : {};
+  const metadata = (key) => cleanMetadata(extmeta[key] && extmeta[key].value);
+  const author = metadata('Artist') || metadata('Credit') || 'auteur inconnu';
+  const license = metadata('LicenseShortName') || 'licence inconnue';
+  return {
+    title: cleanMetadata(title, 200) || 'Fichier Commons',
+    url: imageUrl.href,
+    mime,
+    width,
+    height,
+    source,
+    author,
+    license,
+  };
+}
+
+function readJpegDimensions(buffer) {
+  let i = 2;
+  while (i + 9 < buffer.length) {
+    if (buffer[i] !== 0xff) {
+      i += 1;
+      continue;
+    }
+    let marker = buffer[i + 1];
+    while (marker === 0xff && i + 2 < buffer.length) {
+      i += 1;
+      marker = buffer[i + 1];
+    }
+    if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+      i += 2;
+      continue;
+    }
+    if (marker === 0xd9 || marker === 0xda || i + 3 >= buffer.length) break;
+    const len = buffer.readUInt16BE(i + 2);
+    if (len < 2) break;
+    const isSof = (marker >= 0xc0 && marker <= 0xc3)
+      || (marker >= 0xc5 && marker <= 0xc7)
+      || (marker >= 0xc9 && marker <= 0xcb)
+      || (marker >= 0xcd && marker <= 0xcf);
+    if (isSof && i + 8 < buffer.length) {
+      const height = buffer.readUInt16BE(i + 5);
+      const width = buffer.readUInt16BE(i + 7);
+      if (width > 0 && height > 0) return { width, height };
+    }
+    i += 2 + len;
+  }
+  return null;
+}
+
+export function imageDimensions(buffer, mime) {
+  if (mime === 'image/png') {
+    if (buffer.length < 24 || !buffer.subarray(0, 8).equals(PNG_SIGNATURE)
+        || buffer.toString('ascii', 12, 16) !== 'IHDR') {
+      return null;
+    }
+    return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) };
+  }
+  if (mime === 'image/jpeg') {
+    if (buffer.length < 3 || buffer[0] !== 0xff || buffer[1] !== 0xd8 || buffer[2] !== 0xff) {
+      return null;
+    }
+    return readJpegDimensions(buffer);
+  }
+  if (mime === 'image/webp') {
+    if (buffer.length < 30 || buffer.toString('ascii', 0, 4) !== 'RIFF'
+        || buffer.toString('ascii', 8, 12) !== 'WEBP') {
+      return null;
+    }
+    const chunk = buffer.toString('ascii', 12, 16);
+    if (chunk === 'VP8 ') {
+      if (buffer[23] !== 0x9d || buffer[24] !== 0x01 || buffer[25] !== 0x2a) return null;
+      return {
+        width: buffer.readUInt16LE(26) & 0x3fff,
+        height: buffer.readUInt16LE(28) & 0x3fff,
+      };
+    }
+    if (chunk === 'VP8L') {
+      if (buffer[20] !== 0x2f) return null;
+      const bits = buffer.readUInt32LE(21);
+      return {
+        width: (bits & 0x3fff) + 1,
+        height: ((bits >>> 14) & 0x3fff) + 1,
+      };
+    }
+    if (chunk === 'VP8X') {
+      const width = 1 + (buffer[24] | (buffer[25] << 8) | (buffer[26] << 16));
+      const height = 1 + (buffer[27] | (buffer[28] << 8) | (buffer[29] << 16));
+      return { width, height };
+    }
+    return null;
+  }
+  return null;
+}
+
+export function withDeadline(task, deadline, message) {
+  const ms = deadline - Date.now();
+  if (typeof task === 'function') {
+    if (ms <= 0) return Promise.reject(new WebError(message));
+    let timer;
+    return Promise.race([
+      Promise.resolve().then(task),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new WebError(message)), ms);
+      }),
+    ]).finally(() => clearTimeout(timer));
+  }
+  // Repli pour une promesse deja creee : ne jamais la laisser sans handler
+  // quand le delai est deja expire (unhandledRejection Node 22).
+  const original = Promise.resolve(task);
+  if (ms <= 0) {
+    original.catch(() => {});
+    return Promise.reject(new WebError(message));
+  }
+  let timer;
+  return Promise.race([
+    original,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new WebError(message)), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+export async function closeQuietly(task, budgetMs, message) {
+  await withDeadline(task, Date.now() + budgetMs, message).catch(() => {});
+}
+
+export function decodedDimensionsValid(width, height) {
+  return Number.isInteger(width) && Number.isInteger(height)
+    && width > 0 && height > 0
+    && width <= MAX_IMAGE_SIDE && height <= MAX_IMAGE_SIDE;
+}
+
+function verifyPngBuffer(buffer) {
+  if (buffer.length < 33 || !buffer.subarray(0, 8).equals(PNG_SIGNATURE)
+      || buffer.toString('ascii', 12, 16) !== 'IHDR') {
+    fail('PNG converti invalide');
+  }
+  const width = buffer.readUInt32BE(16);
+  const height = buffer.readUInt32BE(20);
+  if (width < 1 || height < 1) fail('PNG converti invalide');
+  if (buffer[24] !== 8) fail('PNG converti invalide (profondeur 8 bits attendue)');
+  if (width > MAX_IMAGE_SIDE || height > MAX_IMAGE_SIDE) {
+    fail(`image trop grande (${width}x${height}, max ${MAX_IMAGE_SIDE} px par cote)`);
+  }
+  return { width, height };
+}
+
+async function convertToPng(imageBuffer, mime, width, height, deadline) {
+  let chromium;
+  try {
+    ({ chromium } = await withDeadline(
+      () => import('playwright'),
+      deadline,
+      'delai depasse (chargement Playwright)',
+    ));
+  } catch (err) {
+    if (err instanceof WebError) fail(err.message);
+    fail(`Chromium indisponible : ${(err && err.message) || err}`);
+  }
+  if (Date.now() >= deadline) fail('delai depasse');
+  const isLinuxRoot = process.platform === 'linux'
+    && typeof process.getuid === 'function'
+    && process.getuid() === 0;
+  const rootArgs = isLinuxRoot ? ['--no-sandbox', '--disable-dev-shm-usage'] : [];
+  const remaining = () => Math.max(1, deadline - Date.now());
+  let browser;
+  try {
+    browser = await withDeadline(
+      () => chromium.launch({
+        headless: true,
+        args: rootArgs,
+        timeout: remaining(),
+      }),
+      deadline,
+      'delai depasse (lancement Chromium)',
+    );
+  } catch (err) {
+    if (err instanceof WebError) fail(err.message);
+    fail(`impossible de lancer Chromium : ${(err && err.message) || err}`);
+  }
+  try {
+    const context = await withDeadline(
+      () => browser.newContext({
+        viewport: { width, height },
+        deviceScaleFactor: 1,
+        javaScriptEnabled: false,
+      }),
+      deadline,
+      'delai depasse (contexte Chromium)',
+    );
+    try {
+      await withDeadline(
+        () => context.setOffline(true),
+        deadline,
+        'delai depasse (mode hors ligne)',
+      );
+      await withDeadline(
+        () => context.route('**/*', (route) => {
+          const target = route.request().url();
+          if (/^(data|blob):/i.test(target) || /^about:blank(?:[?#].*)?$/i.test(target)) {
+            return route.continue();
+          }
+          return route.abort();
+        }),
+        deadline,
+        'delai depasse (routes hors ligne)',
+      );
+      const page = await withDeadline(
+        () => context.newPage(),
+        deadline,
+        'delai depasse (page Chromium)',
+      );
+      const dataUri = `data:${mime};base64,${imageBuffer.toString('base64')}`;
+      const html = `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:0;background:#fff}img{display:block;width:${width}px;height:${height}px}</style></head><body><img id="atelier-web-image" src="${dataUri}"></body></html>`;
+      await withDeadline(
+        () => page.setContent(html, { waitUntil: 'load', timeout: remaining() }),
+        deadline,
+        'delai depasse (chargement image)',
+      );
+      const decoded = await withDeadline(
+        () => page.evaluate(() => {
+          const img = document.getElementById('atelier-web-image');
+          if (!img) return Promise.resolve({ ok: false });
+          return img.decode()
+            .then(() => {
+              img.style.width = `${img.naturalWidth}px`;
+              img.style.height = `${img.naturalHeight}px`;
+              return { ok: true, width: img.naturalWidth, height: img.naturalHeight };
+            })
+            .catch(() => ({ ok: false }));
+        }),
+        deadline,
+        'delai depasse (decodage image)',
+      );
+      // Chromium applique l'orientation EXIF : naturalWidth/naturalHeight
+      // peuvent etre permutes par rapport aux dimensions stockees (SOF JPEG,
+      // VP8/VP8L/VP8X WebP). On n'exige donc pas l'egalite : les dimensions
+      // declarees ont deja ete bornees a 2048 px et on borne ici les dimensions
+      // decodees, puis on capture a ces dimensions reelles.
+      if (!decoded || decoded.ok !== true || !decodedDimensionsValid(decoded.width, decoded.height)) {
+        fail('image web illisible (decodage Chromium refuse ou dimensions hors bornes)');
+      }
+      if (decoded.width !== width || decoded.height !== height) {
+        await withDeadline(
+          () => page.setViewportSize({ width: decoded.width, height: decoded.height }),
+          deadline,
+          'delai depasse (redimensionnement vue)',
+        );
+      }
+      if (Date.now() >= deadline) fail('delai depasse');
+      return await withDeadline(
+        () => page.screenshot({ type: 'png', timeout: remaining() }),
+        deadline,
+        'delai depasse (capture PNG)',
+      );
+    } finally {
+      await closeQuietly(
+        () => context.close(),
+        SHUTDOWN_CLOSE_MS,
+        'delai depasse (fermeture contexte)',
+      );
+    }
+  } finally {
+    await closeQuietly(
+      () => browser.close(),
+      SHUTDOWN_CLOSE_MS,
+      'delai depasse (fermeture Chromium)',
+    );
+  }
+}
+
+async function resolveOutDir(jsonPath) {
+  const outDir = path.dirname(path.resolve(jsonPath));
+  let st;
+  try {
+    st = await fs.stat(outDir);
+  } catch {
+    fail('dossier de session introuvable');
+  }
+  if (!st.isDirectory()) fail('dossier de session invalide');
+  const account = path.basename(outDir);
+  if (!/^[A-Za-z0-9_-]+$/.test(account)) {
+    fail('dossier de session invalide (un seul niveau, nom [A-Za-z0-9_-]+)');
+  }
+  return outDir;
+}
+
+export async function writePngExclusive(outDir, base, buffer, deadline = null) {
+  const checkDeadline = (label) => {
+    if (typeof deadline === 'number' && Date.now() >= deadline) {
+      fail(`delai depasse (${label})`);
+    }
+  };
+  const cleanupTmp = (tmp) => {
+    try {
+      rmSync(tmp, { force: true });
+    } catch {
+      /* deja absent */
+    }
+  };
+  for (let index = 1; index <= 10000; index += 1) {
+    const stem = index === 1 ? base : `${base}-${index}`;
+    const candidate = path.join(outDir, `${stem}.png`);
+    if (path.dirname(candidate) !== outDir) fail('chemin de sortie invalide');
+    const tmp = path.join(
+      outDir,
+      `.${base}-${process.pid}-${crypto.randomBytes(6).toString('hex')}.tmp.png`,
+    );
+    try {
+      // Les operations locales sont attendues jusqu'au bout (pas de course
+      // avec le delai, qui ne peut pas les annuler) : le temps restant est
+      // verifie avant chaque etape et le filet dur externe (45 s) coupe un
+      // blocage pathologique. Le nettoyage intervient donc toujours apres la
+      // fin effective de l'operation en cours.
+      checkDeadline('ecriture image');
+      await fs.writeFile(tmp, buffer, { flag: 'wx', mode: 0o600 });
+      checkDeadline('mode image');
+      await fs.chmod(tmp, 0o644);
+      checkDeadline('lien image');
+      try {
+        // Creation atomique et exclusive : un lien dur echoue en EEXIST si la
+        // cible existe deja, sans jamais l'ecraser.
+        await fs.link(tmp, candidate);
+      } catch (err) {
+        cleanupTmp(tmp);
+        if (err && err.code === 'EEXIST') continue;
+        throw err;
+      }
+      // Le lien a reussi : le fichier final est annonce et ne doit pas etre
+      // supprime meme si le delai vient d'expirer pendant l'operation.
+      try {
+        await fs.rm(tmp, { force: true });
+      } catch {
+        cleanupTmp(tmp);
+      }
+      return candidate;
+    } catch (err) {
+      cleanupTmp(tmp);
+      throw err;
+    }
+  }
+  fail('trop de collisions de nom de sortie');
+  return null;
+}
+
+async function runImage(query, maxCount, deadline, outDir) {
+  checkQuery(query);
+  const pages = await commonsCandidates(query, deadline);
+  const examined = pages.slice(0, MAX_IMAGE_CANDIDATES);
+  const results = [];
+  const failures = [];
+  for (const page of examined) {
+    if (results.length >= maxCount) break;
+    if (Date.now() >= deadline) break;
+    const candidate = candidateFromPage(page);
+    if (!candidate) continue;
+    try {
+      const response = await fetchRaw(candidate.url, deadline, 'image/jpeg,image/png,image/webp', {
+        maxBodyBytes: MAX_IMAGE_BODY_BYTES,
+        rejectOversize: true,
+        allowedHosts: [UPLOAD_HOST],
+        allowedTypes: ALLOWED_IMAGE_TYPES,
+        userAgent: COMMONS_USER_AGENT,
+      });
+      const mime = response.contentType;
+      if (!ALLOWED_IMAGE_TYPES.includes(mime)) fail(`type d'image refuse: ${mime}`);
+      const dimensions = imageDimensions(response.buffer, mime);
+      if (!dimensions) fail('image web invalide (signature ou dimensions illisibles)');
+      if (dimensions.width > MAX_IMAGE_SIDE || dimensions.height > MAX_IMAGE_SIDE) {
+        fail(`image trop grande (${dimensions.width}x${dimensions.height}, max ${MAX_IMAGE_SIDE} px par cote)`);
+      }
+      const png = await convertToPng(
+        response.buffer,
+        mime,
+        dimensions.width,
+        dimensions.height,
+        deadline,
+      );
+      verifyPngBuffer(png);
+      const outPath = await writePngExclusive(outDir, 'image-web', png, deadline);
+      results.push({
+        file: outPath,
+        source: candidate.source,
+        author: candidate.author,
+        license: candidate.license,
+      });
+    } catch (err) {
+      const message = err instanceof WebError ? err.message : ((err && err.message) || String(err));
+      failures.push(cleanMetadata(message, 200));
+    }
+  }
+  if (results.length === 0) {
+    const detail = failures.length > 0 ? `: ${failures[failures.length - 1]}` : '';
+    fail(`aucune image web valide telechargee${detail}`);
+  }
+  let output = `${results.map((item) => item.file).join('\n')}\n`;
+  output += `IMAGES: ${JSON.stringify({ images: results })}\n`;
+  process.stdout.write(output);
+}
+
 async function main() {
   const argv = process.argv.slice(2);
+  if (argv[0] === '--validate') {
+    if (argv.length !== 2) fail('usage: atelier-web.mjs --validate <demande.json>');
+    await loadRequest(argv[1], null);
+    return;
+  }
   if (argv.length !== 2) fail('usage: atelier-web.mjs <demande.json> <type>');
   const [jsonPath, expectedType] = argv;
   if (!ATELIER_TYPES.includes(expectedType)) fail(`type invalide: ${expectedType}`);
   const req = await loadRequest(jsonPath, expectedType);
+  if (req.type === 'image') {
+    const outDir = await resolveOutDir(jsonPath);
+    const deadline = Date.now() + IMAGE_DEADLINE_MS;
+    const maxCount = has(req, 'max') ? req.max : MAX_IMAGE_COUNT;
+    await runImage(req.query, maxCount, deadline, outDir);
+    return;
+  }
   const deadline = Date.now() + DEADLINE_MS;
   if (req.type === 'search') await runSearch(req.query, deadline);
   else await runFetch(req.url, deadline);
 }
 
-main().catch((err) => {
-  const message = err instanceof WebError ? err.message : ((err && err.message) || String(err));
-  console.error(`[atelier-web] erreur: ${message}`);
-  process.exit(1);
-});
+const isDirectRun = Boolean(process.argv[1])
+  && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+
+if (isDirectRun) {
+  main().catch((err) => {
+    const message = err instanceof WebError ? err.message : ((err && err.message) || String(err));
+    console.error(`[atelier-web] erreur: ${message}`);
+    process.exit(1);
+  });
+}
