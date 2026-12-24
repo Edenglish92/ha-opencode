@@ -1392,7 +1392,8 @@ if [ "$fail" -eq 0 ]; then
     and (.system | contains("jamais de suffixe"))' "$atelier" >/dev/null \
     || err "atelier: consignes Budget d'etapes incompletes dans le system prompt"
   jq -e '(.system | contains("## Question simple ou création"))
-    and (.system | contains("sans créer de fichier"))
+    and (.system | contains("illustrée par les images web"))
+    and (.system | contains("sans créer de document ni appeler le wrapper de création"))
     and (.system | contains("Ne crée un document que si la demande en produit un"))
     and (.system | contains("obligatoire pour un `pptx`"))
     and (.system | contains("pour une page `html`"))
@@ -1402,25 +1403,39 @@ if [ "$fail" -eq 0 ]; then
     and (.system | contains(".atelier-image-request.json"))
     and (.system | contains("description seule"))
     and (.system | contains("image **nouvelle ou imaginée**"))
-    and (.system | contains("aucune image libre existante ne convient"))
+    and (.system | contains("uniquement sur demande explicite"))
+    and (.system | contains("**Jamais automatique**"))
+    and (.system | contains("jamais en repli"))
+    and (.system | contains("veux-tu que je génère une image ?"))
+    and ((.system | contains("aucune image libre existante ne convient")) | not)
+    and ((.system | contains("se rabattre sur une image Commons")) | not)
+    and ((.system | contains("sans appeler le wrapper")) | not)
     and (.system | contains("Commons d'\''abord"))
     and (.system | contains("génération est indisponible"))
-    and (.system | contains("se rabattre sur une image Commons"))
     and (.system | contains("dessine un dragon qui lit"))' "$atelier" >/dev/null \
     || err "atelier: consignes question simple, apercu des documents, schemas et generation d'images incompletes"
   jq -e '(.system | contains("## Images du web et affichage dans la réponse"))
+    and (.system | contains("réponse texte **illustrée par les images web**"))
     and (.system | contains("Wikimedia Commons"))
+    and (.system | contains("Openverse"))
+    and (.system | contains("3 images web pertinentes (maximum 4)"))
+    and (.system | contains("un seul appel `image` par réponse"))
+    and (.system | contains("max` 3 (ou 4 si utile)"))
+    and (.system | contains("1 à 4 (défaut 3)"))
+    and (.system | contains("4 images au total"))
+    and (.system | contains("mots-clés du sujet uniquement"))
+    and (.system | contains("jamais de nom, de prénom ni de donnée personnelle"))
+    and (.system | contains("Commons d'\''abord, puis Openverse en complément"))
     and (.system | contains("image-web.png"))
     and (.system | contains("IMAGES: {...}"))
     and (.system | contains("/api/me/files/<nom-du-fichier>"))
-    and (.system | contains("au plus 2 appels"))
-    and (.system | contains("max` 1 ou 2"))
-    and (.system | contains("1 à 2 (défaut 2)"))
-    and (.system | contains("4 images au total"))
     and (.system | contains("relis le PNG avec"))
     and (.system | contains("existante et réelle"))
     and (.system | contains("image à créer ou imaginée demandée ⇒ génération"))
-    and (.system | contains("jamais pour une question simple"))' "$atelier" >/dev/null \
+    and ((.system | contains("au plus 2 appels")) | not)
+    and ((.system | contains("max` 1 ou 2")) | not)
+    and ((.system | contains("1 à 2 (défaut 2)")) | not)
+    and ((.system | contains("jamais pour une question simple")) | not)' "$atelier" >/dev/null \
     || err "atelier: consignes images web (schema, bornes, metadonnees, affichage /api/me/files) incompletes"
   jq -e '.permissions[0] == {"action":"*","resource":"*","effect":"deny"}' "$atelier" >/dev/null \
     || err "atelier: deny global absent en tete"

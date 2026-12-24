@@ -113,8 +113,10 @@ for needle in \
   "'application/xhtml+xml'" \
   '[reponse tronquee a 1 Mio]' \
   'const IMAGE_DEADLINE_MS = 30000;' \
-  'const MAX_IMAGE_COUNT = 2;' \
+  'const MAX_IMAGE_COUNT = 4;' \
+  'const DEFAULT_IMAGE_COUNT = 3;' \
   'const MAX_IMAGE_CANDIDATES = 12;' \
+  'const MAX_OPENVERSE_CANDIDATES = 12;' \
   'const MAX_IMAGE_BODY_BYTES = 2 * 1024 * 1024;' \
   'const MAX_IMAGE_SIDE = 2048;' \
   'const SHUTDOWN_CLOSE_MS = 5000;' \
@@ -125,13 +127,27 @@ for needle in \
   'body: imageBuffer,' \
   "const COMMONS_HOST = 'commons.wikimedia.org';" \
   "const UPLOAD_HOST = 'upload.wikimedia.org';" \
+  "const OPENVERSE_HOST = 'api.openverse.org';" \
+  "const OPENVERSE_API_URL = 'https://api.openverse.org/v1/images/';" \
+  "const OPENVERSE_IMAGE_ACCEPT = 'image/jpeg, image/png, image/webp';" \
+  'const OPENVERSE_ID_RE =' \
+  'export function openverseThumbnailGuard(' \
+  'enforceUrlGuard(url, options);' \
+  'urlGuard,' \
   "const ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];" \
+  "'mature', 'false'" \
+  'supplementFromOpenverse(' \
+  'export function openverseNeeded(' \
+  "[atelier-web] Openverse ignore: " \
   "'image-web'" \
   'IMAGES: '; do
   grep -Fq -- "$needle" "$mjs" || err "bornes web ADR-0077 : '$needle' absent de $mjs"
 done
 if grep -Fq "data:\${mime};base64" "$mjs" || grep -Fq "imageBuffer.toString('base64')" "$mjs"; then
   err "image web : data URL base64 encore presente (doit passer par context.route/fulfill)"
+fi
+if [ "$(grep -Fc 'enforceUrlGuard(url, options);' "$mjs")" -ne 2 ]; then
+  err "garde d'URL : enforceUrlGuard doit couvrir l'URL initiale et chaque redirection (2 appels attendus)"
 fi
 for old in \
   'const MAX_RESULTS = 8;' \
@@ -140,6 +156,7 @@ for old in \
   'const MAX_FETCH_OUTPUT_CHARS = 12000;' \
   'const MAX_SEARCH_OUTPUT_CHARS = 8000;' \
   'const MAX_BODY_BYTES = 512 * 1024;' \
+  'const MAX_IMAGE_COUNT = 2;' \
   '512 Kio'; do
   if grep -Fq -- "$old" "$mjs"; then
     err "bornes web ADR-0077 : ancienne valeur '$old' encore presente"
@@ -288,8 +305,7 @@ refuse_in "$session" "image query retour a la ligne"
 refuse_request "image champ url refuse" '{"type":"image","query":"chat","url":"https://upload.wikimedia.org/x.png"}'
 refuse_request "image champ inconnu" '{"type":"image","query":"chat","extra":1}'
 refuse_request "image max zero" '{"type":"image","query":"chat","max":0}'
-refuse_request "image max 3" '{"type":"image","query":"chat","max":3}'
-refuse_request "image max 4" '{"type":"image","query":"chat","max":4}'
+refuse_request "image max 5" '{"type":"image","query":"chat","max":5}'
 refuse_request "image max non entier" '{"type":"image","query":"chat","max":1.5}'
 refuse_request "image max texte" '{"type":"image","query":"chat","max":"2"}'
 jq -nc --arg u "https://example.com/$(printf 'a%.0s' {1..2050})" '{type:"fetch",url:$u}' \
@@ -304,10 +320,14 @@ valid_case "search query 200" search \
 valid_case "fetch valide" fetch '{"type":"fetch","url":"https://example.com/"}'
 valid_case "fetch port 443 explicite" fetch \
   '{"type":"fetch","url":"https://example.com:443/page?q=1"}'
-valid_case "image valide (max par defaut)" image \
+valid_case "image valide (max par defaut 3)" image \
   '{"type":"image","query":"chat sur la neige"}'
 valid_case "image avec max 1" image \
   '{"type":"image","query":"chat","max":1}'
+valid_case "image avec max 3" image \
+  '{"type":"image","query":"chat","max":3}'
+valid_case "image avec max 4" image \
+  '{"type":"image","query":"chat","max":4}'
 valid_case "image query 200 max 2" image \
   "$(jq -nc '{type:"image",query:("x"*200),max:2}')"
 
@@ -440,16 +460,17 @@ if [ -n "$real_node" ]; then
     fi
     rm -f "$session/.atelier-web-request.json"
   }
-  parity_case "image valide" accept '{"type":"image","query":"une pomme"}'
+  parity_case "image valide (defaut 3)" accept '{"type":"image","query":"une pomme"}'
   parity_case "image max 1" accept '{"type":"image","query":"une pomme","max":1}'
   parity_case "image max 2" accept '{"type":"image","query":"une pomme","max":2}'
+  parity_case "image max 3" accept '{"type":"image","query":"une pomme","max":3}'
+  parity_case "image max 4" accept '{"type":"image","query":"une pomme","max":4}'
   parity_case "image query 200" accept "$(jq -nc '{type:"image",query:("x"*200)}')"
   parity_case "image query vide" refuse '{"type":"image","query":""}'
   parity_case "image query 201" refuse "$(jq -nc '{type:"image",query:("x"*201)}')"
   parity_case "image query controle" refuse '{"type":"image","query":"a\u0007b"}'
   parity_case "image max zero" refuse '{"type":"image","query":"x","max":0}'
-  parity_case "image max 3" refuse '{"type":"image","query":"x","max":3}'
-  parity_case "image max 4" refuse '{"type":"image","query":"x","max":4}'
+  parity_case "image max 5" refuse '{"type":"image","query":"x","max":5}'
   parity_case "image max 1.5" refuse '{"type":"image","query":"x","max":1.5}'
   parity_case "image max texte" refuse '{"type":"image","query":"x","max":"2"}'
   parity_case "image champ url" refuse '{"type":"image","query":"x","url":"https://upload.wikimedia.org/x.png"}'
@@ -529,6 +550,161 @@ const closeStart = Date.now();
 await m.closeQuietly(() => { hangingCalled = true; return new Promise(() => {}); }, 40, 'close');
 if (!hangingCalled) throw new Error('closeQuietly n a pas tente la fermeture bloquee');
 if (Date.now() - closeStart > 1000) throw new Error('closeQuietly a depasse son budget');
+
+// Openverse : bornes, mapping des metadonnees, complement conditionnel,
+// degradation sur erreur (aucune image Commons perdue).
+if (m.openverseNeeded(0, 3) !== true || m.openverseNeeded(2, 3) !== true
+  || m.openverseNeeded(3, 3) !== false || m.openverseNeeded(4, 4) !== false) {
+  throw new Error('openverseNeeded inattendu');
+}
+if (m.formatOpenverseLicense('by-sa', '2.0') !== 'CC BY-SA 2.0') throw new Error('licence by-sa');
+if (m.formatOpenverseLicense('by', '4.0') !== 'CC BY 4.0') throw new Error('licence by');
+if (m.formatOpenverseLicense('cc0', '1.0') !== 'CC0') throw new Error('licence cc0');
+if (m.formatOpenverseLicense('pdm', '1.0') !== 'PDM') throw new Error('licence pdm');
+if (m.formatOpenverseLicense('', '') !== 'licence inconnue') throw new Error('licence vide');
+const longLicense = m.formatOpenverseLicense('by-sa-' + 'x'.repeat(120), '4.0');
+if (longLicense.length > 50 || !longLicense.includes('...')) {
+  throw new Error('licence non bornee: ' + longLicense);
+}
+if (m.formatOpenverseLicense('by\u0000-sa', '2.0') !== 'CC BY-SA 2.0') {
+  throw new Error('licence: controles non nettoyes');
+}
+const ovId = 'f561777d-24ea-483f-9cf8-f17aa1fd6aa3';
+const ovThumb = 'https://api.openverse.org/v1/images/' + ovId + '/thumb/';
+const ovBase = {
+  id: ovId,
+  title: 'Montagne',
+  thumbnail: ovThumb,
+  url: 'https://live.staticflickr.com/1/x.jpg',
+  foreign_landing_url: 'https://www.flickr.com/photos/x/1',
+  creator: 'Alice',
+  license: 'by',
+  license_version: '4.0',
+  mature: false,
+};
+const ov = m.openverseCandidate(ovBase);
+if (!ov || ov.url !== ovThumb) {
+  throw new Error('candidat Openverse: miniature attendue sur api.openverse.org: ' + JSON.stringify(ov));
+}
+if (ov.source !== 'https://www.flickr.com/photos/x/1' || ov.author !== 'Alice'
+  || ov.license !== 'CC BY 4.0') {
+  throw new Error('candidat Openverse: metadonnees: ' + JSON.stringify(ov));
+}
+if (m.openverseCandidate({ ...ovBase, thumbnail: 'https://live.staticflickr.com/1/thumb.jpg' })) {
+  throw new Error('candidat Openverse: miniature tierce acceptee');
+}
+if (m.openverseCandidate({ ...ovBase, thumbnail: 'http://api.openverse.org/x.jpg' })) {
+  throw new Error('candidat Openverse: miniature http acceptee');
+}
+if (m.openverseCandidate({
+  ...ovBase,
+  thumbnail: 'https://api.openverse.org/v1/images/' + ovId + '/other/',
+})) {
+  throw new Error('candidat Openverse: autre chemin sur le meme hote accepte');
+}
+if (m.openverseCandidate({
+  ...ovBase,
+  thumbnail: 'https://api.openverse.org/v1/images/11111111-2222-3333-4444-555555555555/thumb/',
+})) {
+  throw new Error('candidat Openverse: miniature d un autre id acceptee');
+}
+if (m.openverseCandidate({ ...ovBase, id: 'abc', thumbnail: 'https://api.openverse.org/v1/images/abc/thumb/' })) {
+  throw new Error('candidat Openverse: id non UUID accepte');
+}
+if (m.openverseCandidate({ ...ovBase, id: '', thumbnail: 'https://api.openverse.org/v1/images//thumb/' })) {
+  throw new Error('candidat Openverse: id vide accepte');
+}
+if (m.openverseCandidate({ ...ovBase, id: 'a'.repeat(200) })) {
+  throw new Error('candidat Openverse: id surdimensionne accepte');
+}
+if (m.openverseCandidate({ ...ovBase, mature: true })) {
+  throw new Error('candidat Openverse: contenu mature accepte');
+}
+const guard = m.openverseThumbnailGuard(ovId);
+if (guard(new URL(ovThumb)) !== true) throw new Error('garde miniature: URL exacte refusee');
+if (guard(new URL('https://api.openverse.org/v1/images/' + ovId + '/other/')) !== false) {
+  throw new Error('garde miniature: autre chemin accepte');
+}
+if (guard(new URL('https://api.openverse.org/v1/images/11111111-2222-3333-4444-555555555555/thumb/')) !== false) {
+  throw new Error('garde miniature: autre id accepte');
+}
+if (guard(new URL(ovThumb + '?x=1')) !== false || guard(new URL(ovThumb + '#frag')) !== false) {
+  throw new Error('garde miniature: requete ou fragment accepte');
+}
+if (guard(new URL('https://example.com/v1/images/' + ovId + '/thumb/')) !== false) {
+  throw new Error('garde miniature: autre hote accepte');
+}
+const ovFallback = m.openverseCandidate({
+  id: ovId,
+  thumbnail: ovThumb,
+  detail_url: 'https://api.openverse.org/v1/images/' + ovId + '/',
+  license: 'cc0',
+  mature: false,
+  creator: '',
+});
+if (!ovFallback || ovFallback.source !== 'https://api.openverse.org/v1/images/' + ovId + '/'
+  || ovFallback.author !== 'auteur inconnu' || ovFallback.license !== 'CC0') {
+  throw new Error('candidat Openverse: repli detail_url/auteur: ' + JSON.stringify(ovFallback));
+}
+{
+  const results = [{ file: 'a' }, { file: 'b' }, { file: 'c' }];
+  const failures = [];
+  let called = 0;
+  await m.supplementFromOpenverse(results, failures, 'chat', 3, Date.now() + 5000, dir, {
+    candidates: async () => { called += 1; return []; },
+    process: async () => { throw new Error('ne doit pas etre appele'); },
+    warn: () => { throw new Error('ne doit pas avertir'); },
+  });
+  if (called !== 0 || results.length !== 3) {
+    throw new Error('complement Openverse appele alors que Commons a deja max images');
+  }
+}
+{
+  const results = [{ file: 'a' }];
+  const failures = [];
+  const seen = [];
+  await m.supplementFromOpenverse(results, failures, 'chat', 3, Date.now() + 5000, dir, {
+    candidates: async () => [{ source: 's1' }, { source: 's2' }, { source: 's3' }],
+    process: async (c) => {
+      seen.push(c.source);
+      return { file: 'f-' + c.source, source: c.source, author: 'a', license: 'CC0' };
+    },
+    warn: () => { throw new Error('ne doit pas avertir'); },
+  });
+  if (results.length !== 3 || seen.length !== 2) {
+    throw new Error('complement Openverse: ' + results.length + ' images / ' + seen.length + ' traitees');
+  }
+}
+{
+  const results = [{ file: 'commons.png' }];
+  const failures = [];
+  const warnings = [];
+  await m.supplementFromOpenverse(results, failures, 'chat', 3, Date.now() + 5000, dir, {
+    candidates: async () => { throw new Error('reponse HTTP 429'); },
+    process: async () => { throw new Error('ne doit pas etre appele'); },
+    warn: (msg) => warnings.push(msg),
+  });
+  if (results.length !== 1 || results[0].file !== 'commons.png') {
+    throw new Error('degradation Openverse: image Commons perdue');
+  }
+  if (warnings.length !== 1 || !/429/.test(warnings[0])) {
+    throw new Error('degradation Openverse: message stderr absent: ' + warnings.join('|'));
+  }
+}
+{
+  const results = [];
+  const failures = [];
+  const warnings = [];
+  await m.supplementFromOpenverse(results, failures, 'chat', 3, Date.now() + 5000, dir, {
+    candidates: async () => [{ source: 's1' }],
+    process: async () => { throw new Error('image web invalide'); },
+    warn: (msg) => warnings.push(msg),
+  });
+  if (results.length !== 0 || failures.length !== 1 || warnings.length !== 1
+    || !/aucune image Openverse utilisable/.test(warnings[0])) {
+    throw new Error('degradation Openverse (candidat): ' + warnings.join('|'));
+  }
+}
 
 const names = await fs.readdir(dir);
 if (names.some((name) => name.startsWith('.'))) throw new Error('temporaire restant: ' + names.join(','));

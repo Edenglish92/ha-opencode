@@ -18,8 +18,8 @@
 #                                    caracteres au plus, sans identifiants
 #                                    user:pass@, sans IP litterale, sans port
 #                                    autre que 443 ;
-#   {"type":"image","query":"...","max":2}  query : meme regle que search ;
-#                                    max optionnel, entier de 1 a 2 (defaut 2).
+#   {"type":"image","query":"...","max":3}  query : meme regle que search ;
+#                                    max optionnel, entier de 1 a 4 (defaut 3).
 # Champs inconnus refuses.
 #
 # Le wrapper construit les arguments de /etc/atelier-web.mjs (chemin du JSON
@@ -29,19 +29,23 @@
 # 20 000 / 12 000 caracteres, corps 1 Mio, 5 redirections, delai 15 s) vivent
 # dans atelier-web.mjs.
 #
-# Le type image interroge l'API Wikimedia Commons sans cle (namespace 6) puis
-# telecharge 1 a 2 fichiers JPEG/PNG/WebP des hotes commons.wikimedia.org et
-# upload.wikimedia.org seulement (corps 2 Mio, 2048 px par cote, 30 s, au plus
-# 12 candidats examines), les convertit en PNG via Chromium hors ligne et les
-# ecrit dans le dossier de session courant sous image-web.png puis
-# image-web-2.png... (mode 644, temporaire puis lien exclusif, supprime en cas
-# d'echec). C'est la seule ecriture de fichier du wrapper ; search et fetch
-# n'ecrivent rien. Le lancement Node de image est en outre borne par un
-# timeout externe dur (45 s, kill 5 s).
+# Le type image interroge l'API Wikimedia Commons sans cle (namespace 6), puis
+# en complement l'API Openverse sans cle (uniquement si Commons a produit
+# moins de max images), et telecharge 1 a 4 fichiers JPEG/PNG/WebP des hotes
+# commons.wikimedia.org et upload.wikimedia.org, et api.openverse.org pour
+# l'API Openverse et ses miniatures seulement (corps 2 Mio, 2048 px par cote,
+# 30 s, au plus 12 candidats examines par source), les convertit en PNG via
+# Chromium hors ligne et les ecrit dans le dossier de session courant sous
+# image-web.png puis image-web-2.png... (mode 644, temporaire puis lien
+# exclusif, supprime en cas d'echec). Une defaillance d'Openverse (reseau,
+# quota, 403/429) est non fatale : les images Commons deja acquises sont
+# conservees et un message clair part sur stderr. C'est la seule ecriture de
+# fichier du wrapper ; search et fetch n'ecrivent rien. Le lancement Node de
+# image est en outre borne par un timeout externe dur (45 s, kill 5 s).
 #
 # Sortie : search/fetch, le resultat sur stdout ; image, un chemin absolu par
-# ligne puis une derniere ligne IMAGES: {...} (fichier, page source Commons,
-# auteur, licence). Erreurs sur stderr avec le prefixe [atelier-web], code 1.
+# ligne puis une derniere ligne IMAGES: {...} (fichier, page source, auteur,
+# licence). Erreurs sur stderr avec le prefixe [atelier-web], code 1.
 set -euo pipefail
 umask 077
 # `#!/usr/bin/env bash` + un PATH herite sont le vecteur : on fige
@@ -114,9 +118,9 @@ def check_max($r):
     if ($r.max | type) != "number" then fail("max : entier attendu")
     elif $r.max != ($r.max | floor) then fail("max : entier attendu")
     elif $r.max < 1 then fail("max : trop petit (min 1)")
-    elif $r.max > 2 then fail("max : trop grand (max 2)")
+    elif $r.max > 4 then fail("max : trop grand (max 4)")
     else $r.max end
-  else 2 end;
+  else 3 end;
 def check_type($r):
   if ($r | type) != "object" then fail("demande : objet JSON attendu")
   elif ($r | has("type") | not) then fail("type : champ requis")

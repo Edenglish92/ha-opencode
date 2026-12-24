@@ -8,11 +8,12 @@
  * La demande a deja ete validee par le wrapper et deplacee dans le dossier de
  * session ; ce script la revalide. search et fetch n'ecrivent aucun fichier :
  * stdout seulement. image interroge l'API Wikimedia Commons (sans cle), puis
- * telecharge et convertit des images en PNG dans le dossier de session :
- * image-web.png puis image-web-2.png... (mode 644, temporaire puis lien
- * exclusif, supprime en cas d'echec) ; un chemin absolu par ligne sur stdout puis une
- * derniere ligne IMAGES: {...} (fichier, page source Commons, auteur,
- * licence). Erreurs sur stderr avec le prefixe [atelier-web] et code 1.
+ * en complement l'API Openverse (sans cle) si Commons a produit moins de max
+ * images valides, et telecharge et convertit des images en PNG dans le dossier
+ * de session : image-web.png puis image-web-2.png... (mode 644, temporaire
+ * puis lien exclusif, supprime en cas d'echec) ; un chemin absolu par ligne
+ * sur stdout puis une derniere ligne IMAGES: {...} (fichier, page source,
+ * auteur, licence). Erreurs sur stderr avec le prefixe [atelier-web] et code 1.
  *
  * Reseau :
  *   - resolution DNS explicite par le resolveur familial Cloudflare for
@@ -31,12 +32,16 @@
  *   - search : DuckDuckGo Lite avec SafeSearch force (kp=1), jusqu'a 12
  *     resultats filtres (hote bloque/prive/irresolvable ecarte), sortie
  *     <= 12 000 car. ;
- *   - image : Wikimedia Commons seul (hotes commons.wikimedia.org et
- *     upload.wikimedia.org, refuses ailleurs et dans les redirections), delai
- *     global 30 s, au plus 12 candidats examines, 1 a 2 fichiers JPEG/PNG/WebP
- *     reels <= 2 Mio et <= 2048 px par cote (refus au-dela, aucun
- *     redimensionnement), chargement par route memoire (URL synthetique servie
- *     par context.route/fulfill, aucune data URL), decodage Chromium hors ligne
+ *   - image : Wikimedia Commons d'abord (hotes commons.wikimedia.org et
+ *     upload.wikimedia.org, refuses ailleurs et dans les redirections), puis
+ *     Openverse en complement seulement si Commons a produit moins de max
+ *     images (hote api.openverse.org pour l'API et ses miniatures, refuse
+ *     ailleurs et dans les redirections ; une defaillance Openverse est non
+ *     fatale et signalee sur stderr) ; delai global 30 s, au plus 12 candidats
+ *     examines par source, 1 a 4 fichiers JPEG/PNG/WebP reels <= 2 Mio et
+ *     <= 2048 px par cote (refus au-dela, aucun redimensionnement),
+ *     chargement par route memoire (URL synthetique servie par
+ *     context.route/fulfill, aucune data URL), decodage Chromium hors ligne
  *     (data:/blob:/about:blank, JavaScript desactive, orientation EXIF
  *     appliquee) et conversion PNG 8 bits.
  */
@@ -61,8 +66,10 @@ const MAX_RESULTS = 12;
 const MAX_REDIRECTS = 5;
 const DEADLINE_MS = 15000;
 const IMAGE_DEADLINE_MS = 30000;
-const MAX_IMAGE_COUNT = 2;
+const MAX_IMAGE_COUNT = 4;
+const DEFAULT_IMAGE_COUNT = 3;
 const MAX_IMAGE_CANDIDATES = 12;
+const MAX_OPENVERSE_CANDIDATES = 12;
 const MAX_IMAGE_BODY_BYTES = 2 * 1024 * 1024;
 const MAX_IMAGE_SIDE = 2048;
 const MAX_METADATA_CHARS = 300;
@@ -85,6 +92,14 @@ const COMMONS_USER_AGENT = 'AtelierFamilial (family portal; https://github.com/E
 const COMMONS_MAX_ATTEMPTS = 4;
 const COMMONS_RETRY_MS = 1500;
 const MAX_COMMONS_URL_CHARS = MAX_URL_CHARS + MAX_QUERY_CHARS * 12 + 256;
+const OPENVERSE_HOST = 'api.openverse.org';
+const OPENVERSE_API_URL = 'https://api.openverse.org/v1/images/';
+// Identifiants Openverse mesures le 2026-12-24 : UUID minuscule a 36 caracteres
+// (8-4-4-4-12). La miniature d'un item doit etre exactement
+// https://api.openverse.org/v1/images/<id>/thumb/.
+const OPENVERSE_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const OPENVERSE_PAGE_SIZE = MAX_OPENVERSE_CANDIDATES;
+const MAX_OPENVERSE_URL_CHARS = MAX_URL_CHARS + MAX_QUERY_CHARS * 12 + 256;
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const SEARCH_URL = 'https://lite.duckduckgo.com/lite/?kp=1&q=';
 const MAX_SEARCH_URL_CHARS = MAX_URL_CHARS + MAX_QUERY_CHARS * 12 + 64;
@@ -576,9 +591,16 @@ function ensureAllowedHost(host, allowedHosts) {
   }
 }
 
+function enforceUrlGuard(url, options) {
+  if (typeof options.urlGuard === 'function' && options.urlGuard(url) !== true) {
+    fail(`url refusee par la garde: ${url.hostname}${url.pathname}`);
+  }
+}
+
 async function fetchRaw(initialInput, deadline, accept, options = {}) {
   let url = validateUrl(initialInput, options);
   ensureAllowedHost(url.hostname, options.allowedHosts);
+  enforceUrlGuard(url, options);
   let redirects = 0;
   const headers = buildHeaders(accept, options.userAgent);
   for (;;) {
@@ -614,6 +636,7 @@ async function fetchRaw(initialInput, deadline, accept, options = {}) {
       }
       url = validateUrl(next.href, options);
       ensureAllowedHost(url.hostname, options.allowedHosts);
+      enforceUrlGuard(url, options);
       continue;
     }
     if (status < 200 || status >= 300) {
@@ -1040,6 +1063,190 @@ function candidateFromPage(page) {
   };
 }
 
+// --- Openverse (complement, sans cle) -------------------------------------
+
+export function formatOpenverseLicense(code, version) {
+  const rawCode = typeof code === 'string' ? cleanMetadata(code, 40).toLowerCase() : '';
+  const rawVersion = typeof version === 'string' ? cleanMetadata(version, 20) : '';
+  if (!rawCode) return 'licence inconnue';
+  if (rawCode === 'cc0') return 'CC0';
+  if (rawCode === 'pdm') return 'PDM';
+  const label = rawCode
+    .split('-')
+    .map((part) => part.toUpperCase())
+    .join('-');
+  const base = `CC ${label}`;
+  return rawVersion ? `${base} ${rawVersion}` : base;
+}
+
+function openverseSearchUrl(query) {
+  const params = [
+    ['q', query],
+    ['page_size', String(OPENVERSE_PAGE_SIZE)],
+    ['mature', 'false'],
+  ];
+  const search = params
+    .map(([key, value]) => `${key}=${encodeURIComponent(value)}`)
+    .join('&');
+  return `${OPENVERSE_API_URL}?${search}`;
+}
+
+// Une reponse Openverse n'est retenue que si sa miniature est servie par
+// l'hote de l'API (api.openverse.org), a l'URL exacte de la miniature de CET
+// identifiant : https://api.openverse.org/v1/images/<id>/thumb/ (id UUID
+// strict, longueur 36, sans requete ni fragment). L'URL originale chez un
+// tiers n'est jamais telechargee. La page source citee reste
+// foreign_landing_url (ou, a defaut, detail_url sur api.openverse.org).
+export function openverseThumbnailGuard(id) {
+  return (url) => typeof id === 'string'
+    && OPENVERSE_ID_RE.test(id)
+    && url.hostname === OPENVERSE_HOST
+    && url.pathname === `/v1/images/${id}/thumb/`
+    && url.search === ''
+    && url.hash === '';
+}
+
+export function openverseCandidate(item) {
+  if (!isObject(item)) return null;
+  if (item.mature === true) return null;
+  const id = typeof item.id === 'string' ? item.id : '';
+  if (!OPENVERSE_ID_RE.test(id)) return null;
+  if (typeof item.thumbnail !== 'string') return null;
+  let thumbnail;
+  try {
+    thumbnail = validateUrl(item.thumbnail);
+  } catch {
+    return null;
+  }
+  if (!openverseThumbnailGuard(id)(thumbnail)) return null;
+  let source = null;
+  if (typeof item.foreign_landing_url === 'string') {
+    try {
+      source = validateUrl(item.foreign_landing_url).href;
+    } catch {
+      source = null;
+    }
+  }
+  if (!source && typeof item.detail_url === 'string') {
+    try {
+      const detail = validateUrl(item.detail_url);
+      if (detail.hostname === OPENVERSE_HOST) source = detail.href;
+    } catch {
+      source = null;
+    }
+  }
+  if (!source) return null;
+  return {
+    openverseId: id,
+    title: cleanMetadata(item.title, 200) || 'Image Openverse',
+    url: thumbnail.href,
+    source,
+    author: cleanMetadata(item.creator, 200) || 'auteur inconnu',
+    license: formatOpenverseLicense(item.license, item.license_version),
+  };
+}
+
+async function openverseCandidates(query, deadline) {
+  const url = openverseSearchUrl(query);
+  const options = {
+    maxChars: MAX_OPENVERSE_URL_CHARS,
+    allowedHosts: [OPENVERSE_HOST],
+    allowedTypes: ['application/json'],
+    userAgent: COMMONS_USER_AGENT,
+  };
+  validateUrl(url, options);
+  let page;
+  try {
+    page = await fetchRaw(url, deadline, 'application/json', options);
+  } catch (err) {
+    const message = err instanceof WebError ? err.message : ((err && err.message) || String(err));
+    fail(`recherche Openverse impossible: ${message}`);
+  }
+  let payload;
+  try {
+    payload = JSON.parse(page.buffer.toString('utf8'));
+  } catch {
+    fail('reponse de l\'API Openverse illisible');
+  }
+  const items = isObject(payload) && Array.isArray(payload.results) ? payload.results : null;
+  if (!items) fail('reponse de l\'API Openverse sans resultats');
+  return items
+    .map((item) => openverseCandidate(item))
+    .filter((candidate) => candidate !== null)
+    .slice(0, MAX_OPENVERSE_CANDIDATES);
+}
+
+export function openverseNeeded(existingCount, maxCount) {
+  return existingCount < maxCount;
+}
+
+// Complement Openverse : uniquement si Commons a produit moins de max images,
+// un seul appel de recherche, aucune boucle de retry. Toute defaillance
+// (reseau, HTTP 403/429, reponse illisible, aucun candidat) est non fatale :
+// un message clair part sur stderr et les images deja acquises sont gardees.
+export async function supplementFromOpenverse(
+  results,
+  failures,
+  query,
+  maxCount,
+  deadline,
+  outDir,
+  deps = {},
+) {
+  if (!openverseNeeded(results.length, maxCount)) return results;
+  const candidatesFn = deps.candidates || openverseCandidates;
+  const processFn = deps.process || processOpenverseCandidate;
+  const warn = deps.warn || ((message) => {
+    process.stderr.write(
+      `[atelier-web] Openverse ignore: ${message} (images deja acquises conservees)\n`,
+    );
+  });
+  const before = results.length;
+  const openverseFailures = [];
+  try {
+    const candidates = await candidatesFn(query, deadline);
+    for (const candidate of candidates.slice(0, MAX_OPENVERSE_CANDIDATES)) {
+      if (results.length >= maxCount) break;
+      if (Date.now() >= deadline) break;
+      try {
+        const result = await processFn(candidate, deadline, outDir);
+        results.push(result);
+      } catch (err) {
+        const message = err instanceof WebError ? err.message : ((err && err.message) || String(err));
+        const clean = cleanMetadata(message, 200);
+        openverseFailures.push(clean);
+        failures.push(clean);
+      }
+    }
+    if (results.length === before) {
+      const detail = openverseFailures.length > 0
+        ? `: ${openverseFailures[openverseFailures.length - 1]}`
+        : '';
+      warn(`aucune image Openverse utilisable${detail}`);
+    }
+  } catch (err) {
+    const message = err instanceof WebError ? err.message : ((err && err.message) || String(err));
+    warn(cleanMetadata(message, 200));
+  }
+  return results;
+}
+
+// Openverse : ses miniatures repondent 406 quand Accept liste plusieurs types
+// sans espace apres la virgule (« image/jpeg,image/png,image/webp » mesure le
+// 2026-12-24) ; on envoie donc la liste avec espaces, standard HTTP.
+const OPENVERSE_IMAGE_ACCEPT = 'image/jpeg, image/png, image/webp';
+
+async function processOpenverseCandidate(candidate, deadline, outDir) {
+  return fetchAndWriteImage(
+    candidate,
+    deadline,
+    outDir,
+    [OPENVERSE_HOST],
+    OPENVERSE_IMAGE_ACCEPT,
+    openverseThumbnailGuard(candidate.openverseId),
+  );
+}
+
 function readJpegDimensions(buffer) {
   let i = 2;
   while (i + 9 < buffer.length) {
@@ -1375,6 +1582,46 @@ export async function writePngExclusive(outDir, base, buffer, deadline = null) {
   return null;
 }
 
+async function fetchAndWriteImage(
+  candidate,
+  deadline,
+  outDir,
+  allowedHosts,
+  accept = 'image/jpeg,image/png,image/webp',
+  urlGuard = null,
+) {
+  const response = await fetchRaw(candidate.url, deadline, accept, {
+    maxBodyBytes: MAX_IMAGE_BODY_BYTES,
+    rejectOversize: true,
+    allowedHosts,
+    allowedTypes: ALLOWED_IMAGE_TYPES,
+    userAgent: COMMONS_USER_AGENT,
+    urlGuard,
+  });
+  const mime = response.contentType;
+  if (!ALLOWED_IMAGE_TYPES.includes(mime)) fail(`type d'image refuse: ${mime}`);
+  const dimensions = imageDimensions(response.buffer, mime);
+  if (!dimensions) fail('image web invalide (signature ou dimensions illisibles)');
+  if (dimensions.width > MAX_IMAGE_SIDE || dimensions.height > MAX_IMAGE_SIDE) {
+    fail(`image trop grande (${dimensions.width}x${dimensions.height}, max ${MAX_IMAGE_SIDE} px par cote)`);
+  }
+  const png = await convertToPng(
+    response.buffer,
+    mime,
+    dimensions.width,
+    dimensions.height,
+    deadline,
+  );
+  verifyPngBuffer(png);
+  const outPath = await writePngExclusive(outDir, 'image-web', png, deadline);
+  return {
+    file: outPath,
+    source: candidate.source,
+    author: candidate.author,
+    license: candidate.license,
+  };
+}
+
 async function runImage(query, maxCount, deadline, outDir) {
   checkQuery(query);
   const pages = await commonsCandidates(query, deadline);
@@ -1387,40 +1634,13 @@ async function runImage(query, maxCount, deadline, outDir) {
     const candidate = candidateFromPage(page);
     if (!candidate) continue;
     try {
-      const response = await fetchRaw(candidate.url, deadline, 'image/jpeg,image/png,image/webp', {
-        maxBodyBytes: MAX_IMAGE_BODY_BYTES,
-        rejectOversize: true,
-        allowedHosts: [UPLOAD_HOST],
-        allowedTypes: ALLOWED_IMAGE_TYPES,
-        userAgent: COMMONS_USER_AGENT,
-      });
-      const mime = response.contentType;
-      if (!ALLOWED_IMAGE_TYPES.includes(mime)) fail(`type d'image refuse: ${mime}`);
-      const dimensions = imageDimensions(response.buffer, mime);
-      if (!dimensions) fail('image web invalide (signature ou dimensions illisibles)');
-      if (dimensions.width > MAX_IMAGE_SIDE || dimensions.height > MAX_IMAGE_SIDE) {
-        fail(`image trop grande (${dimensions.width}x${dimensions.height}, max ${MAX_IMAGE_SIDE} px par cote)`);
-      }
-      const png = await convertToPng(
-        response.buffer,
-        mime,
-        dimensions.width,
-        dimensions.height,
-        deadline,
-      );
-      verifyPngBuffer(png);
-      const outPath = await writePngExclusive(outDir, 'image-web', png, deadline);
-      results.push({
-        file: outPath,
-        source: candidate.source,
-        author: candidate.author,
-        license: candidate.license,
-      });
+      results.push(await fetchAndWriteImage(candidate, deadline, outDir, [UPLOAD_HOST]));
     } catch (err) {
       const message = err instanceof WebError ? err.message : ((err && err.message) || String(err));
       failures.push(cleanMetadata(message, 200));
     }
   }
+  await supplementFromOpenverse(results, failures, query, maxCount, deadline, outDir);
   if (results.length === 0) {
     const detail = failures.length > 0 ? `: ${failures[failures.length - 1]}` : '';
     fail(`aucune image web valide telechargee${detail}`);
@@ -1444,7 +1664,7 @@ async function main() {
   if (req.type === 'image') {
     const outDir = await resolveOutDir(jsonPath);
     const deadline = Date.now() + IMAGE_DEADLINE_MS;
-    const maxCount = has(req, 'max') ? req.max : MAX_IMAGE_COUNT;
+    const maxCount = has(req, 'max') ? req.max : DEFAULT_IMAGE_COUNT;
     await runImage(req.query, maxCount, deadline, outDir);
     return;
   }
