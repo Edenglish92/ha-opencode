@@ -1,5 +1,118 @@
 # Changelog
 
+## 0.22.0
+
+- **Atelier: lively family replies with a strict plain-text exception
+  (ADR-0088, amending ADR-0085 and ADR-0086)**: the `system` string of the
+  `atelier` agent (`opencode_vscode/config/atelier-agent.json:190` only;
+  description at `:2`, permissions and `steps: 45` unchanged) gains a
+  « Style de la réponse » section between « Question simple ou création » and
+  « Protocole de création »: by default a lively answer — warm family tone,
+  short hook, short `##`/`###` sections, 1–3 sentence paragraphs, bullet
+  lists with **bold** keywords, `>` quote for a tip, table for a comparison,
+  `---` sparingly for long answers, code only when useful, one idea per
+  block — with a few relevant, varied emojis (never in code, a command or an
+  identifier); **exception texte simple**: when the user explicitly asks for a
+  simple text, without formatting, « à copier-coller », or without emoji/image,
+  the answer is **strict raw text** (no Markdown syntax, **no emoji**, **no
+  image** — hence no web `image` call — no decorative title, simple sentences
+  and line breaks only); the supported rendering (headings, bold/italic/
+  strikethrough, lists, quotes, `---`, tables, code blocks, `http(s)` links,
+  local `![](/api/me/files/…)` images, no HTML) stays readable for a child
+  as for an adult. Every existing rule is kept (3 web images by default,
+  maximum 4, placement after the paragraph, credits, generation only on
+  explicit request, security); the plain-text exception is explicitly
+  recalled in « Question simple ou création » and in the « Images du web »
+  default rule (both pointing to « Style de la réponse »), with clean heading
+  separations (`\n\n## Style de la réponse\n\n…`, `…\n\n## Protocole…`,
+  no glued heading, no triple blank line).
+  `scripts/check-writer-agents.sh:1447-1473` adds exact `contains`
+  assertions for the new section, `:1474-1482` asserts the heading layout
+  and `:1483-1503` asserts the scope coherence inside the extracted
+  « Question simple ou création », « Images du web » and « Style de la
+  réponse » sections.
+  `.markdown-body` CSS enriched (`opencode_vscode/family-portal/app.css:1034-1226`):
+  accented headings (`h1` accent rule `:1059-1063`, `h2` border
+  `:1065-1069`, `h3` left accent `:1071-1075`), tinted framed
+  `blockquote` on `--accent-soft` (`:1098-1106`), airier lists
+  (`:1083-1096`), `strong` in `--fg` (`:1198-1201`), links with a soft
+  transition (`:1165-1174`), `img.markdown-image` hover transition
+  (`:1176-1190`), tables with contrasted header and alternating rows
+  (`:1207-1226`); no external resource, no `@import`.
+  Arrival animation played **once** per new assistant reply:
+  `.msg.msg-enter` and `@keyframes msg-enter` (opacity 0 + `translateY(4px)`,
+  `0.2s ease-out`, `app.css:910-926`), neutralised under
+  `prefers-reduced-motion` (`app.css:2566-2583`, `:2579`).
+  `renderMessages` rebuilds the whole DOM on each poll, so a per-thread
+  `Set` (`assistantEnterSeen`, `opencode_vscode/family-portal/app.js:1880`,
+  key = text length + 32-bit hash, `:2454-2461`) records every rendered
+  assistant key. The turn boundary is **server-anchored**, never derived from
+  a user text: prompt acceptance issues a `turnId` and sets `turnBoundary` to
+  the index of the pushed user message (`family-portal.mjs:4234-4259`),
+  `setStateMessages` keeps the current turn's last user index when history is
+  replaced (`:3482-3497,4166`), payloads expose `turnId`/`turnBoundary`
+  (`:4841-4842,5047-5048`) and the `202` response returns `turnId`
+  (`:4907-4909,5131-5133`), stored in `awaitingContext` (`:3763-3769`) with
+  `lastTurnId`/`lastTurnBoundary` refreshed on each render
+  (`app.js:1867-1868,3096-3097`). An assistant gets `msg-enter` (`:2599`)
+  only while `awaitingReply` is true, when the payload's `turnId` matches
+  `awaitingContext.turnId` and its index is after `turnBoundary`
+  (`:2567-2593`), then is marked seen at once, so re-renders and polls never
+  replay it. A stale pre-send payload (previous turn id) animates nothing, a
+  homonymous user text in the history never creates a boundary, late-loaded
+  history (even from an empty list at send) stays still, and a new thread /
+  next turn animates only its reply once; the set is purged above
+  `ASSISTANT_ENTER_MAX = 200` (`:1880-1881,2463-2469`) and cleared by
+  `resetAssistantEnter()` (`:2450-2452`) on a thread switch and in the
+  no-thread view (`:2873,3082`, resets `:2867-2868,3076-3077`); the
+  `.msg-draft` bubble stays raw `textContent` without animation
+  (`:2713-2747`), no `innerHTML`. One new hermetic test
+  `scripts/test-family-portal.mjs:14174-14572` (prompt, CSS
+  rules/keyframes/reduced-motion, VM proof of the one-time animation with a
+  new thread, homonymous history cases, late-loaded history, draft exclusion,
+  thread reset and bounded purge); suite 121 tests green.
+  `opencode_vscode_famille/DOCS.md` documents the reply style, the plain-text
+  exception and the styles/animation with recomputed line references; the
+  decision is recorded in `docs/adr/0088-atelier-lively-replies.md`.
+- **Atelier: hiding a discussion keeps its OpenCode session (ADR-0089,
+  amending ADR-0054 and ADR-0087)**: deleting a discussion
+  (`DELETE /api/me/threads/<id>` and batch `POST /api/me/threads/delete`) no
+  longer removes it from `accounts.json` nor deletes its OpenCode session; it
+  **moves the complete thread object** (`id`, `title`, `opencodeSessionId`,
+  `createdAt`, `lastAt`, optional `titleManual`) from `account.threads` to
+  `account.hiddenThreads` with added `hiddenAt` ISO
+  (`family-portal.mjs:5320-5335` single,
+  `:5388-5409` batch), saves once (`:5336-5337`, `:5410-5411`) and restores
+  memory on save failure including `hiddenThreads`/`hiddenAt`
+  (`:5338-5346`, `:5412-5420`); after success it drops the runtime
+  (`:5351,5421`) and forgets only local session caches via the new
+  `forgetOpencodeSessionCaches` (`:3611-3616`, at `:5352,5424-5426`), with
+  **no `DELETE /api/session/…`** — the session, its history and
+  `opencode.db` stay for the 0.23.0 per-user usage view (ADR-0090).
+  `deleteOpencodeSessionBestEffort` (`:3618-3627`) remains for its other
+  callers (hydration/prompt/runPromptTask `404` gone, account new-session,
+  creation over the 20-thread cap), and the admin disable/reset actions clear
+  the mappings of **visible and hidden threads** through
+  `clearAccountThreadSessions` (`:3632-3647`, called at `:5577,5609`). Hidden
+  threads are invisible everywhere (`findThreadById` `:3386-3390` reads visible threads
+  only → 404 state/rename/message/attachment/delete, absent from
+  `GET /api/me/threads` and admin counts), free a slot under
+  `MAX_THREADS_PER_ACCOUNT = 20` (`:77`, checked `:4986,5001`), and
+  `syncLegacyMirror` (`:3392-3396`) follows visible threads only; no file is
+  touched. The confirmation wording in `opencode_vscode/family-portal/app.js`
+  becomes « Elle n'apparaîtra plus dans vos discussions. »
+  (`:2097-2109,3421-3422`). Tests adapted and added
+  (`scripts/test-family-portal.mjs:13081-13266,13269-13366,13770-14071,14073-14168,14574-14648,14650-14724`):
+  member list/state 404, hiddenThreads persisted with `opencodeSessionId` and
+  `hiddenAt`, no session DELETE on hiding, slot freed, files intact, failed
+  save rollback, admin disable/reset purging hidden sessions; suite 121 tests
+  green. Decision recorded in
+  `docs/adr/0089-atelier-thread-delete-keeps-opencode-session.md`; proposed
+  0.23.0 admin usage record in `docs/adr/0090-atelier-admin-usage.md`.
+- App version bumped to 0.22.0 in the three `config.yaml` files and
+  `integrations/opencode_assist/manifest.json`; the four CHANGELOG copies are
+  identical. ADR: 0089, 0088.
+
 ## 0.21.0
 
 - **Family portal: multiple thread selection and batch deletion (ADR-0087,

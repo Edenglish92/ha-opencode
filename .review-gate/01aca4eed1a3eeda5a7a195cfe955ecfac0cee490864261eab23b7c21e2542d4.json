@@ -1,0 +1,29 @@
+{
+  "verdict": "PASS",
+  "hash": "01aca4eed1a3eeda5a7a195cfe955ecfac0cee490864261eab23b7c21e2542d4",
+  "session": "ses_d56880698ffeZjOjLCutJegm7o",
+  "agent": "reviewer",
+  "created_at": "2026-12-24T19:17:17Z",
+  "findings": "Aucun défaut réel identifié dans le delta : pas d’erreur de logique, de cas limite exploitable, de permission élargie, de version incohérente ou de contradiction entre le code et la documentation.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "926dbe2d928702342729cf232efdf5c0630e9215",
+    "docs/adr/0088-atelier-lively-replies.md": "7d2e678fd626f50695143950a4827e982ef1e377",
+    "docs/adr/0089-atelier-thread-delete-keeps-opencode-session.md": "c693fffe5e909103e2d35c3317a23e7445bdf1e4",
+    "docs/adr/0090-atelier-admin-usage.md": "ea97a455fc08339ac1fdd2428d407427d6171eea",
+    "docs/adr/README.md": "223fb4b9889dd36c19b0ad98b1b594a713039897",
+    "integrations/opencode_assist/manifest.json": "d3fac6f2332a75abcab47ea00434fd5ea6f57e5c",
+    "opencode_vscode/CHANGELOG.md": "926dbe2d928702342729cf232efdf5c0630e9215",
+    "opencode_vscode/config.yaml": "c80222c572dfcd53db461e9b4c885484cdc59917",
+    "opencode_vscode/config/atelier-agent.json": "acbb4f2038226a26ab0c6a2882e8c052201e1fdf",
+    "opencode_vscode/family-portal.mjs": "e33ba2bd800189c949370dc64b69e18b91785137",
+    "opencode_vscode/family-portal/app.css": "07787bf2da90585985db0a7e2031ccc9ce48fbc6",
+    "opencode_vscode/family-portal/app.js": "ce2b769edd9e5d8e412b73125cf20f209823e3cc",
+    "opencode_vscode_famille/CHANGELOG.md": "926dbe2d928702342729cf232efdf5c0630e9215",
+    "opencode_vscode_famille/DOCS.md": "a2607e4be721025817ab51459b82d4c4bc291bd0",
+    "opencode_vscode_famille/config.yaml": "f9fe306e55e8243a746ac8d035a011401389f27a",
+    "opencode_vscode_ro/CHANGELOG.md": "926dbe2d928702342729cf232efdf5c0630e9215",
+    "opencode_vscode_ro/config.yaml": "754acba2cfd27a06029640c3efb6f3664d400b6e",
+    "scripts/check-writer-agents.sh": "7fe22ca88a73a620eb88dbabf2b66684c21bd3bc",
+    "scripts/test-family-portal.mjs": "3b8f81cdc6effe7b29bfaf52825b3c643a380b4e"
+  }
+}

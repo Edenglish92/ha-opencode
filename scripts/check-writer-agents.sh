@@ -1444,6 +1444,63 @@ if [ "$fail" -eq 0 ]; then
     and ((.system | contains("1 à 2 (défaut 2)")) | not)
     and ((.system | contains("jamais pour une question simple")) | not)' "$atelier" >/dev/null \
     || err "atelier: consignes images web (schema, bornes, metadonnees, placement dans la reponse, affichage /api/me/files) incompletes"
+  # Style de la reponse (ADR-0088) : reponse vivante en Markdown par defaut,
+  # quelques emoticones pertinentes, et exception stricte « texte simple » en
+  # texte brut (aucune syntaxe Markdown, aucun emoji, aucune image).
+  jq -e '(.system | contains("## Style de la réponse"))
+    and (.system | contains("**Par défaut — réponse vivante**"))
+    and (.system | contains("mise en page Markdown claire et variée"))
+    and (.system | contains("listes à puces avec mots-clés en **gras**"))
+    and (.system | contains("citation `>` pour une astuce ou « à retenir »"))
+    and (.system | contains("tableau pour une comparaison"))
+    and (.system | contains("`---` avec parcimonie"))
+    and (.system | contains("une idée par bloc"))
+    and (.system | contains("**Émoticônes**"))
+    and (.system | contains("pertinentes, variées et adaptées au contexte"))
+    and (.system | contains("jamais dans du code"))
+    and (.system | contains("**Exception texte simple**"))
+    and (.system | contains("**texte brut strict**"))
+    and (.system | contains("aucune syntaxe Markdown"))
+    and (.system | contains("**aucun émoji**"))
+    and (.system | contains("**aucune image**"))
+    and (.system | contains("aucun appel au wrapper web pour le type `image`"))
+    and (.system | contains("pas de titre décoratif"))
+    and (.system | contains("phrases simples et retours à la ligne uniquement"))
+    and (.system | contains("**Rendu supporté**"))
+    and (.system | contains("titres, gras/italique/barré, listes, citations"))
+    and (.system | contains("images locales `![](/api/me/files/…)` (pas de HTML)"))
+    and (.system | contains("lisible pour un enfant comme pour un adulte"))' "$atelier" >/dev/null \
+    || err "atelier: consignes de style (reponse vivante, emoticones, exception texte simple en texte brut strict, rendu supporte) incompletes"
+  # Format du prompt : titre « ## Style de la réponse » sur sa propre ligne
+  # (precede d'une ligne vide, suivi d'un saut de ligne), separation propre
+  # avant « ## Protocole », aucun titre Markdown colle au texte precedent,
+  # aucune triple ligne vide.
+  jq -e '(.system | contains("\n\n## Style de la réponse\n\n- **Par défaut — réponse vivante**"))
+    and (.system | contains("pour un adulte.\n\n## Protocole de création (obligatoire)"))
+    and ((.system | test("(?<![#\\n`])#{2,3} ")) | not)
+    and ((.system | contains("\n\n\n")) | not)' "$atelier" >/dev/null \
+    || err "atelier: format des titres casse (saut de ligne avant ## Style de la réponse, separation avant ## Protocole, titre colle ou lignes vides en trop)"
+  # Coherence de portee (ADR-0088) : l'exception texte simple est rappelee
+  # dans « Question simple ou création » et dans « Images du web » (section
+  # extraite par decoupage, pas une sous-chaine isolee) et renvoie a la
+  # section Style : texte brut strict, sans image, aucun appel au type `image`.
+  jq -e '
+    ((.system | split("## Question simple ou création")[1] | split("## Style de la réponse")[0])
+      | (contains("exception texte simple")
+        and contains("texte brut strict")
+        and contains("aucun appel au wrapper web pour le type `image`")
+        and contains("« Style de la réponse »")))
+    and ((.system | split("## Images du web et affichage dans la réponse")[1] | split("## Pièces jointes")[0])
+      | (contains("exception texte simple")
+        and contains("texte brut strict sans image")
+        and contains("aucun appel au wrapper web pour le type `image`")
+        and contains("voir « Style de la réponse »")))
+    and ((.system | split("## Style de la réponse")[1] | split("## Protocole de création")[0])
+      | (contains("**Exception texte simple**")
+        and contains("aucune syntaxe Markdown")
+        and contains("aucun appel au wrapper web pour le type `image`")))
+  ' "$atelier" >/dev/null \
+    || err "atelier: renvoi de l'exception texte simple absent d'une section (Question simple, Images du web ou Style)"
   jq -e '.permissions[0] == {"action":"*","resource":"*","effect":"deny"}' "$atelier" >/dev/null \
     || err "atelier: deny global absent en tete"
   jq -e '[.permissions[] | select(.action == "shell" and .effect == "allow")] | length == 3' "$atelier" >/dev/null \

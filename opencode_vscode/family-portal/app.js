@@ -1864,6 +1864,8 @@
     var lastAccountBusy = null;
     var lastActivity = null;
     var lastDraft = null;
+    var lastTurnId = null;
+    var lastTurnBoundary = -1;
     var awaitingReply = false;
     var awaitingSawBusy = false;
     var awaitingContext = null;
@@ -1875,6 +1877,8 @@
     var messageStamps = [];
     var previousMessages = [];
     var pendingSent = null;
+    var assistantEnterSeen = new Set();
+    var ASSISTANT_ENTER_MAX = 200;
     var attachSignature = null;
     var confirmTrigger = null;
     var pendingConfirm = null;
@@ -2098,7 +2102,7 @@
         count +
         ' discussion' +
         (count > 1 ? 's' : '') +
-        ' ? Cette action est définitive.';
+        ' ? Elle n\'apparaîtra plus dans vos discussions.';
       if (count === 0) return header;
       var shown = list.slice(0, 5);
       return header + ' (' + shown.join(', ') + (count > 5 ? ', …' : '') + ')';
@@ -2439,6 +2443,31 @@
       return false;
     }
 
+    // Animation d'arrivee des nouvelles reponses assistant (ADR-0088).
+    // renderMessages reconstruit tout le DOM : sans registre, chaque poll
+    // rejouerait l'animation sur l'historique. Le registre vit par fil, est
+    // purge au-dela de ASSISTANT_ENTER_MAX cles et vide au changement de fil.
+    function resetAssistantEnter() {
+      assistantEnterSeen.clear();
+    }
+
+    function assistantMessageKey(text) {
+      var value = typeof text === 'string' ? text : '';
+      var hash = 5381;
+      for (var i = 0; i < value.length; i += 1) {
+        hash = ((hash << 5) + hash + value.charCodeAt(i)) | 0;
+      }
+      return value.length + ':' + hash;
+    }
+
+    function rememberAssistantEnter(key) {
+      assistantEnterSeen.add(key);
+      while (assistantEnterSeen.size > ASSISTANT_ENTER_MAX) {
+        var oldest = assistantEnterSeen.values().next().value;
+        assistantEnterSeen.delete(oldest);
+      }
+    }
+
     function renderMessages(messages, emptyText, allowAssistantStamp) {
       if (!messagesEl) return { liveAssistant: false };
       var label = typeof emptyText === 'string' ? emptyText : 'Aucun message.';
@@ -2526,11 +2555,48 @@
       });
       if (pendingIndex !== -1) pendingSent = null;
 
+      // Chaque message assistant rendu est enregistre comme vu (historique
+      // compris) : seule la premiere apparition d'une reponse du tour courant
+      // est animee. La frontiere du tour vient du serveur (turnId + index du
+      // message utilisateur du tour, turnBoundary, attaches a awaitingContext
+      // par awaitingContext.turnId) : seuls les assistants situes apres cette
+      // frontiere dans la liste du tour courant, et jamais vus, recoivent
+      // msg-enter. Un texte utilisateur homonyme dans l'historique ne cree
+      // donc jamais de fausse frontiere ; une charge perimee (turnId different
+      // ou frontiere absente) n'anime rien.
+      var activeTurnBoundary = -1;
+      if (
+        awaitingReply &&
+        awaitingContext &&
+        awaitingContext.threadId === selectedThreadId &&
+        awaitingContext.generation === viewGeneration &&
+        typeof awaitingContext.turnId === 'string' &&
+        lastTurnId === awaitingContext.turnId &&
+        Number.isInteger(lastTurnBoundary) &&
+        lastTurnBoundary >= 0 &&
+        lastTurnBoundary < list.length
+      ) {
+        activeTurnBoundary = lastTurnBoundary;
+      }
+      var animateEnter = {};
+      list.forEach(function (msg, index) {
+        if (!msg || msg.role !== 'assistant') return;
+        var enterKey = assistantMessageKey(msg.text);
+        if (
+          activeTurnBoundary >= 0 &&
+          index > activeTurnBoundary &&
+          !assistantEnterSeen.has(enterKey)
+        ) {
+          animateEnter[index] = true;
+        }
+        rememberAssistantEnter(enterKey);
+      });
+
       var renderedNodes = [];
       list.forEach(function (msg, index) {
         var article = document.createElement('article');
         var role = msg && msg.role === 'assistant' ? 'assistant' : 'user';
-        article.className = 'msg msg-' + role;
+        article.className = 'msg msg-' + role + (animateEnter[index] ? ' msg-enter' : '');
         var raw = msg && typeof msg.text === 'string' ? msg.text : '';
         var stamp = stamps[index] || null;
 
@@ -2798,10 +2864,13 @@
       lastAccountBusy = false;
       lastActivity = null;
       lastDraft = null;
+      lastTurnId = null;
+      lastTurnBoundary = -1;
       clearAwaitingReply();
       pendingSent = null;
       messageStamps = [];
       previousMessages = [];
+      resetAssistantEnter();
       messagesEl.replaceChildren();
       renderEmptyState(messagesEl, {
         title: 'Bienvenue dans l’atelier',
@@ -3004,10 +3073,13 @@
       lastAccountBusy = null;
       lastActivity = null;
       lastDraft = null;
+      lastTurnId = null;
+      lastTurnBoundary = -1;
       clearAwaitingReply();
       pendingSent = null;
       messageStamps = [];
       previousMessages = [];
+      resetAssistantEnter();
       messagesEl.replaceChildren();
       updateScrollBottomButton();
       setText(statusEl, 'Prêt.');
@@ -3021,6 +3093,8 @@
       var wasBusy = lastBusy === true || lastAccountBusy === true || awaitingReply === true;
       var busy = Boolean(data.busy);
       var accountBusy = Boolean(data.accountBusy);
+      lastTurnId = typeof data.turnId === 'string' ? data.turnId : null;
+      lastTurnBoundary = Number.isInteger(data.turnBoundary) ? data.turnBoundary : -1;
       awaitingExpired();
       var renderResult = renderMessages(
         data.messages,
@@ -3345,7 +3419,7 @@
         return;
       }
       var title = thread.title || 'Nouvelle discussion';
-      askConfirm('Supprimer « ' + title + ' » ? Cette action est définitive.').then(function (ok) {
+      askConfirm('Supprimer « ' + title + ' » ? Elle n\'apparaîtra plus dans vos discussions.').then(function (ok) {
         if (!ok) return;
         var wasSelected = selectedThreadId === thread.id;
         if (threadsErrorEl) threadsErrorEl.textContent = '';
@@ -3673,10 +3747,12 @@
               );
             });
           })
-          .then(function () {
+          .then(function (response) {
             if (selectedThreadId !== activeThreadId || viewGeneration !== sendViewGeneration) {
               return false;
             }
+            var sentTurnId =
+              response && typeof response.turnId === 'string' ? response.turnId : null;
             input.value = '';
             input.style.height = '';
             selectedFiles = [];
@@ -3689,6 +3765,7 @@
               generation: sendViewGeneration,
               startedAt: sentStamp.getTime(),
               base: sendBase,
+              turnId: sentTurnId,
             };
             pendingSent = {
               text: sentText,
