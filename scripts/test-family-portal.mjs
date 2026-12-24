@@ -3603,8 +3603,17 @@ test('discussions : session disparue (404) efface le mapping et supprime best ef
       () =>
         harness.fake.requests.some(
           (r) => r.method === 'DELETE' && r.path === '/api/session/ses_test_1',
+        ) &&
+        harness.fake.requests.some(
+          (r) => r.method === 'DELETE' && r.path === '/api/session/ses_test_2',
         ),
       3000,
+    );
+    assert.ok(
+      harness.fake.requests.some(
+        (r) => r.method === 'DELETE' && r.path === '/api/session/ses_test_1',
+      ),
+      'session d origine disparue supprimee best effort',
     );
     assert.ok(
       harness.fake.requests.some(

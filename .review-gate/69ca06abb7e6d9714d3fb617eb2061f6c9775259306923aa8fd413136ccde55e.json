@@ -1,0 +1,27 @@
+{
+  "verdict": "PASS",
+  "hash": "69ca06abb7e6d9714d3fb617eb2061f6c9775259306923aa8fd413136ccde55e",
+  "session": "ses_d586fd448ffeHR2wpj2tQOD3Xo",
+  "agent": "reviewer",
+  "created_at": "2026-12-24T10:20:36Z",
+  "findings": "Aucun défaut réel constaté sur le delta (`scripts/test-family-portal.mjs:3602-3617`) : l'attente conditionnelle renforcée et l'assertion ajoutée portent sur le même scénario déjà attendu par le test, sans masquer d'échec ni créer de faux positif. Aucune régression manifeste relevée dans le diff complet (cohérence des bornes `max` 1–4/défaut 3 entre `atelier-web.sh`, `atelier-web.mjs` et le prompt, assertions de `check-writer-agents.sh` alignées sur le contenu réel du prompt).\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "f1da24f6b3e910acdc0dde96543cc08cb0632bbd",
+    "docs/adr/0085-atelier-openverse-and-auto-images.md": "5a35568ef6e0337c6cc920bebb7755b0160e7b2c",
+    "docs/adr/README.md": "bca06971b75cb42a17ddfb272aa952952dd3fe97",
+    "integrations/opencode_assist/manifest.json": "0c8573b11f57aef37aa193d75aeb265b738996f3",
+    "opencode_vscode/CHANGELOG.md": "f1da24f6b3e910acdc0dde96543cc08cb0632bbd",
+    "opencode_vscode/atelier-web.mjs": "16dc4c95555ec65a266b81c24ccfa55969c111bf",
+    "opencode_vscode/atelier-web.sh": "2e01dd14e701ede904821eeefe88ba538e8b7b78",
+    "opencode_vscode/config.yaml": "657e6549f52f0542481a6c87de6bcd8dfb1fe18f",
+    "opencode_vscode/config/atelier-agent.json": "ec2543b877facb4bac98ac00590c15c37db9ee8b",
+    "opencode_vscode_famille/CHANGELOG.md": "f1da24f6b3e910acdc0dde96543cc08cb0632bbd",
+    "opencode_vscode_famille/DOCS.md": "7a612e1db6839f37d0937672943f51263278aa8f",
+    "opencode_vscode_famille/config.yaml": "c9253c8e053b3153d5da2d420704a3e39dd33943",
+    "opencode_vscode_ro/CHANGELOG.md": "f1da24f6b3e910acdc0dde96543cc08cb0632bbd",
+    "opencode_vscode_ro/config.yaml": "52d964cc4b09518d47a9f5033b2732b068d8aaad",
+    "scripts/check-writer-agents.sh": "651a6cb9149711f4a510287678d779cacf9ab374",
+    "scripts/test-atelier-web.sh": "1d16531d097521591967e6644c5414ef03a3c0bc",
+    "scripts/test-family-portal.mjs": "a7e15b942fc758743d352559f5b816ef8cdbadce"
+  }
+}
