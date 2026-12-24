@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.20.1
+
+- **Atelier: inline placement of web images (ADR-0086, amending ADR-0085)**:
+  the « Images du web et affichage dans la réponse » section of the `atelier`
+  system prompt (`opencode_vscode/config/atelier-agent.json:190` only;
+  description at `:2`, permissions and `steps: 45` unchanged) now states that
+  each image is placed **just after the paragraph or sentence it illustrates**,
+  alone on its own line between two paragraphs, with a short caption — never
+  mid-sentence, never all in a block at the end — that the text stays fluid
+  and the images follow the order in which they are cited, and that credits
+  (source page, author, licence) stay near the image or at the end of the
+  answer. Every existing rule is kept (3 relevant web images by default,
+  maximum 4, one single `image` call, `max` 3/4, refusal and explicit « sans
+  image » exceptions, fewer than 3 when nothing relevant exists, PNG re-read,
+  `![description](/api/me/files/image-web.png)`, subject keywords only, Commons
+  first then Openverse). No code, portal, bound or permission change: the
+  family portal parser already turns a line holding only an image into its own
+  paragraph block (`opencode_vscode/family-portal/markdown.js:493-509`) and
+  parses `![alt](url)` inline anywhere (`markdown.js:104-123`, rendered at
+  `:545-555`).
+  `scripts/check-writer-agents.sh:1435-1441` asserts the seven new exact
+  clauses inside the images block (`:1417-1446`), which was widened by the
+  assertions; `opencode_vscode_famille/DOCS.md:755-760,770-772,1001-1004`
+  documents the placement rule, the parser support and recomputed line
+  references; `docs/adr/0086-atelier-image-placement.md` records the decision
+  and `docs/adr/README.md` lists it.
+- App version bumped to 0.20.1 in the three `config.yaml` files and
+  `integrations/opencode_assist/manifest.json`; the four CHANGELOG copies are
+  identical. ADR: 0086, 0085.
+
 ## 0.20.0
 
 - **Atelier web: Openverse as a second image source (ADR-0085, amending
@@ -131,7 +161,7 @@
   `loading="lazy"`, DOM `img` via `createElement`, responsive style in
   `app.css`; CSP unchanged (`img-src 'self' data:`)
   (`markdown.js:18-54,104-123,545-555,656-661`, `app.css:1106-1114`;
-  tests `scripts/test-family-portal.mjs:5836-5926`).
+  tests `scripts/test-family-portal.mjs:5845-5935`).
 - **Atelier prompt and docs**: `opencode_vscode/config/atelier-agent.json:2,190`
   documents the `image` schema, bounds, `IMAGES:` metadata, at most 2 `image`
   calls with `max` 1 or 2 and 4 images total (2 × 2) inside the existing
