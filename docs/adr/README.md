@@ -122,3 +122,4 @@ Four digits, assigned at creation, never reused. No file is deleted.
 | [0084](0084-atelier-image-choice.md) | Atelier: explicit choice between a real web image and a generated image (amends ADR-0083) | accepted | 2026-12-23 |
 | [0085](0085-atelier-openverse-and-auto-images.md) | Atelier: Openverse complement for web images, illustrated answers by default, generation on explicit request only (amends ADR-0083, ADR-0084) | accepted | 2026-12-24 |
 | [0086](0086-atelier-image-placement.md) | Atelier: inline placement of web images after the paragraph they illustrate (amends ADR-0085) | accepted | 2026-12-24 |
+| [0087](0087-portal-thread-multi-delete.md) | Family portal: multiple thread selection and batch deletion (amends ADR-0054) | accepted | 2026-12-24 |

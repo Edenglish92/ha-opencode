@@ -1421,6 +1421,7 @@ function renderThreadsListHtml(threads, currentThreadId) {
       const active = thread.id === currentThreadId;
       const label = thread.title || DEFAULT_THREAD_TITLE;
       return `<li class="thread-item${active ? ' active' : ''}" data-thread-id="${escapeHtml(thread.id)}">
+<label class="thread-select-label" title="Sélectionner ${escapeHtml(label)}"><input type="checkbox" class="thread-select" data-thread-id="${escapeHtml(thread.id)}" aria-label="Sélectionner ${escapeHtml(label)}"></label>
 <button type="button" class="thread-open" data-thread-id="${escapeHtml(thread.id)}"${active ? ' aria-current="true"' : ''}>
 <span class="thread-name">${escapeHtml(label)}</span>
 <span class="thread-meta">${escapeHtml(thread.lastAt || '')}</span>
@@ -1470,6 +1471,12 @@ function renderAppPage({
 <button type="button" id="new-thread" class="primary new-thread">${svgIcon('plus')}<span>Nouvelle discussion</span></button>
 <p id="threads-status" class="status" role="status"></p>
 <p id="threads-error" class="error" role="alert"></p>
+<div id="threads-selection" class="threads-selection">
+<button type="button" id="threads-select-all" class="ghost">Tout sélectionner</button>
+<span id="threads-selected-count" class="selection-count" aria-live="polite">0 sélectionné</span>
+<button type="button" id="threads-delete-selected" class="danger" disabled>Supprimer la sélection</button>
+<span id="threads-action-status" class="status" role="status"></span>
+</div>
 <ul id="threads-list" class="threads-list">${renderThreadsListHtml(threads, currentId)}</ul>
 </aside>
 <div class="chat-main">
@@ -3201,6 +3208,30 @@ export function createPortal(options = {}) {
       seen.add(name);
     }
     return { ok: true, names };
+  }
+
+  function validateThreadDeleteIds(data) {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      return { ok: false, error: 'Liste de discussions requise.' };
+    }
+    const ids = data.ids;
+    if (!Array.isArray(ids) || ids.length < 1 || ids.length > MAX_THREADS_PER_ACCOUNT) {
+      return {
+        ok: false,
+        error: `Liste de discussions invalide (1 a ${MAX_THREADS_PER_ACCOUNT} entrees).`,
+      };
+    }
+    const seen = new Set();
+    for (const id of ids) {
+      if (typeof id !== 'string' || !THREAD_ID_RE.test(id)) {
+        return { ok: false, error: 'Identifiant de discussion invalide.' };
+      }
+      if (seen.has(id)) {
+        return { ok: false, error: 'Discussion en double.' };
+      }
+      seen.add(id);
+    }
+    return { ok: true, ids };
   }
 
   function validateAdminDeleteItems(data) {
@@ -5223,6 +5254,71 @@ export function createPortal(options = {}) {
     sendJson(res, 200, { ok: true });
   }
 
+  async function handleMeThreadsDelete(req, res, sess, ip) {
+    const authed = requireAuthApi(sess, res);
+    if (!authed) return;
+    const raw = await readBody(req, MAX_API_BYTES);
+    const data = parseBodyData(raw, req.headers['content-type']);
+    if (!guardOriginAndCsrfJson(req, res, authed, data)) return;
+    const username = authed.account.username;
+    const checked = validateThreadDeleteIds(data);
+    if (!checked.ok) {
+      logAuth({ event: 'thread_delete', account: username, result: 'error', ip });
+      sendJson(res, 400, { ok: false, error: checked.error });
+      return;
+    }
+    const account = authed.account;
+    const deleted = [];
+    const errors = [];
+    const sessionIds = [];
+    for (const id of checked.ids) {
+      const thread = findThreadById(account, id);
+      if (!thread) {
+        errors.push({ id, error: 'Discussion introuvable.' });
+        continue;
+      }
+      if (isThreadBusy(username, thread.id)) {
+        errors.push({
+          id,
+          error: 'Une réponse est déjà en cours dans cette discussion.',
+        });
+        continue;
+      }
+      if (typeof thread.opencodeSessionId === 'string' && thread.opencodeSessionId) {
+        sessionIds.push(thread.opencodeSessionId);
+      }
+      deleted.push(id);
+    }
+    if (deleted.length > 0) {
+      const deletedIds = new Set(deleted);
+      const previousThreads = account.threads;
+      const previousUpdatedAt = account.updatedAt;
+      const previousMirror = account.opencodeSessionId;
+      account.threads = (Array.isArray(previousThreads) ? previousThreads : []).filter(
+        (thread) => !thread || !deletedIds.has(thread.id),
+      );
+      account.updatedAt = new Date(now()).toISOString();
+      syncLegacyMirror(account);
+      try {
+        saveAccounts();
+      } catch (err) {
+        account.threads = previousThreads;
+        account.updatedAt = previousUpdatedAt;
+        account.opencodeSessionId = previousMirror;
+        throw err;
+      }
+      for (const id of deleted) dropThreadRuntime(username, id);
+      for (const sessionId of sessionIds) deleteOpencodeSessionBestEffort(sessionId);
+    }
+    logAuth({
+      event: 'thread_delete',
+      account: username,
+      result: errors.length === 0 ? 'ok' : 'error',
+      ip,
+    });
+    sendJson(res, 200, { ok: true, deleted, errors });
+  }
+
   async function handleAdminAccountsCreate(req, res, sess, ip) {
     const raw = await readBody(req, MAX_FORM_BYTES);
     const fields = parseForm(raw);
@@ -5821,6 +5917,15 @@ export function createPortal(options = {}) {
         return;
       }
       sendJson(res, 405, { ok: false, error: 'Méthode non autorisée.' });
+      return;
+    }
+
+    if (pathname === '/api/me/threads/delete') {
+      if (method !== 'POST') {
+        sendJson(res, 405, { ok: false, error: 'Méthode non autorisée.' });
+        return;
+      }
+      await handleMeThreadsDelete(req, res, sess, ip);
       return;
     }
 

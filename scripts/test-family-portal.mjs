@@ -6979,7 +6979,7 @@ test('UI 0.14.2 phase 2 (statique) : tiroir inerte, modale, toasts, hors-ligne, 
   assert.match(appSource, /desktopQuery\.addEventListener\('change', handleDesktopQuery\)/);
 
   // 2. Modale : inert au reste de l'interface, verrou de scroll, focus conserve.
-  const askStart = appSource.indexOf('function askConfirm(message)');
+  const askStart = appSource.indexOf('function askConfirm(');
   const askEnd = appSource.indexOf('\n    function focusableElements(', askStart);
   const askBody = appSource.slice(askStart, askEnd);
   assert.match(askBody, /confirmDialog\.hidden = false;\s*syncOverlayInert\(\);/);
@@ -13026,4 +13026,1085 @@ test('Galerie/Admin 0.14.6 (statique) : CSS 44 px, styles preserves, aucune ress
     !/(?:^|[^A-Za-z0-9_$])(?:window\s*\.\s*)?confirm\s*\(/m.test(appSource),
     'aucun appel confirm() dans app.js',
   );
+});
+
+// ---------------------------------------------------------------------------
+// 42. Suppression multiple de discussions (0.21.0)
+// ---------------------------------------------------------------------------
+
+async function deleteThreadsBatch(client, ids, opts = {}) {
+  const csrf = opts.csrf === undefined ? await pageCsrf(client) : opts.csrf;
+  return client.post('/api/me/threads/delete', {
+    json: opts.json !== undefined ? opts.json : { ids },
+    csrf: csrf === null ? '' : csrf,
+    origin: opts.origin,
+    headers: opts.headers,
+  });
+}
+
+function collectNodesByClass(node, cls, out = []) {
+  if (!node) return out;
+  const classes = String(node.className || '').split(/\s+/);
+  if (classes.includes(cls)) out.push(node);
+  (node.children || []).forEach((child) => collectNodesByClass(child, cls, out));
+  return out;
+}
+
+test('discussions 0.21.0 : POST /api/me/threads/delete (401/403/400/405, lot mixte, busy, persistance, plafond)', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    assert.equal((await adminCreateMember(admin, 'tom', 'tom-password-12345', 'Tom')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const tom = makeClient(harness.baseUrl);
+    await loginAndEnroll(tom, 'tom', 'tom-password-12345', harness.clock.time);
+
+    const threadA = (await createThread(lea)).data.thread;
+    const threadB = (await createThread(lea)).data.thread;
+    const threadTom = (await createThread(tom)).data.thread;
+    assert.equal((await lea.get('/api/me/threads')).data.threads.length, 2);
+
+    // Sans session : 401.
+    const anon = makeClient(harness.baseUrl);
+    const anonRes = await anon.post('/api/me/threads/delete', {
+      json: { ids: [threadA.id] },
+      csrf: 'x',
+    });
+    assert.equal(anonRes.status, 401);
+
+    // Autres methodes : 405 (route exacte avant /api/me/threads/<id>).
+    for (const method of ['GET', 'PUT', 'PATCH', 'DELETE']) {
+      const res = await lea.request('/api/me/threads/delete', { method });
+      assert.equal(res.status, 405, `methode ${method}`);
+    }
+    assert.equal((await lea.get('/api/me/threads')).data.threads.length, 2);
+    assert.equal(
+      (await deleteThread(lea, 'zzzzzzzzzzzz')).status,
+      404,
+      'DELETE /api/me/threads/<id> inchangee',
+    );
+
+    // CSRF / Origin refuses : 403, rien supprime.
+    const csrfLea = await pageCsrf(lea);
+    assert.equal((await deleteThreadsBatch(lea, [threadA.id], { csrf: 'mauvais' })).status, 403);
+    assert.equal((await deleteThreadsBatch(lea, [threadA.id], { csrf: '' })).status, 403);
+    assert.equal(
+      (await deleteThreadsBatch(lea, [threadA.id], { origin: 'https://evil.example' })).status,
+      403,
+    );
+    assert.equal(
+      (await lea.post('/api/me/threads/delete', {
+        json: { ids: [threadA.id] },
+        csrf: csrfLea,
+        origin: null,
+      })).status,
+      403,
+    );
+    assert.equal((await lea.get('/api/me/threads')).data.threads.length, 2);
+
+    // Corps invalides : 400 sans aucune suppression.
+    const tooMany = Array.from({ length: 21 }, (_, i) => `threadid${String(i).padStart(4, '0')}`);
+    const invalidBodies = [
+      { json: {} },
+      { json: { ids: 'abcdefgh' } },
+      { json: { ids: [] } },
+      { json: { ids: tooMany } },
+      { json: { ids: [42] } },
+      { json: { ids: [null] } },
+      { json: { ids: ['court'] } },
+      { json: { ids: ['a/b/cdefg'] } },
+      { json: { ids: ['../abcdefgh'] } },
+      { json: { ids: ['a'.repeat(65)] } },
+      { json: { ids: [threadA.id, threadA.id] } },
+    ];
+    for (const entry of invalidBodies) {
+      const res = await deleteThreadsBatch(lea, null, entry);
+      assert.equal(res.status, 400, `corps invalide ${JSON.stringify(entry.json)}`);
+      assert.equal(res.data?.ok, false, `reponse invalide ${JSON.stringify(entry.json)}`);
+      assert.equal(typeof res.data?.error, 'string');
+    }
+    assert.equal((await deleteThreadsBatch(lea, null, { json: [] })).status, 400);
+    assert.equal((await lea.get('/api/me/threads')).data.threads.length, 2);
+    assert.equal((await tom.get('/api/me/threads')).data.threads.length, 1);
+
+    // Lot mixte : fil occupe (409 unitaire), inconnu, et fil valide.
+    harness.fake.messageData = [];
+    let releaseWait;
+    harness.fake.waitGate = new Promise((resolve) => {
+      releaseWait = resolve;
+    });
+    assert.equal((await sendThreadMessage(lea, threadA.id, 'Question A')).status, 202);
+    const busyRes = await deleteThreadsBatch(lea, [threadA.id, 'zzzzzzzzzzzz', threadB.id]);
+    assert.equal(busyRes.status, 200);
+    assert.equal(busyRes.data.ok, true);
+    assert.deepEqual(busyRes.data.deleted, [threadB.id]);
+    assert.equal(busyRes.data.errors.length, 2);
+    const busyErr = busyRes.data.errors.find((entry) => entry.id === threadA.id);
+    assert.ok(busyErr, 'erreur par entree pour le fil occupe');
+    assert.match(busyErr.error, /déjà en cours/);
+    const unknownErr = busyRes.data.errors.find((entry) => entry.id === 'zzzzzzzzzzzz');
+    assert.ok(unknownErr, 'erreur par entree pour le fil inconnu');
+    assert.equal(unknownErr.error, 'Discussion introuvable.');
+
+    await waitForCondition(
+      () =>
+        harness.fake.requests.some(
+          (r) => r.method === 'DELETE' && r.path === '/api/session/ses_test_2',
+        ),
+      3000,
+    );
+    const listDuring = await lea.get('/api/me/threads');
+    assert.ok(listDuring.data.threads.some((t) => t.id === threadA.id && t.busy === true));
+    assert.ok(!listDuring.data.threads.some((t) => t.id === threadB.id));
+    assert.equal((await tom.get('/api/me/threads')).data.threads[0].id, threadTom.id);
+    const storedMid = readAccounts(harness).accounts;
+    assert.ok(!storedMid.lea.threads.some((t) => t.id === threadB.id));
+    assert.ok(storedMid.lea.threads.some((t) => t.id === threadA.id));
+    assert.equal(storedMid.lea.opencodeSessionId, 'ses_test_1', 'miroir du fil restant');
+    assert.deepEqual(storedMid.tom.threads.map((t) => t.id), [threadTom.id]);
+
+    releaseWait();
+    harness.fake.waitGate = null;
+    await waitForThreadState(lea, threadA.id);
+
+    // Fil libere : suppression unitaire par lot, session OpenCode retiree.
+    const resA = await deleteThreadsBatch(lea, [threadA.id]);
+    assert.equal(resA.status, 200);
+    assert.deepEqual(resA.data.deleted, [threadA.id]);
+    assert.deepEqual(resA.data.errors, []);
+    await waitForCondition(
+      () =>
+        harness.fake.requests.some(
+          (r) => r.method === 'DELETE' && r.path === '/api/session/ses_test_1',
+        ),
+      3000,
+    );
+    assert.deepEqual((await lea.get('/api/me/threads')).data.threads, []);
+    assert.equal((await getThreadState(lea, threadA.id)).status, 404);
+    assert.deepEqual(readAccounts(harness).accounts.lea.threads, []);
+    assert.equal((await tom.get('/api/me/threads')).data.threads.length, 1, 'tom intact');
+
+    // Route unitaire conservee : DELETE /api/me/threads/<id>.
+    const single = (await createThread(lea)).data.thread;
+    assert.equal((await deleteThread(lea, single.id)).status, 200);
+
+    // Plafond : 20 fils, lot de 20 accepte, 21 refuse en 400.
+    const ids20 = [];
+    for (let i = 0; i < 20; i += 1) {
+      const res = await createThread(lea);
+      assert.equal(res.status, 201, `creation lot ${i + 1}`);
+      ids20.push(res.data.thread.id);
+    }
+    assert.equal((await lea.get('/api/me/threads')).data.threads.length, 20);
+    const all20 = await deleteThreadsBatch(lea, ids20);
+    assert.equal(all20.status, 200);
+    assert.equal(all20.data.deleted.length, 20);
+    assert.deepEqual(all20.data.errors, []);
+    assert.deepEqual((await lea.get('/api/me/threads')).data.threads, []);
+    assert.deepEqual(readAccounts(harness).accounts.lea.threads, []);
+    // 20 sessions creees -> la derniere (ses_test_24) est supprimee best effort.
+    await waitForCondition(
+      () =>
+        harness.fake.requests.some(
+          (r) => r.method === 'DELETE' && r.path === '/api/session/ses_test_24',
+        ),
+      3000,
+    );
+
+    // Journal : evenement thread_delete, jamais d id OpenCode.
+    const log = readLog(harness);
+    assert.ok(log.includes('"event":"thread_delete"'));
+    assert.ok(!/ses_test_/.test(log), 'auth.log sans id de session OpenCode');
+  } finally {
+    await harness.close();
+  }
+});
+
+test('discussions 0.21.0 : markup cases et barre de selection dans /app, CSS 44 px et JS', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    harness.fake.messageData = [];
+
+    const first = (await createThread(lea)).data.thread;
+    const second = (await createThread(lea)).data.thread;
+    const hostile = '  <b>titre</b> & "guillemets"  ';
+    assert.equal((await sendThreadMessage(lea, first.id, hostile)).status, 202);
+    await waitForThreadState(lea, first.id);
+
+    const app = await lea.get(`/app?thread=${encodeURIComponent(first.id)}`);
+    assert.equal(app.status, 200);
+
+    // Barre de selection au-dessus de la liste.
+    const selectionIdx = app.text.indexOf('<div id="threads-selection" class="threads-selection">');
+    const listIdx = app.text.indexOf('<ul id="threads-list"');
+    assert.ok(selectionIdx > 0 && listIdx > selectionIdx, 'barre avant #threads-list');
+    assert.match(
+      app.text,
+      /<button type="button" id="threads-select-all" class="ghost">Tout sélectionner<\/button>/,
+    );
+    assert.match(
+      app.text,
+      /<span id="threads-selected-count" class="selection-count" aria-live="polite">0 sélectionné<\/span>/,
+    );
+    assert.match(
+      app.text,
+      /<button type="button" id="threads-delete-selected" class="danger" disabled>Supprimer la sélection<\/button>/,
+    );
+    assert.match(app.text, /<span id="threads-action-status" class="status" role="status"><\/span>/);
+
+    // Une case par fil, dans un label, avec aria-label echappe.
+    const boxes = [...app.text.matchAll(/<input type="checkbox" class="thread-select" data-thread-id="([^"]+)" aria-label="Sélectionner ([^"]*)">/g)];
+    assert.equal(boxes.length, 2, 'deux cases .thread-select');
+    assert.deepEqual(
+      boxes.map((m) => m[1]).sort(),
+      [first.id, second.id].sort(),
+    );
+    const escaped = boxes.find((m) => m[1] === first.id);
+    assert.equal(escaped[2], '&lt;b&gt;titre&lt;/b&gt; &amp; &quot;guillemets&quot;');
+    assert.ok(
+      app.text.includes(
+        `<label class="thread-select-label" title="Sélectionner &lt;b&gt;titre&lt;/b&gt; &amp; &quot;guillemets&quot;"><input type="checkbox" class="thread-select" data-thread-id="${first.id}" aria-label="Sélectionner &lt;b&gt;titre&lt;/b&gt; &amp; &quot;guillemets&quot;"></label>`,
+      ),
+    );
+    assert.ok(
+      app.text.includes(
+        `<label class="thread-select-label" title="Sélectionner Nouvelle discussion"><input type="checkbox" class="thread-select" data-thread-id="${second.id}" aria-label="Sélectionner Nouvelle discussion"></label>`,
+      ),
+    );
+    assert.ok(app.text.includes('<p id="threads-error" class="error" role="alert"></p>'));
+    assert.ok(app.text.includes('<h3 id="confirm-title">Supprimer cette discussion ?</h3>'));
+    assert.ok(!app.text.includes('<b>titre</b>'), 'titre hostile echappe');
+
+    // Client : selection, modale et route batch.
+    const appJs = await lea.get('/static/app.js');
+    assert.equal(appJs.status, 200);
+    assert.ok(appJs.text.includes("requestJson('/api/me/threads/delete'"), 'route batch appelee');
+    assert.ok(appJs.text.includes("'X-CSRF-Token': csrf"));
+    assert.ok(appJs.text.includes("credentials: 'same-origin'"));
+    assert.ok(appJs.text.includes("'threads-select-all'"));
+    assert.ok(appJs.text.includes("'threads-delete-selected'"));
+    assert.ok(appJs.text.includes("'threads-selected-count'"));
+    assert.ok(appJs.text.includes("'Sélectionner ' + title"));
+    assert.ok(appJs.text.includes("'Tout désélectionner'"));
+    assert.ok(!appJs.text.includes('innerHTML'), 'aucun innerHTML dans app.js');
+    assert.ok(
+      !/(?:^|[^A-Za-z0-9_$])(?:window\s*\.\s*)?confirm\s*\(/m.test(appJs.text),
+      'aucun confirm() dans app.js',
+    );
+
+    const css = await lea.get('/static/app.css');
+    assert.equal(css.status, 200);
+    for (const selector of ['.threads-selection', '.thread-select-label', '.thread-select']) {
+      assert.ok(css.text.includes(selector + ' {'), `regle ${selector}`);
+    }
+    assert.match(css.text, /\.threads-selection\s*\{[^}]*display:\s*flex/);
+    assert.match(css.text, /\.threads-selection\s*\{[^}]*flex-wrap:\s*wrap/);
+    assert.match(css.text, /\.thread-select-label\s*\{[^}]*min-width:\s*40px/);
+    assert.match(css.text, /\.thread-select:disabled\s*\{[^}]*opacity/);
+    assertMobileTapTargets(css.text, [
+      '.thread-select-label',
+      '.threads-selection button',
+      '.thread-open',
+      '.thread-action',
+    ]);
+    assert.ok(!/https?:\/\//.test(css.text), 'aucune ressource externe dans app.css');
+    assert.ok(!/@import\b/.test(css.text), 'aucun @import dans app.css');
+  } finally {
+    await harness.close();
+  }
+});
+
+function buildChatFixture(initialThreads) {
+  const documentMock = {};
+  const byId = {};
+  const docListeners = {};
+  const winListeners = {};
+
+  function makeClassList(node) {
+    function tokens() {
+      return String(node.className || '')
+        .split(/\s+/)
+        .filter(Boolean);
+    }
+    function write(list) {
+      node.className = list.join(' ');
+    }
+    return {
+      add(name) {
+        const list = tokens();
+        if (list.indexOf(name) === -1) list.push(name);
+        write(list);
+      },
+      remove(name) {
+        write(tokens().filter((item) => item !== name));
+      },
+      toggle(name, force) {
+        const list = tokens();
+        const has = list.indexOf(name) !== -1;
+        const want = force === undefined ? !has : Boolean(force);
+        if (want && !has) list.push(name);
+        if (!want && has) list.splice(list.indexOf(name), 1);
+        write(list);
+        return want;
+      },
+      contains(name) {
+        return tokens().indexOf(name) !== -1;
+      },
+    };
+  }
+
+  function makeNode(tag, id) {
+    const node = {
+      tagName: String(tag || '').toUpperCase(),
+      id: id || '',
+      className: '',
+      textContent: '',
+      children: [],
+      parentNode: null,
+      attributes: {},
+      listeners: {},
+      hidden: false,
+      disabled: false,
+      checked: false,
+      indeterminate: false,
+      value: '',
+      href: '',
+      type: '',
+      style: {},
+      focused: false,
+      scrollHeight: 0,
+      scrollTop: 0,
+      clientHeight: 0,
+      offsetHeight: 0,
+      setAttribute(name, value) {
+        this.attributes[name] = String(value);
+        if (name === 'id') this.id = String(value);
+        if (name === 'class') this.className = String(value);
+        if (name === 'href') this.href = String(value);
+      },
+      getAttribute(name) {
+        return Object.prototype.hasOwnProperty.call(this.attributes, name)
+          ? this.attributes[name]
+          : null;
+      },
+      removeAttribute(name) {
+        delete this.attributes[name];
+      },
+      appendChild(child) {
+        if (!child) return child;
+        if (child.parentNode) {
+          const idx = child.parentNode.children.indexOf(child);
+          if (idx !== -1) child.parentNode.children.splice(idx, 1);
+        }
+        child.parentNode = this;
+        this.children.push(child);
+        return child;
+      },
+      insertBefore(child, ref) {
+        if (!child) return child;
+        if (child.parentNode) {
+          const idx = child.parentNode.children.indexOf(child);
+          if (idx !== -1) child.parentNode.children.splice(idx, 1);
+        }
+        child.parentNode = this;
+        const at = this.children.indexOf(ref);
+        if (at === -1) this.children.push(child);
+        else this.children.splice(at, 0, child);
+        return child;
+      },
+      removeChild(child) {
+        const idx = this.children.indexOf(child);
+        if (idx !== -1) {
+          this.children.splice(idx, 1);
+          child.parentNode = null;
+        }
+        return child;
+      },
+      replaceChildren() {
+        this.children.forEach((child) => {
+          child.parentNode = null;
+        });
+        this.children = [];
+        for (let i = 0; i < arguments.length; i += 1) this.appendChild(arguments[i]);
+      },
+      contains(other) {
+        if (!other) return false;
+        if (other === this) return true;
+        return this.children.some((child) => child.contains(other));
+      },
+      addEventListener(type, fn) {
+        if (!this.listeners[type]) this.listeners[type] = [];
+        this.listeners[type].push(fn);
+      },
+      focus() {
+        if (this.disabled) return;
+        this.focused = true;
+        documentMock.activeElement = this;
+      },
+      querySelector(selector) {
+        if (selector === 'button[type="submit"]' && this.__submitBtn) return this.__submitBtn;
+        if (selector === '.msg' || selector === '.msg-draft' || selector === 'code') return null;
+        return null;
+      },
+      querySelectorAll(selector) {
+        const selectors = selector.split(',').map((s) => s.trim());
+        const out = [];
+        const matches = (n) =>
+          selectors.some((sel) => {
+            if (sel === 'button:not([disabled])') return n.tagName === 'BUTTON' && n.disabled !== true;
+            if (sel === '[href]') {
+              return Boolean(n.href) || Object.prototype.hasOwnProperty.call(n.attributes, 'href');
+            }
+            if (sel === 'input:not([disabled])') return n.tagName === 'INPUT' && n.disabled !== true;
+            if (sel === 'select:not([disabled])') return n.tagName === 'SELECT' && n.disabled !== true;
+            if (sel === 'textarea:not([disabled])') {
+              return n.tagName === 'TEXTAREA' && n.disabled !== true;
+            }
+            if (sel === '[tabindex]:not([tabindex="-1"])') {
+              return Boolean(n.attributes.tabindex) && n.attributes.tabindex !== '-1';
+            }
+            return false;
+          });
+        const walk = (n) => {
+          n.children.forEach((child) => {
+            if (matches(child)) out.push(child);
+            walk(child);
+          });
+        };
+        walk(this);
+        return out;
+      },
+      closest() {
+        return null;
+      },
+    };
+    node.classList = makeClassList(node);
+    if (id) byId[id] = node;
+    return node;
+  }
+
+  const el = (tag, opts = {}) => {
+    const node = makeNode(tag, opts.id);
+    if (opts.className) node.className = opts.className;
+    if (opts.text !== undefined) node.textContent = String(opts.text);
+    if (opts.attrs) {
+      for (const [key, value] of Object.entries(opts.attrs)) node.setAttribute(key, value);
+    }
+    if (opts.hidden) node.hidden = true;
+    if (opts.disabled) node.disabled = true;
+    if (opts.parent) opts.parent.appendChild(node);
+    return node;
+  };
+
+  const body = el('body');
+  const chat = el('div', {
+    id: 'chat',
+    className: 'chat-shell',
+    attrs: {
+      'data-csrf': 'csrf-test',
+      'data-threads-url': '/api/me/threads',
+      'data-thread-id': initialThreads[0] ? initialThreads[0].id : '',
+    },
+    parent: body,
+  });
+  const threadsPanel = el('aside', { id: 'threads-panel', className: 'sidebar', parent: chat });
+  const chatMain = el('div', { className: 'chat-main', parent: chat });
+  chat.querySelector = (selector) => (selector === '.chat-main' ? chatMain : null);
+
+  const newThreadBtn = el('button', { id: 'new-thread', text: 'Nouvelle discussion', parent: threadsPanel });
+  const threadsStatusEl = el('p', { id: 'threads-status', parent: threadsPanel });
+  const threadsErrorEl = el('p', {
+    id: 'threads-error',
+    attrs: { role: 'alert' },
+    parent: threadsPanel,
+  });
+  const threadsSelectAllBtn = el('button', {
+    id: 'threads-select-all',
+    text: 'Tout sélectionner',
+    parent: threadsPanel,
+  });
+  const threadsSelectedCountEl = el('span', {
+    id: 'threads-selected-count',
+    text: '0 sélectionné',
+    attrs: { 'aria-live': 'polite' },
+    parent: threadsPanel,
+  });
+  const threadsDeleteSelectedBtn = el('button', {
+    id: 'threads-delete-selected',
+    disabled: true,
+    parent: threadsPanel,
+  });
+  const threadsActionStatusEl = el('span', {
+    id: 'threads-action-status',
+    parent: threadsPanel,
+  });
+  const threadsListEl = el('ul', { id: 'threads-list', className: 'threads-list', parent: threadsPanel });
+  const drawerClose = el('button', { id: 'drawer-close', parent: threadsPanel });
+  const drawerToggle = el('button', { id: 'drawer-toggle', parent: chatMain });
+  const drawerBackdrop = el('div', { id: 'drawer-backdrop', hidden: true, parent: chat });
+
+  const messagesEl = el('div', { id: 'messages', parent: chatMain });
+  const statusEl = el('span', { id: 'status', parent: chatMain });
+  const errorEl = el('p', { id: 'error', parent: chatMain });
+  const typingEl = el('div', { id: 'typing', hidden: true, parent: chatMain });
+  const typingLabelEl = el('span', { id: 'typing-label', parent: typingEl });
+  const announcerEl = el('div', { id: 'live-announcer', parent: chatMain });
+  const threadTitleEl = el('h2', { id: 'thread-title', parent: chatMain });
+  const renameBtn = el('button', { id: 'rename-thread', parent: chatMain });
+  const refreshBtn = el('button', { id: 'refresh-btn', parent: chatMain });
+  const scrollBottomBtn = el('button', { id: 'scroll-bottom', hidden: true, parent: chatMain });
+  const titleWrap = el('div', { className: 'chat-title-wrap', parent: chatMain });
+  const attachLabel = el('label', { className: 'attach-label', parent: chatMain });
+
+  const form = el('form', { id: 'chat-form', parent: chatMain });
+  const input = el('textarea', { id: 'text', parent: form });
+  const submitBtn = el('button', { parent: form });
+  submitBtn.type = 'submit';
+  form.__submitBtn = submitBtn;
+  const attachInput = el('input', { id: 'attach-input', parent: form });
+  const attachListEl = el('ul', { id: 'attach-list', parent: form });
+
+  const renameForm = el('form', { id: 'rename-form', hidden: true, parent: chatMain });
+  const renameInput = el('input', { id: 'rename-input', parent: renameForm });
+  const renameCancel = el('button', { id: 'rename-cancel', parent: renameForm });
+
+  const toastsEl = el('div', { id: 'toasts', parent: body });
+  const meta = el('meta', { attrs: { name: 'csrf-token', content: 'csrf-test' } });
+  const bar = el('header', { className: 'bar', parent: body });
+  const confirmDialog = el('div', { id: 'confirm-dialog', hidden: true, parent: body });
+  const confirmTitle = el('h3', {
+    id: 'confirm-title',
+    text: 'Supprimer cette discussion ?',
+    parent: confirmDialog,
+  });
+  const confirmText = el('p', { id: 'confirm-text', parent: confirmDialog });
+  const confirmOk = el('button', { id: 'confirm-ok', parent: confirmDialog });
+  const confirmCancel = el('button', { id: 'confirm-cancel', parent: confirmDialog });
+  const confirmBackdrop = el('div', { attrs: { 'data-confirm-cancel': '' }, parent: confirmDialog });
+
+  documentMock.body = body;
+  documentMock.activeElement = body;
+  documentMock.title = '';
+  documentMock.getElementById = (id) => byId[id] || null;
+  documentMock.createElement = (tag) => makeNode(tag);
+  documentMock.createElementNS = (ns, tag) => makeNode(tag);
+  documentMock.addEventListener = (type, fn) => {
+    if (!docListeners[type]) docListeners[type] = [];
+    docListeners[type].push(fn);
+  };
+  documentMock.querySelector = (selector) => {
+    if (selector === 'meta[name="csrf-token"]') return meta;
+    if (selector === '.attach-label') return attachLabel;
+    if (selector === '.chat-title-wrap') return titleWrap;
+    if (selector === '.bar') return bar;
+    return null;
+  };
+
+  const windowMock = {
+    location: { href: '', pathname: '/app', search: '', hash: '' },
+    history: {
+      lastUrl: '',
+      replaceState(state, title, url) {
+        this.lastUrl = url;
+        const hashIdx = url.indexOf('#');
+        windowMock.location.hash = hashIdx >= 0 ? url.slice(hashIdx) : '';
+        const searchIdx = url.indexOf('?');
+        windowMock.location.search =
+          searchIdx >= 0 ? url.slice(searchIdx, hashIdx >= 0 ? hashIdx : url.length) : '';
+      },
+    },
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    addEventListener(type, fn) {
+      if (!winListeners[type]) winListeners[type] = [];
+      winListeners[type].push(fn);
+    },
+    matchMedia() {
+      return { matches: false, addEventListener() {}, addListener() {} };
+    },
+  };
+
+  const fetchCalls = [];
+  let currentThreads = initialThreads.map((thread) => ({ ...thread }));
+  const jsonResponse = (data, status = 200) =>
+    Promise.resolve({
+      status,
+      ok: status >= 200 && status < 300,
+      json: () => Promise.resolve(data),
+    });
+
+  function clickNode(node, extra = {}) {
+    const event = Object.assign(
+      {
+        target: node,
+        preventDefault() {},
+        stopPropagation() {},
+      },
+      extra,
+    );
+    (node.listeners.click || []).forEach((fn) => fn(event));
+    return event;
+  }
+
+  function changeNode(node) {
+    (node.listeners.change || []).forEach((fn) => fn({ target: node }));
+  }
+
+  function fireKeydown(key, extra = {}) {
+    const event = Object.assign(
+      {
+        key,
+        shiftKey: false,
+        target: nodeOfActive(),
+        defaultPrevented: false,
+        preventDefault() {
+          this.defaultPrevented = true;
+        },
+      },
+      extra,
+    );
+    (docListeners.keydown || []).forEach((fn) => fn(event));
+    return event;
+  }
+
+  function nodeOfActive() {
+    return documentMock.activeElement || body;
+  }
+
+  return {
+    documentMock,
+    windowMock,
+    body,
+    chatMain,
+    threadsPanel,
+    bar,
+    confirmDialog,
+    confirmTitle,
+    confirmText,
+    confirmOk,
+    confirmCancel,
+    confirmBackdrop,
+    threadsListEl,
+    threadsSelectAllBtn,
+    threadsSelectedCountEl,
+    threadsDeleteSelectedBtn,
+    threadsActionStatusEl,
+    threadsErrorEl,
+    threadsStatusEl,
+    newThreadBtn,
+    messagesEl,
+    statusEl,
+    fetchCalls,
+    clickNode,
+    changeNode,
+    fireKeydown,
+    jsonResponse,
+    get currentThreads() {
+      return currentThreads;
+    },
+    set currentThreads(value) {
+      currentThreads = value;
+    },
+  };
+}
+
+function vmChatSource() {
+  const appSource = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'app.js'), 'utf8');
+  const start = appSource.indexOf('function focusableElements(');
+  const end = appSource.indexOf('\n  initLayoutMetrics();', start);
+  assert.ok(start > 0 && end > start, 'helpers, initGallery, initAdminFiles et initChat extractibles');
+  return appSource.slice(start, end);
+}
+
+test('discussions 0.21.0 (VM initChat) : selection, re-rendu, busy, modale, lot, erreurs et focus', async () => {
+  const initialThreads = [
+    { id: 'thread-one', title: 'Alpha', createdAt: '2026-12-24T10:00:00.000Z', lastAt: '2026-12-24T10:00:00.000Z', busy: false },
+    { id: 'thread-two', title: 'Beta', createdAt: '2026-12-24T10:01:00.000Z', lastAt: '2026-12-24T10:01:00.000Z', busy: false },
+    { id: 'thread-three', title: 'Gamma', createdAt: '2026-12-24T10:02:00.000Z', lastAt: '2026-12-24T10:02:00.000Z', busy: true },
+    { id: 'thread-four', title: 'Delta', createdAt: '2026-12-24T10:03:00.000Z', lastAt: '2026-12-24T10:03:00.000Z', busy: false },
+  ];
+  const fixture = buildChatFixture(initialThreads);
+  let deleteImpl = () => Promise.reject(new Error('suppression non configuree'));
+  function fetchMock(url, options = {}) {
+    fixture.fetchCalls.push({ url, options });
+    if (url === '/api/me/threads' && (!options.method || options.method === 'GET')) {
+      return fixture.jsonResponse({
+        ok: true,
+        threads: fixture.currentThreads.map((thread) => ({ ...thread })),
+      });
+    }
+    const stateMatch = /^\/api\/me\/threads\/([^/]+)\/state$/.exec(url);
+    if (stateMatch) {
+      const id = decodeURIComponent(stateMatch[1]);
+      const thread = fixture.currentThreads.find((item) => item.id === id);
+      return fixture.jsonResponse({
+        ok: true,
+        threadId: id,
+        title: thread ? thread.title : 'Nouvelle discussion',
+        busy: Boolean(thread && thread.busy),
+        accountBusy: false,
+        messages: [],
+        lastError: null,
+        recovering: false,
+        historyUnavailable: false,
+        activity: null,
+        draft: null,
+      });
+    }
+    if (url === '/api/me/threads/delete') return deleteImpl(url, options);
+    return Promise.reject(new Error('fetch inattendu: ' + url));
+  }
+  const context = vm.createContext({
+    document: fixture.documentMock,
+    window: fixture.windowMock,
+    URLSearchParams: globalThis.URLSearchParams,
+    fetch: fetchMock,
+    formatDate: () => 'date',
+    formatTime: () => '12:00',
+    svgIcon: () => fixture.documentMock.createElement('svg'),
+  });
+
+  vm.runInContext(`${vmChatSource()}\nthis.__initChat = initChat;`, context);
+  context.__initChat();
+  await flushPromises();
+  await flushPromises();
+
+  const { threadsListEl, threadsSelectAllBtn, threadsSelectedCountEl, threadsDeleteSelectedBtn } = fixture;
+  const boxFor = (id) =>
+    collectNodesByClass(threadsListEl, 'thread-select').find(
+      (box) => box.getAttribute('data-thread-id') === id,
+    );
+  const itemFor = (id) =>
+    collectNodesByClass(threadsListEl, 'thread-item').find(
+      (li) => li.getAttribute('data-thread-id') === id,
+    );
+
+  // Cases dans un label, etat busy desactive.
+  assert.equal(
+    collectNodesByClass(threadsListEl, 'thread-item').length,
+    4,
+    `liste vide ? error=${fixture.threadsErrorEl.textContent} status=${fixture.statusEl.textContent} children=${threadsListEl.children.length} fetch=${fixture.fetchCalls.map((c) => c.url).join(',')}`,
+  );
+  assert.equal(collectNodesByClass(threadsListEl, 'thread-select-label').length, 4);
+  assert.equal(collectNodesByClass(threadsListEl, 'thread-select').length, 4);
+  assert.equal(boxFor('thread-one').getAttribute('aria-label'), 'Sélectionner Alpha');
+  assert.equal(boxFor('thread-three').disabled, true, 'fil occupe non selectionnable');
+  assert.equal(boxFor('thread-one').disabled, false);
+  assert.equal(threadsSelectedCountEl.textContent, '0 sélectionné');
+  assert.equal(threadsDeleteSelectedBtn.disabled, true);
+  assert.equal(threadsSelectAllBtn.textContent, 'Tout sélectionner');
+
+  // Tout selectionner ignore le fil occupe.
+  fixture.clickNode(threadsSelectAllBtn);
+  assert.equal(boxFor('thread-one').checked, true);
+  assert.equal(boxFor('thread-two').checked, true);
+  assert.equal(boxFor('thread-four').checked, true);
+  assert.equal(boxFor('thread-three').checked, false);
+  assert.equal(threadsSelectedCountEl.textContent, '3 sélectionnés');
+  assert.equal(threadsDeleteSelectedBtn.disabled, false);
+  assert.equal(threadsSelectAllBtn.textContent, 'Tout désélectionner');
+  fixture.clickNode(threadsSelectAllBtn);
+  assert.equal(threadsSelectedCountEl.textContent, '0 sélectionné');
+  assert.equal(threadsDeleteSelectedBtn.disabled, true);
+  assert.equal(threadsSelectAllBtn.textContent, 'Tout sélectionner');
+
+  // Selection individuelle.
+  const boxOne = boxFor('thread-one');
+  const boxTwo = boxFor('thread-two');
+  boxOne.checked = true;
+  fixture.changeNode(boxOne);
+  boxTwo.checked = true;
+  fixture.changeNode(boxTwo);
+  assert.equal(threadsSelectedCountEl.textContent, '2 sélectionnés');
+  assert.equal(threadsDeleteSelectedBtn.disabled, false);
+
+  // Re-rendu (clic sur un fil) : la selection survit.
+  const openTwo = collectNodesByClass(itemFor('thread-two'), 'thread-open')[0];
+  fixture.clickNode(openTwo);
+  await flushPromises();
+  assert.equal(itemFor('thread-two').classList.contains('active'), true);
+  assert.equal(boxFor('thread-one').checked, true, 'selection conservee apres re-rendu');
+  assert.equal(boxFor('thread-two').checked, true);
+  assert.equal(boxFor('thread-four').checked, false);
+  assert.equal(threadsSelectedCountEl.textContent, '2 sélectionnés');
+
+  // Modale de confirmation : texte, focus Annuler, inert, Echap, backdrop.
+  fixture.documentMock.activeElement = threadsDeleteSelectedBtn;
+  fixture.clickNode(threadsDeleteSelectedBtn);
+  assert.equal(fixture.confirmDialog.hidden, false);
+  assert.equal(fixture.confirmTitle.textContent, 'Supprimer 2 discussions ?');
+  assert.equal(
+    fixture.confirmText.textContent,
+    'Supprimer 2 discussions ? Cette action est définitive. (Alpha, Beta)',
+  );
+  assert.equal(fixture.documentMock.activeElement, fixture.confirmCancel, 'focus initial Annuler');
+  assert.equal(fixture.body.classList.contains('modal-open'), true);
+  assert.equal(fixture.chatMain.getAttribute('inert'), '');
+  assert.equal(fixture.threadsPanel.getAttribute('inert'), '');
+  assert.equal(fixture.bar.getAttribute('inert'), '');
+  assert.equal(fixture.confirmDialog.getAttribute('inert'), null);
+  const esc = fixture.fireKeydown('Escape');
+  assert.equal(fixture.confirmDialog.hidden, true, 'Echap ferme la modale');
+  assert.equal(fixture.body.classList.contains('modal-open'), false);
+  assert.equal(fixture.chatMain.getAttribute('inert'), null);
+  assert.equal(fixture.threadsPanel.getAttribute('inert'), null);
+  assert.equal(fixture.bar.getAttribute('inert'), null);
+  assert.equal(fixture.documentMock.activeElement, threadsDeleteSelectedBtn, 'focus rendu');
+  fixture.clickNode(threadsDeleteSelectedBtn);
+  assert.equal(fixture.confirmDialog.hidden, false);
+  fixture.clickNode(fixture.confirmDialog, { target: fixture.confirmBackdrop });
+  assert.equal(fixture.confirmDialog.hidden, true, 'backdrop ferme la modale');
+  assert.equal(fixture.documentMock.activeElement, threadsDeleteSelectedBtn);
+
+  // Confirmation du lot : requete, retrait local, fil actif supprime, focus.
+  fixture.clickNode(threadsDeleteSelectedBtn);
+  deleteImpl = (url, options) => {
+    const bodyData = JSON.parse(options.body);
+    assert.deepEqual(bodyData, { ids: ['thread-one', 'thread-two'] });
+    assert.equal(options.method, 'POST');
+    assert.equal(options.credentials, 'same-origin');
+    assert.equal(options.headers['X-CSRF-Token'], 'csrf-test');
+    assert.equal(options.headers['Content-Type'], 'application/json');
+    assert.equal(options.headers.Accept, 'application/json');
+    fixture.currentThreads = fixture.currentThreads.filter(
+      (thread) => thread.id !== 'thread-one' && thread.id !== 'thread-two',
+    );
+    return fixture.jsonResponse({ ok: true, deleted: ['thread-one', 'thread-two'], errors: [] });
+  };
+  fixture.clickNode(fixture.confirmOk);
+  await flushPromises();
+  await flushPromises();
+  const deleteCalls = fixture.fetchCalls.filter((call) => call.url === '/api/me/threads/delete');
+  assert.ok(deleteCalls.length >= 1, 'POST /api/me/threads/delete envoye');
+  assert.equal(fixture.threadsActionStatusEl.textContent, '2 discussions supprimées.');
+  assert.equal(fixture.threadsErrorEl.textContent, '');
+  assert.equal(collectNodesByClass(threadsListEl, 'thread-item').length, 2);
+  assert.equal(collectNodesByClass(threadsListEl, 'thread-empty').length, 0);
+  assert.equal(boxFor('thread-one'), undefined);
+  assert.equal(boxFor('thread-two'), undefined);
+  assert.equal(threadsSelectedCountEl.textContent, '0 sélectionné');
+  assert.equal(threadsDeleteSelectedBtn.disabled, true);
+  assert.equal(threadsSelectAllBtn.disabled, false);
+  assert.equal(threadsSelectAllBtn.textContent, 'Tout sélectionner');
+  assert.match(fixture.windowMock.history.lastUrl, /#thread=thread-three$/, 'URL sur un fil vivant');
+  assert.ok(!fixture.windowMock.history.lastUrl.includes('thread-two'), 'aucun fil mort dans URL');
+  assert.equal(fixture.documentMock.activeElement, threadsSelectAllBtn, 'focus apres suppression');
+
+  // Lot mixte : erreur par entree affichee en role=alert, selection conservee.
+  fixture.clickNode(threadsSelectAllBtn);
+  assert.equal(threadsSelectedCountEl.textContent, '1 sélectionné');
+  deleteImpl = () =>
+    fixture.jsonResponse({
+      ok: true,
+      deleted: [],
+      errors: [
+        { id: 'thread-four', error: 'Une réponse est déjà en cours dans cette discussion.' },
+      ],
+    });
+  fixture.documentMock.activeElement = threadsDeleteSelectedBtn;
+  fixture.clickNode(threadsDeleteSelectedBtn);
+  assert.equal(fixture.confirmTitle.textContent, 'Supprimer cette discussion ?');
+  assert.equal(fixture.confirmText.textContent, 'Supprimer 1 discussion ? Cette action est définitive. (Delta)');
+  fixture.clickNode(fixture.confirmOk);
+  await flushPromises();
+  await flushPromises();
+  assert.equal(
+    fixture.threadsActionStatusEl.textContent,
+    '0 discussion supprimée. 1 erreur.',
+  );
+  assert.equal(
+    fixture.threadsErrorEl.textContent,
+    'Delta : Une réponse est déjà en cours dans cette discussion.',
+  );
+  assert.equal(fixture.threadsErrorEl.getAttribute('role'), 'alert', 'canal erreur role=alert');
+  assert.equal(threadsSelectedCountEl.textContent, '1 sélectionné');
+  assert.equal(threadsDeleteSelectedBtn.disabled, false);
+  assert.equal(boxFor('thread-four').checked, true);
+
+  // Erreur HTTP : message dans #threads-error, selection conservee.
+  deleteImpl = () =>
+    Promise.resolve({
+      status: 403,
+      ok: false,
+      json: () => Promise.resolve({ ok: false, error: 'Jeton CSRF invalide.' }),
+    });
+  fixture.clickNode(threadsDeleteSelectedBtn);
+  fixture.clickNode(fixture.confirmOk);
+  await flushPromises();
+  await flushPromises();
+  assert.equal(
+    fixture.threadsErrorEl.textContent,
+    'Suppression impossible. Jeton CSRF invalide.',
+  );
+  assert.equal(threadsSelectedCountEl.textContent, '1 sélectionné');
+  assert.equal(threadsDeleteSelectedBtn.disabled, false);
+
+  // Dernier fil supprime : etat vide, URL nettoyee, focus repli.
+  deleteImpl = () => {
+    fixture.currentThreads = [];
+    return fixture.jsonResponse({ ok: true, deleted: ['thread-four'], errors: [] });
+  };
+  fixture.clickNode(threadsDeleteSelectedBtn);
+  fixture.clickNode(fixture.confirmOk);
+  await flushPromises();
+  await flushPromises();
+  await flushPromises();
+  assert.equal(fixture.threadsActionStatusEl.textContent, '1 discussion supprimée.');
+  assert.equal(collectNodesByClass(threadsListEl, 'thread-empty').length, 1);
+  assert.equal(threadsListEl.children[0].textContent, 'Aucune discussion.');
+  assert.equal(threadsSelectedCountEl.textContent, '0 sélectionné');
+  assert.equal(threadsDeleteSelectedBtn.disabled, true);
+  assert.ok(!fixture.windowMock.history.lastUrl.includes('#thread='), 'URL sans fil mort');
+  assert.equal(fixture.documentMock.activeElement, fixture.newThreadBtn, 'focus repli');
+
+  // 401 : redirection /login.
+  fixture.currentThreads = [{ id: 'thread-five', title: 'Epsilon', createdAt: '', lastAt: '', busy: false }];
+  // Re-synchronise la liste par un nouveau rendu: on relance un clic sur le bouton
+  // de selection apres avoir force refresh via un hashchange? Plus simple : on
+  // verifie directement la branche 401 sur une nouvelle instance legere.
+  const fixture2 = buildChatFixture([
+    { id: 'thread-one', title: 'Alpha', createdAt: '2026-12-24T10:00:00.000Z', lastAt: '2026-12-24T10:00:00.000Z', busy: false },
+  ]);
+  const context2 = vm.createContext({
+    document: fixture2.documentMock,
+    window: fixture2.windowMock,
+    URLSearchParams: globalThis.URLSearchParams,
+    fetch: (url, options = {}) => {
+      fixture2.fetchCalls.push({ url, options });
+      if (url === '/api/me/threads') {
+        return fixture2.jsonResponse({ ok: true, threads: fixture2.currentThreads.map((t) => ({ ...t })) });
+      }
+      const stateMatch = /^\/api\/me\/threads\/([^/]+)\/state$/.exec(url);
+      if (stateMatch) {
+        return fixture2.jsonResponse({
+          ok: true,
+          threadId: decodeURIComponent(stateMatch[1]),
+          title: 'Alpha',
+          busy: false,
+          accountBusy: false,
+          messages: [],
+          lastError: null,
+          recovering: false,
+          historyUnavailable: false,
+          activity: null,
+          draft: null,
+        });
+      }
+      if (url === '/api/me/threads/delete') {
+        return Promise.resolve({
+          status: 401,
+          ok: false,
+          json: () => Promise.resolve({ ok: false, error: 'session' }),
+        });
+      }
+      return Promise.reject(new Error('fetch inattendu: ' + url));
+    },
+    formatDate: () => 'date',
+    formatTime: () => '12:00',
+    svgIcon: () => fixture2.documentMock.createElement('svg'),
+  });
+  vm.runInContext(`${vmChatSource()}\nthis.__initChat = initChat;`, context2);
+  context2.__initChat();
+  await flushPromises();
+  await flushPromises();
+  fixture2.clickNode(fixture2.threadsSelectAllBtn);
+  assert.equal(fixture2.threadsSelectedCountEl.textContent, '1 sélectionné');
+  fixture2.clickNode(fixture2.threadsDeleteSelectedBtn);
+  fixture2.clickNode(fixture2.confirmOk);
+  await flushPromises();
+  await flushPromises();
+  assert.equal(fixture2.windowMock.location.href, '/login', '401 redirige vers /login');
+});
+
+test('discussions 0.21.0 : echec de sauvegarde du lot ne supprime aucune session OpenCode', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const thread = (await createThread(lea)).data.thread;
+    assert.deepEqual(
+      readAccounts(harness).accounts.lea.threads.map((t) => t.id),
+      [thread.id],
+    );
+
+    const originalRenameSync = fs.renameSync;
+    let failAccountsWrite = true;
+    fs.renameSync = function (src, dst) {
+      if (failAccountsWrite && String(dst).endsWith('accounts.json')) {
+        failAccountsWrite = false;
+        throw new Error('disque plein');
+      }
+      return originalRenameSync.call(fs, src, dst);
+    };
+    let failed;
+    try {
+      failed = await deleteThreadsBatch(lea, [thread.id]);
+    } finally {
+      fs.renameSync = originalRenameSync;
+    }
+    assert.equal(failed.status, 500);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.equal(
+      harness.fake.requests.filter(
+        (r) => r.method === 'DELETE' && r.path.startsWith('/api/session/'),
+      ).length,
+      0,
+      'aucune session OpenCode supprimee si la sauvegarde echoue',
+    );
+    assert.deepEqual(
+      readAccounts(harness).accounts.lea.threads.map((t) => t.id),
+      [thread.id],
+      'accounts.json conserve le fil apres echec de sauvegarde',
+    );
+    assert.equal(
+      readAccounts(harness).accounts.lea.threads[0].opencodeSessionId,
+      'ses_test_1',
+      'mapping OpenCode du fil intact sur disque',
+    );
+    assert.equal(
+      readAccounts(harness).accounts.lea.opencodeSessionId,
+      'ses_test_1',
+      'miroir du compte intact sur disque',
+    );
+    const afterFail = await lea.get('/api/me/threads');
+    assert.equal(afterFail.status, 200);
+    assert.deepEqual(
+      afterFail.data.threads.map((t) => t.id),
+      [thread.id],
+      'GET /api/me/threads liste toujours le fil apres echec de sauvegarde',
+    );
+    assert.equal((await getThreadState(lea, thread.id)).status, 200);
+    assert.ok(!readLog(harness).includes('"event":"thread_delete"'));
+
+    // Reessai apres suppression du verrou disque : le lot aboutit cette fois.
+    const retried = await deleteThreadsBatch(lea, [thread.id]);
+    assert.equal(retried.status, 200);
+    assert.deepEqual(retried.data.deleted, [thread.id]);
+    assert.deepEqual(retried.data.errors, []);
+    await waitForCondition(
+      () =>
+        harness.fake.requests.some(
+          (r) => r.method === 'DELETE' && r.path === '/api/session/ses_test_1',
+        ),
+      3000,
+    );
+    assert.deepEqual((await lea.get('/api/me/threads')).data.threads, []);
+    const stored = readAccounts(harness).accounts.lea;
+    assert.deepEqual(stored.threads, []);
+    assert.equal(stored.opencodeSessionId, null);
+    assert.ok(readLog(harness).includes('"event":"thread_delete"'));
+  } finally {
+    await harness.close();
+  }
 });

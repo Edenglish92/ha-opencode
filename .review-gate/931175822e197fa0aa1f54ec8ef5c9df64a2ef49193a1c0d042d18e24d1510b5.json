@@ -1,0 +1,25 @@
+{
+  "verdict": "PASS",
+  "hash": "931175822e197fa0aa1f54ec8ef5c9df64a2ef49193a1c0d042d18e24d1510b5",
+  "session": "ses_d576e3b81ffecM13sWlbIfTleU",
+  "agent": "reviewer",
+  "created_at": "2026-12-24T15:05:33Z",
+  "findings": "1. `opencode_vscode/family-portal/app.js:2209-2222` — **à corriger**. Le `.then` de la suppression enchaîne `refreshThreads()` ; si ce GET échoue après un `200` du POST, le `.catch` commun affiche « Suppression impossible. » alors que la suppression a réussi, et saute `restartPoll()` et `focusThreadsAfterDelete()`. Cas limite concret : suppression du fil actif puis erreur réseau/500 sur le rafraîchissement → le fil suivant n'est pas sélectionné et le focus n'est pas replacé.\n\n2. `docs/adr/0087-portal-thread-multi-delete.md:65-66` — **mineur**. L'ADR affirme qu'un enregistrement `thread_delete` est journalisé « per request » ; or `opencode_vscode/family-portal.mjs:5302-5308` rejette avant `logAuth` en cas d'échec de `saveAccounts()`, et le test `scripts/test-family-portal.mjs` (échec de sauvegarde) vérifie justement l'absence de `thread_delete`. La garantie écrite est donc inexacte sur ce chemin, sans effet sur le comportement.\n\nAucun constat classé bloquant.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "5d6dcb3141d70779fc622be4e736a9218f458d23",
+    "docs/adr/0087-portal-thread-multi-delete.md": "7e5ad054fa1859cfee072ebcc609608d57246e92",
+    "docs/adr/README.md": "9b6280622dd044e28012b6876a8db5a2275afffc",
+    "integrations/opencode_assist/manifest.json": "e496a64d34c193134d100356dd62e5acd2bcbd99",
+    "opencode_vscode/CHANGELOG.md": "5d6dcb3141d70779fc622be4e736a9218f458d23",
+    "opencode_vscode/config.yaml": "0d86f67338e8ea7e7de13df586ee6637888daa7b",
+    "opencode_vscode/family-portal.mjs": "9f93eb3d7673868c36bfd9f9454c6fe5a0ba4d55",
+    "opencode_vscode/family-portal/app.css": "853df3fefaffe23198dc567b25783f0af156ebee",
+    "opencode_vscode/family-portal/app.js": "3105542b86cddd88cd4b1d5feb7165d0da1754d4",
+    "opencode_vscode_famille/CHANGELOG.md": "5d6dcb3141d70779fc622be4e736a9218f458d23",
+    "opencode_vscode_famille/DOCS.md": "d3816b63e51c44e8024d90e6051103ba0dbaf2cb",
+    "opencode_vscode_famille/config.yaml": "56a9185707292f0a809ce5e60c5e072c42946ba2",
+    "opencode_vscode_ro/CHANGELOG.md": "5d6dcb3141d70779fc622be4e736a9218f458d23",
+    "opencode_vscode_ro/config.yaml": "f56fd7a5248116254c4b596d4c89e06a6cc48471",
+    "scripts/test-family-portal.mjs": "904874e34c51be6494a318abb68633c575c6391a"
+  }
+}
