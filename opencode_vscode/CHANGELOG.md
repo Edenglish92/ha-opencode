@@ -1,5 +1,76 @@
 # Changelog
 
+## 0.20.0
+
+- **Atelier web: Openverse as a second image source (ADR-0085, amending
+  ADR-0083 and ADR-0084)**: `image` now accepts `max` 1–4, default 3
+  (`MAX_IMAGE_COUNT = 4`, `DEFAULT_IMAGE_COUNT = 3`, `jq` ↔ Node parity;
+  `opencode_vscode/atelier-web.sh:20-23,32-47,116-123`,
+  `opencode_vscode/atelier-web.mjs:68-72,204-229,1667`). Wikimedia Commons
+  is queried first; only when it produced fewer than `max` valid images does
+  the wrapper query Openverse once, without a key
+  (`https://api.openverse.org/v1/images/?q=…&page_size=12&mature=false`, at
+  most 12 candidates, no retry loop) and complete up to `max` images total
+  (`atelier-web.mjs:1068-1248,1585-1623`). Openverse thumbnails are served by
+  `api.openverse.org`, the only added host (Commons hosts unchanged, redirects
+  revalidated); the original third-party `url` is never downloaded
+  (`atelier-web.mjs:86-102,1100-1147`). An Openverse item is kept only if
+  `id` is a strict 36-character lowercase UUID and `thumbnail` is exactly
+  `https://api.openverse.org/v1/images/<id>/thumb/` (same id, no query or
+  fragment), and that host+path guard is re-applied to the initial URL and to
+  every redirect target (`openverseThumbnailGuard`, `enforceUrlGuard`;
+  `atelier-web.mjs:100,594-598,603,639,1100-1107`). Metadata per image stays `file`,
+  `source` (`foreign_landing_url`, fallback `detail_url`), `author`
+  (`creator`, fallback `auteur inconnu`) and `license` (code + version
+  formatted `CC BY-SA 2.0`, `CC0`, `PDM`…; code cleaned and bounded to 40
+  characters, version to 20, `formatOpenverseLicense`,
+  `atelier-web.mjs:1068-1080`) in the final `IMAGES: {...}` line;
+  `mature: true` items and thumbnails not at the exact item URL are refused.
+  Any Openverse failure (network, HTTP 403/429/quota, unreadable response, no
+  usable candidate) is non-fatal: a `[atelier-web] Openverse ignore: …`
+  message on stderr, Commons images already acquired are kept, stdout is
+  normal when at least one image exists, and zero total images still fails
+  clearly; no retry loop (`atelier-web.mjs:1187-1232`). File names
+  (`image-web.png`, `image-web-2.png`…), 2 MiB body, 2048 px, JPEG/PNG/WebP
+  magic, 8-bit PNG conversion, offline `context.route`/`route.fulfill`
+  loading (no data URL), 30 s deadline, 5 s closures and 45 s external timeout
+  are unchanged (`atelier-web.mjs:1424-1447,1527-1583,1585-1623`,
+  `atelier-web.sh:75-76,219-229`). Measured Openverse anonymous quotas:
+  `anon_search: 10/day`, `anon_burst: 100/min`, `anon_sustained: 1000/day`,
+  `anon_thumbnail: 20000/day`; thumbnails measured 600×398 / 600×399 JPEG
+  (~45 KB); documented as limitations (no SafeSearch equivalent, no account
+  or key added).
+- **Atelier prompt: illustrated answers by default, generation on explicit
+  request only (ADR-0085)**: `opencode_vscode/config/atelier-agent.json:2,190`
+  (description and system only, permissions and `steps: 45` unchanged) now
+  says a simple question gets a text answer illustrated by the web images
+  without creating a document or calling the creation wrapper (no
+  `sans créer de fichier` / `uniquement en texte` contradiction), the
+  description names Openverse, the 3-image default and explicit-only
+  generation, every
+  answer (unless refusing sensitive/dangerous content or an explicit « sans
+  image » request) presents 3 relevant web images (maximum 4) with one single
+  `image` call per answer (`max` 3, or 4), fewer than 3 relevant images shown
+  without forcing, subject keywords only and never a name/personal data,
+  Commons first then Openverse; image generation is strictly on the user's
+  explicit request (never automatic, never a fallback when no web image is
+  found, never to illustrate an answer) and the 0.19.1 "no suitable free
+  image ⇒ generation" clause is removed. The web quota stays 4 calls per
+  answer, at most 1 `image` call with `max` 1–4 and 4 images total maximum.
+  `scripts/check-writer-agents.sh:1394-1439` asserts the new substrings and
+  the removed ones; `scripts/test-atelier-web.sh:104-164,308,316-332,463-468,554-707`
+  covers `max` 1–4 default 3, the Openverse host, exact thumbnail path and
+  id checks, redirect guard static check, license cleaning/bound, metadata
+  mapping, complement only when Commons < `max` and Openverse error
+  degradation;
+  `opencode_vscode_famille/DOCS.md` web/images/generation sections updated
+  with line references; `docs/adr/0085-atelier-openverse-and-auto-images.md`
+  records the measurements and decision.
+- App version bumped to 0.20.0 in the three `config.yaml` files and
+  `integrations/opencode_assist/manifest.json`; the four CHANGELOG copies are
+  identical. ADR-0085 is accepted in `docs/adr/README.md`.
+  ADR: 0085, 0084, 0083.
+
 ## 0.19.1
 
 - **Atelier image choice (ADR-0084, amending ADR-0083)**: the `system` prompt
