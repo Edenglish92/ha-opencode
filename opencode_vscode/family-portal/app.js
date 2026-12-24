@@ -1826,6 +1826,10 @@
     var threadTitleEl = document.getElementById('thread-title');
     var threadsStatusEl = document.getElementById('threads-status');
     var threadsErrorEl = document.getElementById('threads-error');
+    var threadsSelectAllBtn = document.getElementById('threads-select-all');
+    var threadsSelectedCountEl = document.getElementById('threads-selected-count');
+    var threadsDeleteSelectedBtn = document.getElementById('threads-delete-selected');
+    var threadsActionStatusEl = document.getElementById('threads-action-status');
     var newThreadBtn = document.getElementById('new-thread');
     var attachInput = document.getElementById('attach-input');
     var attachLabel = document.querySelector('.attach-label');
@@ -1840,6 +1844,7 @@
     var renameCancel = document.getElementById('rename-cancel');
     var titleWrap = document.querySelector('.chat-title-wrap');
     var confirmDialog = document.getElementById('confirm-dialog');
+    var confirmTitleEl = document.getElementById('confirm-title');
     var confirmText = document.getElementById('confirm-text');
     var confirmOk = document.getElementById('confirm-ok');
     var confirmCancel = document.getElementById('confirm-cancel');
@@ -1851,6 +1856,8 @@
     var selectedFiles = [];
     var uploading = false;
     var threads = [];
+    var selectedThreads = new Set();
+    var threadsDeleting = false;
     var selectedThreadId = initialThreadId;
     var lastMessages = null;
     var lastBusy = null;
@@ -2034,6 +2041,191 @@
         if (threads[i] && threads[i].id === id) return threads[i];
       }
       return null;
+    }
+
+    function selectableThreads() {
+      var out = [];
+      for (var i = 0; i < threads.length; i += 1) {
+        var thread = threads[i];
+        if (thread && typeof thread.id === 'string' && !thread.busy) out.push(thread);
+      }
+      return out;
+    }
+
+    function updateThreadSelectionUI() {
+      var present = new Set();
+      for (var i = 0; i < threads.length; i += 1) {
+        if (threads[i] && typeof threads[i].id === 'string') present.add(threads[i].id);
+      }
+      selectedThreads.forEach(function (id) {
+        if (!present.has(id)) selectedThreads.delete(id);
+      });
+      var selectable = selectableThreads();
+      var selectableIds = new Set();
+      for (var s = 0; s < selectable.length; s += 1) selectableIds.add(selectable[s].id);
+      selectedThreads.forEach(function (id) {
+        if (!selectableIds.has(id)) selectedThreads.delete(id);
+      });
+      var selectedCount = selectedThreads.size;
+      if (threadsListEl) {
+        var boxes = collectByClass(threadsListEl, 'thread-select');
+        for (var k = 0; k < boxes.length; k += 1) {
+          var boxId = boxes[k].getAttribute ? boxes[k].getAttribute('data-thread-id') : null;
+          boxes[k].checked = Boolean(boxId && selectedThreads.has(boxId));
+        }
+      }
+      if (threadsSelectAllBtn) {
+        threadsSelectAllBtn.disabled = selectable.length === 0 || threadsDeleting;
+        threadsSelectAllBtn.textContent =
+          selectable.length > 0 && selectedCount === selectable.length
+            ? 'Tout désélectionner'
+            : 'Tout sélectionner';
+      }
+      if (threadsSelectedCountEl) {
+        threadsSelectedCountEl.textContent =
+          selectedCount + (selectedCount > 1 ? ' sélectionnés' : ' sélectionné');
+      }
+      if (threadsDeleteSelectedBtn) {
+        threadsDeleteSelectedBtn.disabled = selectedCount === 0 || threadsDeleting;
+      }
+    }
+
+    function threadDeleteDialogMessage(titles) {
+      var list = Array.isArray(titles) ? titles : [];
+      var count = list.length;
+      var header =
+        'Supprimer ' +
+        count +
+        ' discussion' +
+        (count > 1 ? 's' : '') +
+        ' ? Cette action est définitive.';
+      if (count === 0) return header;
+      var shown = list.slice(0, 5);
+      return header + ' (' + shown.join(', ') + (count > 5 ? ', …' : '') + ')';
+    }
+
+    function threadDeleteConfirmTitle(count) {
+      return count > 1 ? 'Supprimer ' + count + ' discussions ?' : 'Supprimer cette discussion ?';
+    }
+
+    function focusThreadsAfterDelete() {
+      var target =
+        threadsSelectAllBtn && !threadsSelectAllBtn.disabled
+          ? threadsSelectAllBtn
+          : newThreadBtn;
+      if (target && typeof target.focus === 'function') {
+        try {
+          target.focus();
+        } catch (e) {
+          // Focus non critique.
+        }
+      }
+    }
+
+    function deleteSelectedThreads() {
+      if (threadsDeleting) return;
+      var ids = [];
+      var titles = [];
+      for (var i = 0; i < threads.length; i += 1) {
+        var thread = threads[i];
+        if (
+          thread &&
+          typeof thread.id === 'string' &&
+          selectedThreads.has(thread.id) &&
+          !thread.busy
+        ) {
+          ids.push(thread.id);
+          titles.push(thread.title || 'Nouvelle discussion');
+        }
+      }
+      if (ids.length === 0) return;
+      askConfirm(threadDeleteDialogMessage(titles), threadDeleteConfirmTitle(ids.length)).then(function (ok) {
+        if (!ok) return;
+        threadsDeleting = true;
+        updateThreadSelectionUI();
+        if (threadsErrorEl) threadsErrorEl.textContent = '';
+        if (threadsActionStatusEl) threadsActionStatusEl.textContent = '';
+        var wasSelected = selectedThreadId && ids.indexOf(selectedThreadId) !== -1;
+        requestJson('/api/me/threads/delete', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-CSRF-Token': csrf,
+            Accept: 'application/json',
+          },
+          body: JSON.stringify({ ids: ids }),
+        })
+          .then(function (data) {
+            var deleted = data && Array.isArray(data.deleted) ? data.deleted : [];
+            var errors = data && Array.isArray(data.errors) ? data.errors : [];
+            for (var d = 0; d < deleted.length; d += 1) {
+              selectedThreads.delete(deleted[d]);
+            }
+            if (deleted.length > 0) {
+              threads = threads.filter(function (thread) {
+                return !thread || deleted.indexOf(thread.id) === -1;
+              });
+            }
+            var entryErrorText = '';
+            if (errors.length > 0) {
+              var messages = [];
+              for (var e = 0; e < errors.length; e += 1) {
+                var entry = errors[e] || {};
+                var target = entry.id ? threadById(entry.id) : null;
+                var label = target ? target.title || 'Nouvelle discussion' : entry.id || '';
+                messages.push(
+                  (label ? label + ' : ' : '') + (entry.error || 'Suppression impossible.'),
+                );
+              }
+              entryErrorText = messages.join(' ');
+            }
+            if (threadsActionStatusEl) {
+              var message =
+                deleted.length +
+                ' discussion' +
+                (deleted.length > 1 ? 's' : '') +
+                ' supprimée' +
+                (deleted.length > 1 ? 's' : '') +
+                '.';
+              if (errors.length) {
+                message +=
+                  ' ' +
+                  errors.length +
+                  ' erreur' +
+                  (errors.length > 1 ? 's' : '') +
+                  '.';
+              }
+              threadsActionStatusEl.textContent = message;
+            }
+            var activeDeleted = Boolean(wasSelected && deleted.indexOf(selectedThreadId) !== -1);
+            if (activeDeleted) {
+              selectedThreadId = '';
+              closeRenameForm();
+              resetThreadView();
+              setLocationThread('');
+            }
+            renderThreads();
+            return refreshThreads().then(function () {
+              if (threadsErrorEl) threadsErrorEl.textContent = entryErrorText;
+              if (activeDeleted) restartPoll();
+              threadsDeleting = false;
+              updateThreadSelectionUI();
+              focusThreadsAfterDelete();
+            });
+          })
+          .catch(function (err) {
+            if (err && err.message === 'auth') return;
+            if (threadsErrorEl) {
+              threadsErrorEl.textContent =
+                'Suppression impossible.' + (err && err.message ? ' ' + err.message : '');
+            }
+          })
+          .finally(function () {
+            threadsDeleting = false;
+            updateThreadSelectionUI();
+          });
+      });
     }
 
     function requestJson(url, options) {
@@ -2648,6 +2840,7 @@
         empty.className = 'muted thread-empty';
         empty.textContent = 'Aucune discussion.';
         threadsListEl.appendChild(empty);
+        updateThreadSelectionUI();
         return;
       }
       threads.forEach(function (thread) {
@@ -2656,6 +2849,23 @@
         var item = document.createElement('li');
         item.className = 'thread-item' + (thread.id === selectedThreadId ? ' active' : '');
         item.setAttribute('data-thread-id', thread.id);
+
+        var selectLabel = document.createElement('label');
+        selectLabel.className = 'thread-select-label';
+        selectLabel.setAttribute('title', 'Sélectionner ' + title);
+        var selectBox = document.createElement('input');
+        selectBox.type = 'checkbox';
+        selectBox.className = 'thread-select';
+        selectBox.setAttribute('data-thread-id', thread.id);
+        selectBox.setAttribute('aria-label', 'Sélectionner ' + title);
+        selectBox.checked = selectedThreads.has(thread.id);
+        selectBox.disabled = Boolean(thread.busy);
+        selectBox.addEventListener('change', function () {
+          if (selectBox.checked) selectedThreads.add(thread.id);
+          else selectedThreads.delete(thread.id);
+          updateThreadSelectionUI();
+        });
+        selectLabel.appendChild(selectBox);
 
         var open = document.createElement('button');
         open.type = 'button';
@@ -2703,10 +2913,12 @@
 
         actions.appendChild(renameBtnItem);
         actions.appendChild(del);
+        item.appendChild(selectLabel);
         item.appendChild(open);
         item.appendChild(actions);
         threadsListEl.appendChild(item);
       });
+      updateThreadSelectionUI();
     }
 
     function truncateAnnouncement(text) {
@@ -3092,8 +3304,11 @@
       resolve(Boolean(value));
     }
 
-    function askConfirm(message) {
+    function askConfirm(message, title) {
       if (!confirmDialog || !confirmOk || !confirmCancel) return Promise.resolve(false);
+      if (confirmTitleEl) {
+        confirmTitleEl.textContent = title || 'Supprimer cette discussion ?';
+      }
       if (confirmText) confirmText.textContent = message;
       confirmTrigger = document.activeElement || null;
       confirmDialog.hidden = false;
@@ -3205,6 +3420,29 @@
 
     if (refreshBtn) {
       refreshBtn.addEventListener('click', refreshThread);
+    }
+    if (threadsSelectAllBtn) {
+      threadsSelectAllBtn.addEventListener('click', function () {
+        var selectable = selectableThreads();
+        if (selectable.length === 0) return;
+        var allSelected = true;
+        for (var i = 0; i < selectable.length; i += 1) {
+          if (!selectedThreads.has(selectable[i].id)) {
+            allSelected = false;
+            break;
+          }
+        }
+        for (var j = 0; j < selectable.length; j += 1) {
+          if (allSelected) selectedThreads.delete(selectable[j].id);
+          else selectedThreads.add(selectable[j].id);
+        }
+        updateThreadSelectionUI();
+      });
+    }
+    if (threadsDeleteSelectedBtn) {
+      threadsDeleteSelectedBtn.addEventListener('click', function () {
+        deleteSelectedThreads();
+      });
     }
 
     if (newThreadBtn) {

@@ -664,6 +664,40 @@ summary:focus-visible,
   min-height: 46px;
 }
 
+.threads-selection {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.5rem;
+}
+
+.threads-selection button {
+  min-height: 40px;
+  padding: 0.3rem 0.55rem;
+  font-size: 0.82rem;
+}
+
+.thread-select-label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  min-width: 40px;
+  min-height: 40px;
+  cursor: pointer;
+}
+
+.thread-select {
+  width: 1.15rem;
+  height: 1.15rem;
+  margin: 0;
+}
+
+.thread-select:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .threads-list {
   list-style: none;
   margin: 0;
@@ -2413,6 +2447,8 @@ td {
   .theme-options button,
   .thread-open,
   .thread-action,
+  .thread-select-label,
+  .threads-selection button,
   .new-thread,
   .suggestion,
   .copy-btn,
@@ -2430,6 +2466,7 @@ td {
   .file-download,
   .file-delete,
   .file-select-label,
+  .thread-select-label,
   .gallery-selection label,
   .viewer-download,
   .viewer-actions button,
@@ -2455,6 +2492,7 @@ td {
   .file-download,
   .file-delete,
   .file-select-label,
+  .thread-select-label,
   .viewer-download {
     display: inline-flex;
     align-items: center;

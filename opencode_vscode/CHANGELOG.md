@@ -1,5 +1,64 @@
 # Changelog
 
+## 0.21.0
+
+- **Family portal: multiple thread selection and batch deletion (ADR-0087,
+  amending ADR-0054)**: the « Mes discussions » sidebar of `/app` now renders
+  a persistent checkbox `.thread-select` (inside `.thread-select-label`,
+  `data-thread-id`, `aria-label="Sélectionner <titre>"`) on each
+  `li.thread-item` (`opencode_vscode/family-portal.mjs:1423-1425`) and a
+  `#threads-selection` bar above `#threads-list` (`#threads-select-all`
+  « Tout sélectionner », `#threads-selected-count[aria-live="polite"]`,
+  `#threads-delete-selected.danger[disabled]` « Supprimer la sélection »,
+  `#threads-action-status[role="status"]`; `:1474-1479`). The client keeps a
+  `selectedThreads` `Set` (`opencode_vscode/family-portal/app.js:1859`) that
+  survives polling/re-render, purges vanished or busy ids, disables the case of
+  a busy thread (`:2862`), restricts « Tout sélectionner » to non-busy threads
+  and toggles it to « Tout désélectionner » (`updateThreadSelectionUI`,
+  `:2055-2091`; listeners `:3424-3446`). Deletion uses the existing
+  `#confirm-dialog` modal (`askConfirm`, `:3307-3329`) with the title list
+  (first five, then `…`, `threadDeleteDialogMessage`, `:2093-2105`) and a
+  count-aware `#confirm-title` set from `threadDeleteConfirmTitle`
+  (`:2107-2109`: « Supprimer N discussions ? » for N > 1, « Supprimer cette
+  discussion ? » otherwise), Annuler focus, Tab trap, `inert`, Escape/backdrop
+  and focus restoration, then posts JSON `{ids}` to the new member route
+  `POST /api/me/threads/delete` with `X-CSRF-Token`, `Content-Type`/`Accept:
+  application/json` and `credentials: 'same-origin'` (`deleteSelectedThreads`,
+  `:2125-2229`, request `:2149-2158`). On `{deleted, errors}` the deleted
+  threads leave the list/selection, the status shows `N discussion(s)
+  supprimée(s).` (+ `X erreur(s).`) and per-entry errors go to
+  `#threads-error` (`role="alert"`); deleting the active thread clears the
+  dead `#thread=` hash before the refresh or shows the existing empty state;
+  focus falls to `#threads-select-all` or `#new-thread` (`:2111-2123`).
+  Server (`opencode_vscode/family-portal.mjs`): exact route `:5923-5930`
+  (other methods `405`),
+  `handleMeThreadsDelete` (`:5257-5320`) requires auth (`401`), JSON body
+  bounded to 64 KiB and Origin/CSRF (`403`); `validateThreadDeleteIds`
+  (`:3213-3235`) accepts 1–20 (`MAX_THREADS_PER_ACCOUNT`, `:77`) unique ids
+  matching `THREAD_ID_RE` (`:81`), refuses anything else with `400` before any
+  deletion (`:5265-5269`), scopes each id to the account (`findThreadById`,
+  `:3386-3390`), reports unknown and busy threads (`isThreadBusy`,
+  `:3539-3542`) per entry in `errors`, queues each removed id and its session
+  id (`:5273,5287-5290`), replaces `account.threads` with the filtered list
+  and persists once with `saveAccounts()` (`:5292-5303`); on save failure the
+  previous `threads` array, `updatedAt` and mirror are restored before the
+  error is rethrown (`:5304-5309`). Only after success are the runtimes
+  dropped (`dropThreadRuntime`, `:3521-3525`, at `:5310`) and the OpenCode
+  sessions deleted best effort (`deleteOpencodeSessionBestEffort`,
+  `:3590-3601`, at `:5311`), then it logs one `thread_delete` (`:5313-5318`,
+  never a session id) for `200 {ok:true, deleted, errors}` (`:5319`). The single route
+  `DELETE /api/me/threads/<id>` is unchanged (`:5224-5255,6000-6011`); CSS in
+  `opencode_vscode/family-portal/app.css:667-699` with 44 px mobile targets
+  (`:2450-2451,2469,2495`), no external resource or `innerHTML`. Four hermetic
+  tests added in `scripts/test-family-portal.mjs:13035-14110` (HTTP route
+  `:13053-13224`, markup/CSS `:13226-13323`, VM `initChat` `:13727-14025`,
+  failed save + retry `:14027-14110`); suite 118 tests green.
+  `opencode_vscode_famille/DOCS.md` documents the usage path and the decision
+  is recorded in `docs/adr/0087-portal-thread-multi-delete.md`.
+- App version bumped to 0.21.0 in the three `config.yaml` files and
+  `integrations/opencode_assist/manifest.json`; the four CHANGELOG copies are
+  identical. ADR: 0087.
+
 ## 0.20.1
 
 - **Atelier: inline placement of web images (ADR-0086, amending ADR-0085)**:
