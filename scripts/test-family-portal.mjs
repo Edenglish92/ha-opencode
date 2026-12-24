@@ -3046,19 +3046,29 @@ test('discussions : creer, lister, envoyer, supprimer, plafond et CSRF/Origin', 
     );
     assert.equal((await lea.get('/api/me/threads')).data.threads.length, 1);
 
-    // Suppression reelle : DELETE OpenCode best effort et mapping retire.
+    // Suppression reelle : masquage dans hiddenThreads, aucun DELETE OpenCode.
     const deleted = await deleteThread(lea, thread.id);
     assert.equal(deleted.status, 200);
     assert.equal(deleted.data.ok, true);
-    await waitForCondition(
-      () =>
-        harness.fake.requests.some(
-          (r) => r.method === 'DELETE' && r.path === '/api/session/ses_test_1',
-        ),
-      3000,
+    assert.ok(
+      !harness.fake.requests.some(
+        (r) => r.method === 'DELETE' && String(r.path).startsWith('/api/session/'),
+      ),
+      'aucun DELETE de session OpenCode lors du masquage',
     );
     assert.deepEqual((await lea.get('/api/me/threads')).data.threads, []);
     assert.equal((await getThreadState(lea, thread.id)).status, 404);
+    assert.equal((await deleteThread(lea, thread.id)).status, 404, 'fil masque inaccessible');
+    const hiddenUnit = readAccounts(harness).accounts.lea.hiddenThreads;
+    assert.equal(Array.isArray(hiddenUnit), true);
+    assert.equal(hiddenUnit.length, 1);
+    assert.equal(hiddenUnit[0].id, thread.id);
+    assert.equal(hiddenUnit[0].opencodeSessionId, 'ses_test_1');
+    assert.equal(typeof hiddenUnit[0].title, 'string');
+    assert.equal(typeof hiddenUnit[0].createdAt, 'string');
+    assert.equal(typeof hiddenUnit[0].lastAt, 'string');
+    assert.equal(typeof hiddenUnit[0].hiddenAt, 'string');
+    assert.ok(!Number.isNaN(Date.parse(hiddenUnit[0].hiddenAt)), 'hiddenAt ISO');
     assert.ok(!readAccounts(harness).accounts.lea.threads.some((t) => t.id === thread.id));
 
     // Plafond de 20 fils par compte ; la suppression libere une place.
@@ -3081,6 +3091,10 @@ test('discussions : creer, lister, envoyer, supprimer, plafond et CSRF/Origin', 
       'aucune session OpenCode creee au-dela du plafond',
     );
     assert.equal((await deleteThread(lea, createdIds[0])).status, 200);
+    assert.ok(
+      readAccounts(harness).accounts.lea.hiddenThreads.some((t) => t.id === createdIds[0]),
+      'fil masque libere une place visible',
+    );
     assert.equal((await createThread(lea)).status, 201);
     assert.equal((await lea.get('/api/me/threads')).data.threads.length, 20);
   } finally {
@@ -3206,12 +3220,15 @@ test('discussions : un seul tour actif par compte, 409 autre fil, suppression re
     // Supprimer un autre fil pendant un tour est autorise ; le tour occupe continue.
     const deleteOther = await deleteThread(lea, threadC.id);
     assert.equal(deleteOther.status, 200);
-    await waitForCondition(
-      () =>
-        harness.fake.requests.some(
-          (r) => r.method === 'DELETE' && r.path === '/api/session/ses_test_3',
-        ),
-      3000,
+    assert.ok(
+      !harness.fake.requests.some(
+        (r) => r.method === 'DELETE' && String(r.path).startsWith('/api/session/'),
+      ),
+      'aucun DELETE de session pour un autre fil masque',
+    );
+    assert.ok(
+      readAccounts(harness).accounts.lea.hiddenThreads.some((t) => t.id === threadC.id),
+      'fil C masque dans hiddenThreads',
     );
     const stateAAfterOtherDelete = await getThreadState(lea, threadA.id);
     assert.equal(stateAAfterOtherDelete.data.busy, true, 'tour du fil occupe non perturbe');
@@ -3295,27 +3312,38 @@ test('discussions : 404 recree la session dans le bon fil et suppression retire 
       .map((r) => r.path);
     assert.equal(promptsB[promptsB.length - 1], '/api/session/ses_test_2/prompt');
 
-    // Suppression : DELETE best effort et mapping retire.
+    // Masquage : la session OpenCode et son mapping masque sont conserves.
     assert.equal((await deleteThread(lea, threadA.id)).status, 200);
-    await waitForCondition(
-      () =>
-        harness.fake.requests.some(
-          (r) => r.method === 'DELETE' && r.path === '/api/session/ses_test_3',
-        ),
-      3000,
+    assert.ok(
+      !harness.fake.requests.some(
+        (r) =>
+          r.method === 'DELETE' &&
+          (r.path === '/api/session/ses_test_3' || r.path === '/api/session/ses_test_2'),
+      ),
+      'aucun DELETE des sessions des fils masques',
     );
     stored = readAccounts(harness).accounts.lea;
     assert.equal(stored.threads.length, 1);
     assert.equal(stored.threads[0].id, threadB.id);
     assert.equal(stored.threads.find((t) => t.id === threadA.id), undefined);
+    assert.equal(
+      stored.hiddenThreads.find((t) => t.id === threadA.id).opencodeSessionId,
+      'ses_test_3',
+    );
     assert.equal((await getThreadState(lea, threadA.id)).status, 404);
     assert.equal((await deleteThread(lea, threadB.id)).status, 200);
-    await waitForCondition(
-      () =>
-        harness.fake.requests.some(
-          (r) => r.method === 'DELETE' && r.path === '/api/session/ses_test_2',
-        ),
-      3000,
+    stored = readAccounts(harness).accounts.lea;
+    assert.equal(
+      stored.hiddenThreads.find((t) => t.id === threadB.id).opencodeSessionId,
+      'ses_test_2',
+    );
+    const deletedSessionsAfter = harness.fake.requests
+      .filter((r) => r.method === 'DELETE' && String(r.path).startsWith('/api/session/'))
+      .map((r) => r.path);
+    assert.deepEqual(
+      deletedSessionsAfter,
+      ['/api/session/ses_test_1'],
+      'seule la session disparue (404) est supprimee ; aucun DELETE des fils masques',
     );
     assert.equal((await lea.get('/api/me/threads')).data.threads.length, 0);
   } finally {
@@ -13149,16 +13177,23 @@ test('discussions 0.21.0 : POST /api/me/threads/delete (401/403/400/405, lot mix
     assert.ok(unknownErr, 'erreur par entree pour le fil inconnu');
     assert.equal(unknownErr.error, 'Discussion introuvable.');
 
-    await waitForCondition(
-      () =>
-        harness.fake.requests.some(
-          (r) => r.method === 'DELETE' && r.path === '/api/session/ses_test_2',
-        ),
-      3000,
+    assert.ok(
+      !harness.fake.requests.some(
+        (r) =>
+          r.method === 'DELETE' &&
+          (String(r.path).startsWith('/api/session/') || String(r.path).startsWith('/api/me/files')),
+      ),
+      'aucun DELETE OpenCode ni fichier lors du masquage du lot',
     );
+    const storedBatch = readAccounts(harness).accounts;
+    assert.equal(storedBatch.lea.hiddenThreads.length, 1);
+    assert.equal(storedBatch.lea.hiddenThreads[0].id, threadB.id);
+    assert.equal(storedBatch.lea.hiddenThreads[0].opencodeSessionId, 'ses_test_2');
+    assert.equal(typeof storedBatch.lea.hiddenThreads[0].hiddenAt, 'string');
     const listDuring = await lea.get('/api/me/threads');
     assert.ok(listDuring.data.threads.some((t) => t.id === threadA.id && t.busy === true));
     assert.ok(!listDuring.data.threads.some((t) => t.id === threadB.id));
+    assert.equal((await getThreadState(lea, threadB.id)).status, 404, 'fil masque inaccessible');
     assert.equal((await tom.get('/api/me/threads')).data.threads[0].id, threadTom.id);
     const storedMid = readAccounts(harness).accounts;
     assert.ok(!storedMid.lea.threads.some((t) => t.id === threadB.id));
@@ -13170,28 +13205,34 @@ test('discussions 0.21.0 : POST /api/me/threads/delete (401/403/400/405, lot mix
     harness.fake.waitGate = null;
     await waitForThreadState(lea, threadA.id);
 
-    // Fil libere : suppression unitaire par lot, session OpenCode retiree.
+    // Fil libere : masquage par lot, session OpenCode conservee.
     const resA = await deleteThreadsBatch(lea, [threadA.id]);
     assert.equal(resA.status, 200);
     assert.deepEqual(resA.data.deleted, [threadA.id]);
     assert.deepEqual(resA.data.errors, []);
-    await waitForCondition(
-      () =>
-        harness.fake.requests.some(
-          (r) => r.method === 'DELETE' && r.path === '/api/session/ses_test_1',
-        ),
-      3000,
-    );
     assert.deepEqual((await lea.get('/api/me/threads')).data.threads, []);
     assert.equal((await getThreadState(lea, threadA.id)).status, 404);
     assert.deepEqual(readAccounts(harness).accounts.lea.threads, []);
+    const hiddenAfterA = readAccounts(harness).accounts.lea.hiddenThreads;
+    assert.equal(hiddenAfterA.find((t) => t.id === threadA.id).opencodeSessionId, 'ses_test_1');
+    assert.ok(
+      !harness.fake.requests.some(
+        (r) => r.method === 'DELETE' && String(r.path).startsWith('/api/session/'),
+      ),
+      'aucun DELETE OpenCode apres masquage par lot',
+    );
     assert.equal((await tom.get('/api/me/threads')).data.threads.length, 1, 'tom intact');
 
     // Route unitaire conservee : DELETE /api/me/threads/<id>.
     const single = (await createThread(lea)).data.thread;
     assert.equal((await deleteThread(lea, single.id)).status, 200);
+    const hiddenSingle = readAccounts(harness).accounts.lea.hiddenThreads.find(
+      (t) => t.id === single.id,
+    );
+    assert.ok(hiddenSingle, 'fil unitaire masque');
+    assert.equal(typeof hiddenSingle.opencodeSessionId, 'string');
 
-    // Plafond : 20 fils, lot de 20 accepte, 21 refuse en 400.
+    // Plafond : 20 fils visibles, lot de 20 accepte, 21 refuse en 400.
     const ids20 = [];
     for (let i = 0; i < 20; i += 1) {
       const res = await createThread(lea);
@@ -13205,13 +13246,15 @@ test('discussions 0.21.0 : POST /api/me/threads/delete (401/403/400/405, lot mix
     assert.deepEqual(all20.data.errors, []);
     assert.deepEqual((await lea.get('/api/me/threads')).data.threads, []);
     assert.deepEqual(readAccounts(harness).accounts.lea.threads, []);
-    // 20 sessions creees -> la derniere (ses_test_24) est supprimee best effort.
-    await waitForCondition(
-      () =>
-        harness.fake.requests.some(
-          (r) => r.method === 'DELETE' && r.path === '/api/session/ses_test_24',
-        ),
-      3000,
+    const hiddenAll = readAccounts(harness).accounts.lea.hiddenThreads;
+    for (const id of ids20) assert.ok(hiddenAll.some((t) => t.id === id), `masque ${id}`);
+    // Les sessions OpenCode ne sont jamais supprimees par le masquage.
+    assert.equal(
+      harness.fake.requests.filter(
+        (r) => r.method === 'DELETE' && String(r.path).startsWith('/api/session/'),
+      ).length,
+      0,
+      'aucune requete DELETE OpenCode sur toute la suppression de discussions',
     );
 
     // Journal : evenement thread_delete, jamais d id OpenCode.
@@ -13843,7 +13886,7 @@ test('discussions 0.21.0 (VM initChat) : selection, re-rendu, busy, modale, lot,
   assert.equal(fixture.confirmTitle.textContent, 'Supprimer 2 discussions ?');
   assert.equal(
     fixture.confirmText.textContent,
-    'Supprimer 2 discussions ? Cette action est définitive. (Alpha, Beta)',
+    'Supprimer 2 discussions ? Elle n\'apparaîtra plus dans vos discussions. (Alpha, Beta)',
   );
   assert.equal(fixture.documentMock.activeElement, fixture.confirmCancel, 'focus initial Annuler');
   assert.equal(fixture.body.classList.contains('modal-open'), true);
@@ -13912,7 +13955,10 @@ test('discussions 0.21.0 (VM initChat) : selection, re-rendu, busy, modale, lot,
   fixture.documentMock.activeElement = threadsDeleteSelectedBtn;
   fixture.clickNode(threadsDeleteSelectedBtn);
   assert.equal(fixture.confirmTitle.textContent, 'Supprimer cette discussion ?');
-  assert.equal(fixture.confirmText.textContent, 'Supprimer 1 discussion ? Cette action est définitive. (Delta)');
+  assert.equal(
+    fixture.confirmText.textContent,
+    'Supprimer 1 discussion ? Elle n\'apparaîtra plus dans vos discussions. (Delta)',
+  );
   fixture.clickNode(fixture.confirmOk);
   await flushPromises();
   await flushPromises();
@@ -14068,6 +14114,11 @@ test('discussions 0.21.0 : echec de sauvegarde du lot ne supprime aucune session
       'accounts.json conserve le fil apres echec de sauvegarde',
     );
     assert.equal(
+      readAccounts(harness).accounts.lea.hiddenThreads,
+      undefined,
+      'aucun hiddenThreads persiste apres echec de sauvegarde',
+    );
+    assert.equal(
       readAccounts(harness).accounts.lea.threads[0].opencodeSessionId,
       'ses_test_1',
       'mapping OpenCode du fil intact sur disque',
@@ -14087,23 +14138,586 @@ test('discussions 0.21.0 : echec de sauvegarde du lot ne supprime aucune session
     assert.equal((await getThreadState(lea, thread.id)).status, 200);
     assert.ok(!readLog(harness).includes('"event":"thread_delete"'));
 
-    // Reessai apres suppression du verrou disque : le lot aboutit cette fois.
+    // Reessai apres suppression du verrou disque : le lot masque le fil,
+    // sans aucune requete DELETE vers OpenCode.
+    fs.renameSync = originalRenameSync;
     const retried = await deleteThreadsBatch(lea, [thread.id]);
     assert.equal(retried.status, 200);
     assert.deepEqual(retried.data.deleted, [thread.id]);
     assert.deepEqual(retried.data.errors, []);
-    await waitForCondition(
-      () =>
-        harness.fake.requests.some(
-          (r) => r.method === 'DELETE' && r.path === '/api/session/ses_test_1',
-        ),
-      3000,
+    assert.equal(
+      harness.fake.requests.filter(
+        (r) => r.method === 'DELETE' && String(r.path).startsWith('/api/session/'),
+      ).length,
+      0,
+      'aucune session OpenCode supprimee apres masquage',
     );
     assert.deepEqual((await lea.get('/api/me/threads')).data.threads, []);
+    assert.equal((await getThreadState(lea, thread.id)).status, 404);
     const stored = readAccounts(harness).accounts.lea;
     assert.deepEqual(stored.threads, []);
     assert.equal(stored.opencodeSessionId, null);
+    assert.equal(stored.hiddenThreads.length, 1);
+    assert.equal(stored.hiddenThreads[0].id, thread.id);
+    assert.equal(stored.hiddenThreads[0].opencodeSessionId, 'ses_test_1');
+    assert.equal(typeof stored.hiddenThreads[0].hiddenAt, 'string');
     assert.ok(readLog(harness).includes('"event":"thread_delete"'));
+  } finally {
+    await harness.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 28. Reponses vivantes de l'atelier (0.22.0, ADR-0088)
+// ---------------------------------------------------------------------------
+
+test('reponses vivantes 0.22.0 : style Markdown, emoticones, exception texte simple, animation une seule fois', () => {
+  const appSource = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'app.js'), 'utf8');
+  const cssText = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'app.css'), 'utf8');
+  const atelier = JSON.parse(
+    fs.readFileSync(path.join(PORTAL_STATIC_DIR, '..', 'config', 'atelier-agent.json'), 'utf8'),
+  );
+
+  // 1. Prompt : section de style vivante, emoticones, exception texte simple.
+  const sys = atelier.system;
+  for (const needle of [
+    '## Style de la réponse',
+    '**Par défaut — réponse vivante**',
+    '**Émoticônes**',
+    '**Exception texte simple**',
+    '**texte brut strict**',
+    'aucune syntaxe Markdown',
+    '**aucun émoji**',
+    '**aucune image**',
+    'aucun appel au wrapper web pour le type `image`',
+    'pas de titre décoratif',
+    '**Rendu supporté**',
+    'lisible pour un enfant comme pour un adulte',
+  ]) {
+    assert.ok(sys.includes(needle), `prompt atelier: ${needle}`);
+  }
+  for (const needle of [
+    '3 images web pertinentes (maximum 4)',
+    '**Placement dans la réponse**',
+    'uniquement sur demande explicite',
+    '**Jamais automatique**',
+  ]) {
+    assert.ok(sys.includes(needle), `prompt atelier conserve: ${needle}`);
+  }
+
+  // 2. CSS : Markdown enrichi, animation d arrivee et mouvement reduit.
+  const cleanCss = cssText.replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.match(cleanCss, /\.markdown-body h1\s*\{[^}]*border-bottom:\s*2px solid var\(--accent\)/);
+  assert.match(cleanCss, /\.markdown-body h2\s*\{[^}]*border-bottom:\s*1px solid var\(--border\)/);
+  assert.match(cleanCss, /\.markdown-body h3\s*\{[^}]*border-left:\s*3px solid var\(--accent\)/);
+  assert.match(cleanCss, /\.markdown-body blockquote\s*\{[^}]*border:\s*1px solid var\(--border\)/);
+  assert.match(cleanCss, /\.markdown-body blockquote\s*\{[^}]*background:\s*var\(--accent-soft\)/);
+  assert.match(cleanCss, /\.markdown-body th\s*\{[^}]*background:\s*var\(--accent-soft\)/);
+  assert.match(cleanCss, /\.markdown-body th\s*\{[^}]*color:\s*var\(--fg\)/);
+  assert.match(cleanCss, /\.markdown-body tbody tr:nth-child\(even\)\s*\{[^}]*background:\s*var\(--bg\)/);
+  assert.match(cleanCss, /\.markdown-body strong\s*\{[^}]*font-weight:\s*700;[^}]*color:\s*var\(--fg\)/);
+  assert.match(cleanCss, /\.markdown-body a\s*\{[^}]*transition:\s*color 0\.15s ease/);
+  assert.match(cleanCss, /\.markdown-body a:hover\s*\{[^}]*color:\s*var\(--accent-hover\)/);
+  assert.match(
+    cleanCss,
+    /\.markdown-body img\.markdown-image\s*\{[^}]*transition:\s*transform 0\.2s ease, box-shadow 0\.2s ease/,
+  );
+  assert.match(
+    cleanCss,
+    /\.markdown-body img\.markdown-image:hover\s*\{[^}]*transform:\s*scale\(1\.01\);[^}]*box-shadow:\s*var\(--shadow\)/,
+  );
+  assert.match(cleanCss, /\.markdown-body li\s*\{[^}]*margin:\s*0\.3rem 0/);
+  assert.match(cleanCss, /\.msg\.msg-enter\s*\{[^}]*animation:\s*msg-enter 0\.2s ease-out both/);
+  assert.match(
+    cleanCss,
+    /@keyframes msg-enter\s*\{\s*from\s*\{[^}]*opacity:\s*0;[^}]*transform:\s*translateY\(4px\);[^}]*\}\s*to\s*\{[^}]*opacity:\s*1;[^}]*transform:\s*none;/,
+  );
+  const reduceBlock = cssText.slice(cssText.indexOf('@media (prefers-reduced-motion: reduce)'));
+  assert.ok(reduceBlock.includes('.msg-enter'), 'animation d arrivee neutralisee en mouvement reduit');
+  assert.match(reduceBlock, /animation:\s*none\s*!important/);
+  assert.ok(!/https?:\/\//.test(cssText), 'aucune ressource externe dans app.css');
+  assert.ok(!/@import\b/.test(cssText), 'aucun @import dans app.css');
+  assertMobileTapTargets(cssText, ['.copy-btn', '.scroll-bottom', '.thread-open', '.thread-action']);
+
+  // 3. JS : registre par fil, borne a 200 cles, vide au changement de fil ;
+  //    frontiere de tour fournie par le serveur (turnId + turnBoundary) ;
+  //    le brouillon brut reste sans classe d animation.
+  assert.match(appSource, /var assistantEnterSeen = new Set\(\);/);
+  assert.match(appSource, /var ASSISTANT_ENTER_MAX = 200;/);
+  assert.match(appSource, /var lastTurnId = null;/);
+  assert.match(appSource, /var lastTurnBoundary = -1;/);
+  assert.match(appSource, /awaitingContext\.turnId/);
+  assert.ok(!appSource.includes('awaitingContext.text'));
+  const resetStart = appSource.indexOf('function resetThreadView()');
+  const resetEnd = appSource.indexOf('\n    function renderState(', resetStart);
+  assert.match(appSource.slice(resetStart, resetEnd), /resetAssistantEnter\(\);/, 'resetThreadView vide le registre');
+  assert.match(appSource.slice(resetStart, resetEnd), /lastTurnId = null;/, 'resetThreadView efface turnId');
+  const draftStart = appSource.indexOf('function renderDraftBubble(draft)');
+  const draftEnd = appSource.indexOf('\n    function charLength(', draftStart);
+  const draftBody = appSource.slice(draftStart, draftEnd);
+  assert.match(draftBody, /existing\.className = 'msg msg-assistant msg-draft';/);
+  assert.ok(!draftBody.includes('msg-enter'), 'le brouillon ne porte jamais la classe d animation');
+  assert.ok(!appSource.includes('innerHTML'));
+
+  const portalSource = fs.readFileSync(
+    path.join(PORTAL_STATIC_DIR, '..', 'family-portal.mjs'),
+    'utf8',
+  );
+  assert.match(portalSource, /function setStateMessages\(state, list\)/);
+  assert.match(portalSource, /state\.turnId = \`t\$\{nextTurnSeq\}-\$\{ts\}\`;/);
+  assert.match(portalSource, /state\.turnBoundary = state\.messages\.length - 1;/);
+  assert.match(portalSource, /turnId: typeof state\.turnId === 'string' \? state\.turnId : null,/);
+  assert.match(portalSource, /turnBoundary: Number\.isInteger\(state\.turnBoundary\) \? state\.turnBoundary : null,/);
+  assert.match(portalSource, /turnId: typeof getThreadRuntime\(username, thread\.id\)\.turnId === 'string'/);
+
+  // 4. VM : historique non anime, reponse du tour courant animee une seule
+  //    fois (y compris fil neuf et homonymie), purge bornee, reset de fil.
+  const fixture = buildChatFixture([
+    {
+      id: 'thread-one',
+      title: 'Alpha',
+      createdAt: '2026-12-24T10:00:00.000Z',
+      lastAt: '2026-12-24T10:00:00.000Z',
+      busy: false,
+    },
+  ]);
+  const start = appSource.indexOf('function resetAssistantEnter(');
+  const end = appSource.indexOf('\n    function renderDraftBubble(', start);
+  assert.ok(start > 0 && end > start, 'helpers et renderMessages extractibles');
+  const context = vm.createContext({
+    document: fixture.documentMock,
+    messagesEl: fixture.messagesEl,
+    window: { AtelierMarkdown: undefined },
+    isNearBottom: () => true,
+    scrollToBottom: () => {},
+    updateScrollBottomButton: () => {},
+    addCodeCopyButtons: () => {},
+    renderEmptyState: () => {},
+    svgIcon: () => fixture.documentMock.createElement('svg'),
+    formatTime: () => '12:00',
+    copyText: () => Promise.resolve(),
+    showToast: () => {},
+  });
+  vm.runInContext(
+    `var lastMessages = null;
+var previousMessages = [];
+var messageStamps = [];
+var pendingSent = null;
+var awaitingContext = null;
+var awaitingReply = false;
+var selectedThreadId = 'thread-one';
+var viewGeneration = 0;
+var lastTurnId = null;
+var lastTurnBoundary = -1;
+var assistantEnterSeen = new Set();
+var ASSISTANT_ENTER_MAX = 200;
+${appSource.slice(start, end)}
+this.__renderMessages = renderMessages;
+this.__resetAssistantEnter = resetAssistantEnter;
+this.__rememberAssistantEnter = rememberAssistantEnter;
+this.__seenSize = () => assistantEnterSeen.size;
+this.__seenHas = (key) => assistantEnterSeen.has(key);
+this.__clearCache = () => { lastMessages = null; };
+this.__setTurn = (turnId, boundary) => {
+  lastTurnId = typeof turnId === 'string' ? turnId : null;
+  lastTurnBoundary = Number.isInteger(boundary) ? boundary : -1;
+};
+this.__setAwaitingReply = (value, turnId) => {
+  awaitingReply = Boolean(value);
+  awaitingContext = value
+    ? {
+        threadId: selectedThreadId,
+        generation: viewGeneration,
+        startedAt: Date.now(),
+        base: [],
+        turnId: typeof turnId === 'string' ? turnId : null,
+      }
+    : null;
+};
+this.__simulateThreadReset = () => {
+  lastMessages = null;
+  previousMessages = [];
+  messageStamps = [];
+  pendingSent = null;
+  awaitingContext = null;
+  awaitingReply = false;
+  lastTurnId = null;
+  lastTurnBoundary = -1;
+  resetAssistantEnter();
+};`,
+    context,
+    { filename: 'renderMessages.js' },
+  );
+
+  const articles = () =>
+    fixture.messagesEl.children.filter((node) => node.tagName === 'ARTICLE');
+  const enterMarked = () =>
+    articles().filter((node) => String(node.className).split(/\s+/).includes('msg-enter'));
+  const textOf = (node) => {
+    let out = String(node.textContent || '');
+    for (const child of node.children) out += '\n' + textOf(child);
+    return out;
+  };
+
+  const history = [
+    { role: 'user', text: 'Bonjour' },
+    { role: 'assistant', text: 'Bonjour ! 👋 Comment puis-je aider ?' },
+  ];
+  context.__renderMessages(history, 'Aucun message.', false);
+  assert.equal(articles().length, 2);
+  assert.equal(enterMarked().length, 0, 'historique non anime au premier rendu');
+  assert.equal(context.__seenSize(), 1, 'historique enregistre comme deja vu');
+
+  context.__clearCache();
+  context.__renderMessages(
+    [...history, { role: 'user', text: 'Une question' }],
+    'Aucun message.',
+    false,
+  );
+  assert.equal(enterMarked().length, 0, 'aucune animation rejouee sur l historique');
+
+  // Tour courant : turnId serveur + frontiere (index du message utilisateur).
+  const withReply = [
+    ...history,
+    { role: 'user', text: 'Une question' },
+    { role: 'assistant', text: 'Voici une reponse vivante.' },
+  ];
+  context.__setAwaitingReply(true, 'turn-q');
+  context.__setTurn('turn-q', 2);
+  context.__clearCache();
+  context.__renderMessages(withReply, 'Aucun message.', false);
+  const marked = enterMarked();
+  assert.equal(marked.length, 1, 'seule la nouvelle reponse assistant est animee');
+  assert.ok(String(marked[0].className).includes('msg-assistant'));
+  assert.ok(textOf(marked[0]).includes('Voici une reponse vivante.'));
+  assert.equal(context.__seenSize(), 2, 'la nouvelle reponse est marquee vue');
+  context.__setAwaitingReply(false);
+
+  context.__clearCache();
+  context.__renderMessages([...withReply, { role: 'user', text: 'Merci' }], 'Aucun message.', false);
+  assert.equal(enterMarked().length, 0, 'animation non rejouee au re-rendu ni au poll');
+
+  // Changement de fil : registre vide ; historique du nouveau fil non anime.
+  context.__simulateThreadReset();
+  assert.equal(context.__seenSize(), 0, 'registre vide au changement de fil');
+  context.__renderMessages([], 'Aucun message.', false);
+  assert.equal(enterMarked().length, 0);
+  context.__clearCache();
+  context.__renderMessages(history, 'Aucun message.', false);
+  assert.equal(enterMarked().length, 0, 'historique d un fil existant non anime apres un rendu vide');
+  assert.equal(context.__seenSize(), 1);
+
+  // Fil neuf : liste vide, message utilisateur, puis premiere reponse animee.
+  context.__simulateThreadReset();
+  context.__renderMessages([], 'Aucun message.', false);
+  context.__setAwaitingReply(true, 'turn-new');
+  context.__setTurn('turn-new', 0);
+  const newUser = { role: 'user', text: 'Bonjour, fil neuf' };
+  context.__clearCache();
+  context.__renderMessages([newUser], 'Aucun message.', false);
+  assert.equal(enterMarked().length, 0, 'message utilisateur jamais anime');
+  const firstReply = { role: 'assistant', text: 'Premiere reponse du fil neuf.' };
+  context.__clearCache();
+  context.__renderMessages([newUser, firstReply], 'Aucun message.', false);
+  const newThreadMarked = enterMarked();
+  assert.equal(newThreadMarked.length, 1, 'premiere reponse d un fil neuf animee');
+  assert.ok(textOf(newThreadMarked[0]).includes('Premiere reponse du fil neuf.'));
+  assert.ok(String(newThreadMarked[0].className).includes('msg-assistant'));
+  context.__clearCache();
+  context.__renderMessages([newUser, firstReply], 'Aucun message.', false);
+  assert.equal(enterMarked().length, 0, 'premiere reponse non rejouee au poll');
+
+  // Fil neuf en un seul rendu : premiere reponse animee.
+  context.__simulateThreadReset();
+  context.__setAwaitingReply(true, 'turn-new2');
+  context.__setTurn('turn-new2', 0);
+  context.__renderMessages([newUser, firstReply], 'Aucun message.', false);
+  assert.equal(enterMarked().length, 1, 'premiere reponse d un fil neuf animee meme en un seul rendu');
+  context.__setAwaitingReply(false);
+
+  // Reponse suivante du meme fil : animee une fois.
+  const secondUser = { role: 'user', text: 'Et ensuite ?' };
+  context.__setAwaitingReply(true, 'turn-2');
+  context.__setTurn('turn-2', 2);
+  context.__clearCache();
+  context.__renderMessages([newUser, firstReply, secondUser], 'Aucun message.', false);
+  assert.equal(enterMarked().length, 0);
+  const secondReply = { role: 'assistant', text: 'Deuxieme reponse vivante.' };
+  context.__clearCache();
+  context.__renderMessages([newUser, firstReply, secondUser, secondReply], 'Aucun message.', false);
+  const secondMarked = enterMarked();
+  assert.equal(secondMarked.length, 1, 'reponse suivante animee');
+  assert.ok(textOf(secondMarked[0]).includes('Deuxieme reponse vivante.'));
+  context.__setAwaitingReply(false);
+  context.__clearCache();
+  context.__renderMessages(
+    [newUser, firstReply, secondUser, secondReply, { role: 'user', text: 'Merci' }],
+    'Aucun message.',
+    false,
+  );
+  assert.equal(enterMarked().length, 0, 'aucun rejeu de la deuxieme reponse');
+
+  // Poll d avant envoi (turnId precedent) ou frontiere absente : rien anime.
+  context.__simulateThreadReset();
+  context.__renderMessages(history, 'Aucun message.', false);
+  context.__setAwaitingReply(true, 'turn-live');
+  context.__setTurn('turn-old', 0);
+  context.__clearCache();
+  context.__renderMessages(history, 'Aucun message.', false);
+  assert.equal(enterMarked().length, 0, 'poll d avant envoi (turnId precedent) non anime');
+  context.__setTurn('turn-live', -1);
+  context.__clearCache();
+  context.__renderMessages(history, 'Aucun message.', false);
+  assert.equal(enterMarked().length, 0, 'frontiere absente non animee');
+  context.__setAwaitingReply(false);
+
+  // Homonymie (a) : historique seul pendant l attente, avec un ancien message
+  // utilisateur identique au texte envoye : aucun message anime.
+  const oldHomonym = [
+    { role: 'user', text: 'Merci' },
+    { role: 'assistant', text: 'Ancienne reponse un' },
+  ];
+  context.__simulateThreadReset();
+  context.__renderMessages([], 'Aucun message.', false);
+  context.__setAwaitingReply(true, 'turn-hom-new');
+  context.__setTurn('turn-hom-old', 0);
+  context.__clearCache();
+  context.__renderMessages(oldHomonym, 'Aucun message.', false);
+  assert.equal(enterMarked().length, 0, 'homonymie : historique seul pendant l attente non anime');
+
+  // Homonymie (b) : historique complet + nouvel envoi homonyme + nouvelle
+  // reponse pendant l attente : seule la reponse du tour courant est animee.
+  const homonymReply = { role: 'assistant', text: 'Nouvelle reponse au Merci.' };
+  const homonymFull = [
+    ...oldHomonym,
+    { role: 'user', text: 'Merci' },
+    homonymReply,
+  ];
+  context.__setTurn('turn-hom-new', 2);
+  context.__clearCache();
+  context.__renderMessages(homonymFull, 'Aucun message.', false);
+  const homonymMarked = enterMarked();
+  assert.equal(homonymMarked.length, 1, 'homonymie : seule la reponse du tour animee');
+  assert.ok(textOf(homonymMarked[0]).includes('Nouvelle reponse au Merci.'));
+  assert.ok(!textOf(homonymMarked[0]).includes('Ancienne reponse'));
+  context.__clearCache();
+  context.__renderMessages(
+    [...homonymFull, { role: 'user', text: 'Suite' }],
+    'Aucun message.',
+    false,
+  );
+  assert.equal(enterMarked().length, 0, 'homonymie : aucun rejeu apres le tour');
+  context.__setAwaitingReply(false);
+
+  // Homonymie en un seul rendu : seule la reponse du tour courant est animee.
+  context.__simulateThreadReset();
+  context.__renderMessages([], 'Aucun message.', false);
+  context.__setAwaitingReply(true, 'turn-hom-single');
+  context.__setTurn('turn-hom-single', 2);
+  context.__clearCache();
+  context.__renderMessages(homonymFull, 'Aucun message.', false);
+  const homonymSingleMarked = enterMarked();
+  assert.equal(homonymSingleMarked.length, 1, 'homonymie un seul rendu : seule la reponse du tour');
+  assert.ok(textOf(homonymSingleMarked[0]).includes('Nouvelle reponse au Merci.'));
+  assert.ok(!textOf(homonymSingleMarked[0]).includes('Ancienne reponse'));
+  context.__setAwaitingReply(false);
+
+  // Envoi avant chargement de l historique (sans homonymie) : historique seul
+  // non anime, puis historique complet + reponse du tour : seule la reponse
+  // du tour est animee (deux rendus puis un seul rendu).
+  const oldHistory = [
+    { role: 'user', text: 'Ancienne question' },
+    { role: 'assistant', text: 'Ancienne reponse un' },
+    { role: 'user', text: 'Deuxieme ancienne question' },
+    { role: 'assistant', text: 'Ancienne reponse deux' },
+  ];
+  const lateSent = 'Question envoyee avant chargement';
+  const lateReply = { role: 'assistant', text: 'Reponse du tour en cours.' };
+  const lateFull = [...oldHistory, { role: 'user', text: lateSent }, lateReply];
+  context.__simulateThreadReset();
+  context.__renderMessages([], 'Aucun message.', false);
+  context.__setAwaitingReply(true, 'turn-late');
+  context.__setTurn('turn-old-late', 1);
+  context.__clearCache();
+  context.__renderMessages(oldHistory, 'Aucun message.', false);
+  assert.equal(enterMarked().length, 0, 'historique seul charge pendant l attente non anime');
+  context.__setTurn('turn-late', oldHistory.length);
+  context.__clearCache();
+  context.__renderMessages(lateFull, 'Aucun message.', false);
+  const lateMarked = enterMarked();
+  assert.equal(lateMarked.length, 1, 'seule la reponse du tour en cours est animee');
+  assert.ok(textOf(lateMarked[0]).includes('Reponse du tour en cours.'));
+  assert.ok(!textOf(lateMarked[0]).includes('Ancienne reponse'));
+  context.__clearCache();
+  context.__renderMessages([...lateFull, { role: 'user', text: 'Suite' }], 'Aucun message.', false);
+  assert.equal(enterMarked().length, 0, 'aucun rejeu apres le tour');
+  context.__setAwaitingReply(false);
+
+  context.__simulateThreadReset();
+  context.__renderMessages([], 'Aucun message.', false);
+  context.__setAwaitingReply(true, 'turn-late-single');
+  context.__setTurn('turn-late-single', oldHistory.length);
+  context.__clearCache();
+  context.__renderMessages(lateFull, 'Aucun message.', false);
+  const lateSingleMarked = enterMarked();
+  assert.equal(lateSingleMarked.length, 1, 'un seul rendu tardif : seule la reponse du tour animee');
+  assert.ok(textOf(lateSingleMarked[0]).includes('Reponse du tour en cours.'));
+  context.__setAwaitingReply(false);
+
+  // Purge bornee : jamais plus de 200 cles, la plus ancienne sort d abord.
+  for (let i = 0; i < 210; i += 1) context.__rememberAssistantEnter('cle-' + i);
+  assert.ok(context.__seenSize() <= 200, 'Set borne a 200 entrees');
+  assert.equal(context.__seenHas('cle-0'), false, 'cle la plus ancienne purgee');
+  assert.equal(context.__seenHas('cle-209'), true, 'cle la plus recente conservee');
+});
+
+test('discussions 0.22.0 : supprimer une discussion la masque dans hiddenThreads sans toucher a la session OpenCode', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+
+    const threadA = (await createThread(lea)).data.thread;
+    const threadB = (await createThread(lea)).data.thread;
+    const threadC = (await createThread(lea)).data.thread;
+    const storedBefore = readAccounts(harness).accounts.lea;
+    const sessionA = storedBefore.threads.find((t) => t.id === threadA.id).opencodeSessionId;
+    const sessionB = storedBefore.threads.find((t) => t.id === threadB.id).opencodeSessionId;
+    const sessionC = storedBefore.threads.find((t) => t.id === threadC.id).opencodeSessionId;
+    assert.equal(typeof sessionA, 'string');
+
+    // Un fichier attache au compte ne doit pas disparaitre avec la discussion.
+    const upload = await uploadAttachment(lea, threadA.id, 'photo.png', PNG_BYTES);
+    assert.equal(upload.status, 201);
+    const storedName = upload.data.name;
+
+    // Unitaire : le fil passe dans hiddenThreads, la session est conservee.
+    const delA = await deleteThread(lea, threadA.id);
+    assert.equal(delA.status, 200);
+    assert.equal((await getThreadState(lea, threadA.id)).status, 404);
+    assert.equal((await deleteThread(lea, threadA.id)).status, 404, 'fil masque inaccessible');
+    assert.equal((await renameThread(lea, threadA.id, 'Renomme')).status, 404);
+    assert.equal((await sendThreadMessage(lea, threadA.id, 'Question')).status, 404);
+    let stored = readAccounts(harness).accounts.lea;
+    assert.equal(stored.hiddenThreads.length, 1);
+    assert.equal(stored.hiddenThreads[0].id, threadA.id);
+    assert.equal(stored.hiddenThreads[0].title, threadA.title || 'Nouvelle discussion');
+    assert.equal(stored.hiddenThreads[0].opencodeSessionId, sessionA);
+    assert.equal(typeof stored.hiddenThreads[0].createdAt, 'string');
+    assert.equal(typeof stored.hiddenThreads[0].lastAt, 'string');
+    assert.equal(typeof stored.hiddenThreads[0].hiddenAt, 'string');
+    assert.ok(!Number.isNaN(Date.parse(stored.hiddenThreads[0].hiddenAt)));
+
+    // Lot : B et C masques a leur tour, sessions conservees.
+    const delBatch = await deleteThreadsBatch(lea, [threadB.id, threadC.id]);
+    assert.equal(delBatch.status, 200);
+    assert.deepEqual(delBatch.data.deleted, [threadB.id, threadC.id]);
+    assert.deepEqual(delBatch.data.errors, []);
+    stored = readAccounts(harness).accounts.lea;
+    assert.deepEqual(stored.threads, []);
+    assert.equal(stored.opencodeSessionId, null);
+    assert.equal(stored.hiddenThreads.length, 3);
+    assert.equal(stored.hiddenThreads.find((t) => t.id === threadB.id).opencodeSessionId, sessionB);
+    assert.equal(stored.hiddenThreads.find((t) => t.id === threadC.id).opencodeSessionId, sessionC);
+    assert.equal((await getThreadState(lea, threadB.id)).status, 404);
+    assert.equal((await getThreadState(lea, threadC.id)).status, 404);
+    assert.deepEqual((await lea.get('/api/me/threads')).data.threads, []);
+
+    // Aucune requete de suppression (ni session OpenCode ni fichier), fichier intact.
+    assert.ok(
+      !harness.fake.requests.some(
+        (r) => r.method === 'DELETE' && String(r.path).startsWith('/api/session/'),
+      ),
+      'aucune session OpenCode supprimee par le masquage',
+    );
+    assert.ok(
+      !harness.fake.requests.some(
+        (r) => r.method === 'DELETE' && String(r.path).startsWith('/api/me/files'),
+      ),
+      'aucun fichier supprime par le masquage',
+    );
+    const files = await lea.get('/api/me/files');
+    assert.equal(files.status, 200);
+    assert.ok(files.data.files.some((f) => f.name === storedName), 'fichier attache conserve');
+  } finally {
+    await harness.close();
+  }
+});
+
+test('discussions 0.22.0 : disable et new-session admin purgent aussi les sessions des fils masques', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    assert.equal((await adminCreateMember(admin, 'tom', 'tom-password-12345', 'Tom')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const tom = makeClient(harness.baseUrl);
+    await loginAndEnroll(tom, 'tom', 'tom-password-12345', harness.clock.time);
+
+    const leaThread = (await createThread(lea)).data.thread;
+    const leaSession = readAccounts(harness).accounts.lea.threads[0].opencodeSessionId;
+    assert.equal(typeof leaSession, 'string');
+    assert.equal((await deleteThread(lea, leaThread.id)).status, 200);
+    let storedLea = readAccounts(harness).accounts.lea;
+    assert.equal(storedLea.threads.length, 0);
+    assert.equal(storedLea.hiddenThreads.length, 1);
+    assert.equal(storedLea.hiddenThreads[0].opencodeSessionId, leaSession);
+
+    const tomThread = (await createThread(tom)).data.thread;
+    const tomSession = readAccounts(harness).accounts.tom.threads[0].opencodeSessionId;
+    assert.equal(typeof tomSession, 'string');
+    assert.equal((await deleteThread(tom, tomThread.id)).status, 200);
+    let storedTom = readAccounts(harness).accounts.tom;
+    assert.equal(storedTom.hiddenThreads[0].opencodeSessionId, tomSession);
+    assert.ok(
+      !harness.fake.requests.some(
+        (r) =>
+          r.method === 'DELETE' &&
+          (r.path === '/api/session/' + leaSession || r.path === '/api/session/' + tomSession),
+      ),
+      'aucune suppression avant les actions admin',
+    );
+
+    // Desactivation admin : la session du fil masque est supprimee et le
+    // mapping est vide, comme pour un fil visible.
+    const disabled = await adminAction(admin, 'lea', 'disable');
+    assert.equal(disabled.status, 303);
+    assert.equal(disabled.headers.get('location'), '/admin?ok=disabled');
+    await waitForCondition(
+      () =>
+        harness.fake.requests.some(
+          (r) => r.method === 'DELETE' && r.path === '/api/session/' + leaSession,
+        ),
+      3000,
+    );
+    storedLea = readAccounts(harness).accounts.lea;
+    assert.equal(storedLea.active, false);
+    assert.equal(storedLea.threads.length, 0);
+    assert.equal(storedLea.hiddenThreads.length, 1);
+    assert.equal(storedLea.hiddenThreads[0].opencodeSessionId, null, 'mapping du fil masque vide');
+    assert.equal(storedLea.opencodeSessionId, null);
+
+    // Reset/new-session admin sur tom : meme purge du fil masque.
+    const reset = await adminAction(admin, 'tom', 'new-session');
+    assert.equal(reset.status, 303);
+    assert.equal(reset.headers.get('location'), '/admin?ok=session_reset');
+    await waitForCondition(
+      () =>
+        harness.fake.requests.some(
+          (r) => r.method === 'DELETE' && r.path === '/api/session/' + tomSession,
+        ),
+      3000,
+    );
+    storedTom = readAccounts(harness).accounts.tom;
+    assert.equal(storedTom.threads.length, 0);
+    assert.equal(storedTom.hiddenThreads.length, 1);
+    assert.equal(storedTom.hiddenThreads[0].opencodeSessionId, null, 'mapping du fil masque vide');
+    assert.equal(storedTom.opencodeSessionId, null);
   } finally {
     await harness.close();
   }

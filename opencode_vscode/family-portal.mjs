@@ -3479,6 +3479,23 @@ export function createPortal(options = {}) {
     return runtime;
   }
 
+  function lastUserMessageIndex(list) {
+    if (!Array.isArray(list)) return -1;
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const message = list[i];
+      if (message && message.role !== 'assistant') return i;
+    }
+    return -1;
+  }
+
+  function setStateMessages(state, list) {
+    state.messages = Array.isArray(list) ? list : [];
+    if (typeof state.turnId === 'string') {
+      const boundary = lastUserMessageIndex(state.messages);
+      state.turnBoundary = boundary >= 0 ? boundary : null;
+    }
+  }
+
   function resetThreadRuntimeState(state) {
     state.messages = [];
     state.lastError = null;
@@ -3488,6 +3505,7 @@ export function createPortal(options = {}) {
     state.warningSettled = false;
     state.warningUnknownProbes = 0;
     state.promptAccepted = false;
+    state.turnBoundary = null;
   }
 
   function getThreadRuntime(username, threadId) {
@@ -3504,6 +3522,9 @@ export function createPortal(options = {}) {
         warningUnknownProbes: 0,
         promptAccepted: false,
         generation: 0,
+        turnSeq: 0,
+        turnId: null,
+        turnBoundary: null,
       };
       runtime.threads.set(threadId, state);
     }
@@ -3587,17 +3608,42 @@ export function createPortal(options = {}) {
     return thread;
   }
 
-  function deleteOpencodeSessionBestEffort(sessionId) {
+  function forgetOpencodeSessionCaches(sessionId) {
     if (!sessionId) return;
-    // Purge le cache d'activite de cette session (supprimee ou remplacee).
     activityCache.delete(sessionId);
     activityInFlight.delete(sessionId);
     draftAccumulators.delete(sessionId);
+  }
+
+  function deleteOpencodeSessionBestEffort(sessionId) {
+    if (!sessionId) return;
+    // Purge le cache d'activite de cette session (supprimee ou remplacee).
+    forgetOpencodeSessionCaches(sessionId);
     void opencodeRequest('DELETE', `/api/session/${encodeURIComponent(sessionId)}`, {
       timeoutMs: 5000,
     }).catch(() => {
       /* best effort */
     });
+  }
+
+  // Vidage des mappings de session d'un compte (desactivation admin et reset
+  // de session admin) : fils visibles ET fils masques (ADR-0089) portent
+  // chacun un opencodeSessionId, tous doivent etre purges.
+  function clearAccountThreadSessions(account) {
+    if (!account) return;
+    const seen = new Set();
+    for (const list of [account.threads, account.hiddenThreads]) {
+      if (!Array.isArray(list)) continue;
+      for (const thread of list) {
+        if (!thread || typeof thread !== 'object') continue;
+        const dropped = thread.opencodeSessionId;
+        if (typeof dropped === 'string' && dropped && !seen.has(dropped)) {
+          seen.add(dropped);
+          deleteOpencodeSessionBestEffort(dropped);
+        }
+        thread.opencodeSessionId = null;
+      }
+    }
   }
 
   async function fetchOpencodeSessionBusy(sessionId, timeoutMs) {
@@ -3824,7 +3870,7 @@ export function createPortal(options = {}) {
       if (messagesHaveAssistantReply(list)) {
         // Reponse assistant presente : elle remplace le fil et efface
         // l'avertissement ou la reprise, jamais l'inverse.
-        if (list.length > 0) state.messages = list;
+        if (list.length > 0) setStateMessages(state, list);
         state.recovering = false;
         state.lastError = null;
         state.recoveryUnknownProbes = 0;
@@ -3832,7 +3878,7 @@ export function createPortal(options = {}) {
         state.warningUnknownProbes = 0;
       } else if (force) {
         // Rafraichissement force : la sonde d'etat a toujours ete faite.
-        if (list.length > 0) state.messages = list;
+        if (list.length > 0) setStateMessages(state, list);
         if (!messagesAwaitAssistantReply(state.messages)) {
           state.recovering = false;
           state.lastError = null;
@@ -3862,7 +3908,7 @@ export function createPortal(options = {}) {
           state.warningUnknownProbes = 0;
         }
       } else if (wasRecovering) {
-        if (list.length > 0) state.messages = list;
+        if (list.length > 0) setStateMessages(state, list);
         if (sessionBusy === false || probeExhausted) {
           // Session au repos (ou etat indeterminable au-dela de la borne) et
           // toujours aucune reponse assistant : on conclut une seule fois.
@@ -3877,7 +3923,7 @@ export function createPortal(options = {}) {
           state.recoveryUnknownProbes = 0;
         }
       } else if (wasWaitingWarning) {
-        if (list.length > 0) state.messages = list;
+        if (list.length > 0) setStateMessages(state, list);
         if (sessionBusy === false || probeExhausted) {
           // Session au repos sans reponse assistant : l'avertissement reste
           // affiche, plus aucune relecture periodique.
@@ -3893,7 +3939,7 @@ export function createPortal(options = {}) {
       } else if (list.length > 0) {
         state.recovering = false;
         state.recoveryUnknownProbes = 0;
-        state.messages = list;
+        setStateMessages(state, list);
         if (messagesAwaitAssistantReply(list)) {
           // Tour termine sans reponse assistant : expliquer plutot que
           // laisser un fil muet ; ne pas ecraser une erreur deja posee.
@@ -3908,7 +3954,7 @@ export function createPortal(options = {}) {
       } else {
         // Liste vide sans avertissement en attente : fil reellement vide.
         state.recovering = false;
-        state.messages = [];
+        setStateMessages(state, []);
         state.recoveryUnknownProbes = 0;
         state.warningSettled = false;
         state.warningUnknownProbes = 0;
@@ -4117,7 +4163,7 @@ export function createPortal(options = {}) {
         }
       }
       const fetched = await fetchOpencodeMessages(sessionId, 50);
-      if (fetched.length > 0) state.messages = fetched;
+      if (fetched.length > 0) setStateMessages(state, fetched);
       state.recovering = false;
       state.historyUnavailable = false;
       state.recoveryUnknownProbes = 0;
@@ -4185,6 +4231,9 @@ export function createPortal(options = {}) {
     const prevWarningUnknownProbes = state.warningUnknownProbes;
     const prevPromptAccepted = state.promptAccepted === true;
     const prevMessagesLength = state.messages.length;
+    const prevTurnSeq = state.turnSeq;
+    const prevTurnId = state.turnId;
+    const prevTurnBoundary = state.turnBoundary;
     const prevUpdatedAt = account ? account.updatedAt : undefined;
     const prevMirror = account ? account.opencodeSessionId : undefined;
     runtime.busyThreadId = thread.id;
@@ -4204,6 +4253,10 @@ export function createPortal(options = {}) {
         thread.title = deriveThreadTitle(text);
       }
       state.messages.push({ role: 'user', text });
+      const nextTurnSeq = (Number.isInteger(state.turnSeq) ? state.turnSeq : 0) + 1;
+      state.turnSeq = nextTurnSeq;
+      state.turnId = `t${nextTurnSeq}-${ts}`;
+      state.turnBoundary = state.messages.length - 1;
       touchThreadState(state);
       thread.lastAt = ts;
       if (account) {
@@ -4221,6 +4274,9 @@ export function createPortal(options = {}) {
       state.warningUnknownProbes = prevWarningUnknownProbes;
       state.promptAccepted = prevPromptAccepted;
       state.messages.length = prevMessagesLength;
+      state.turnSeq = prevTurnSeq;
+      state.turnId = prevTurnId;
+      state.turnBoundary = prevTurnBoundary;
       touchThreadState(state);
       thread.title = prevTitle;
       thread.lastAt = prevLastAt;
@@ -4782,6 +4838,8 @@ export function createPortal(options = {}) {
       draft,
       accountBusy: isAccountBusy(username),
       messages: state.messages,
+      turnId: typeof state.turnId === 'string' ? state.turnId : null,
+      turnBoundary: Number.isInteger(state.turnBoundary) ? state.turnBoundary : null,
       lastError: state.lastError,
       recovering: Boolean(state.recovering),
       historyUnavailable: state.historyUnavailable === true,
@@ -4842,7 +4900,14 @@ export function createPortal(options = {}) {
       return;
     }
     logAuth({ event: 'message', account: username, result: 'accepted', ip });
-    sendJson(res, 202, { ok: true, busy: true, threadId: thread.id });
+    sendJson(res, 202, {
+      ok: true,
+      busy: true,
+      threadId: thread.id,
+      turnId: typeof getThreadRuntime(username, thread.id).turnId === 'string'
+        ? getThreadRuntime(username, thread.id).turnId
+        : null,
+    });
   }
 
   async function handleMeNewSession(req, res, sess, ip) {
@@ -4979,6 +5044,8 @@ export function createPortal(options = {}) {
       draft,
       accountBusy: isAccountBusy(username),
       messages: state.messages,
+      turnId: typeof state.turnId === 'string' ? state.turnId : null,
+      turnBoundary: Number.isInteger(state.turnBoundary) ? state.turnBoundary : null,
       lastError: state.lastError,
       recovering: Boolean(state.recovering),
       historyUnavailable: state.historyUnavailable === true,
@@ -5057,7 +5124,14 @@ export function createPortal(options = {}) {
       return;
     }
     logAuth({ event: 'message', account: username, result: 'accepted', ip });
-    sendJson(res, 202, { ok: true, busy: true, threadId: thread.id });
+    sendJson(res, 202, {
+      ok: true,
+      busy: true,
+      threadId: thread.id,
+      turnId: typeof getThreadRuntime(username, thread.id).turnId === 'string'
+        ? getThreadRuntime(username, thread.id).turnId
+        : null,
+    });
   }
 
   async function handleMeThreadRename(req, res, sess, threadId, ip) {
@@ -5243,13 +5317,39 @@ export function createPortal(options = {}) {
       });
       return;
     }
-    const index = authed.account.threads.indexOf(thread);
-    if (index !== -1) authed.account.threads.splice(index, 1);
+    const account = authed.account;
+    const previousThreads = account.threads;
+    const previousHiddenThreads = account.hiddenThreads;
+    const previousUpdatedAt = account.updatedAt;
+    const previousMirror = account.opencodeSessionId;
+    const ts = new Date(now()).toISOString();
+    account.threads = (Array.isArray(previousThreads) ? previousThreads : []).filter(
+      (item) => !item || item.id !== thread.id,
+    );
+    account.hiddenThreads = Array.isArray(previousHiddenThreads)
+      ? previousHiddenThreads.slice()
+      : [];
+    thread.hiddenAt = ts;
+    account.hiddenThreads.push(thread);
+    account.updatedAt = ts;
+    syncLegacyMirror(account);
+    try {
+      saveAccounts();
+    } catch (err) {
+      account.threads = previousThreads;
+      if (previousHiddenThreads === undefined) delete account.hiddenThreads;
+      else account.hiddenThreads = previousHiddenThreads;
+      delete thread.hiddenAt;
+      account.updatedAt = previousUpdatedAt;
+      account.opencodeSessionId = previousMirror;
+      throw err;
+    }
+    // Supprimer une discussion la masque seulement : l'objet complet (dont
+    // opencodeSessionId) passe dans hiddenThreads, la session OpenCode et ses
+    // donnees sont conservees (ADR-0089) ; seuls runtime et caches locaux
+    // sont oublies apres la sauvegarde.
     dropThreadRuntime(username, thread.id);
-    authed.account.updatedAt = new Date(now()).toISOString();
-    syncLegacyMirror(authed.account);
-    saveAccounts();
-    deleteOpencodeSessionBestEffort(thread.opencodeSessionId);
+    forgetOpencodeSessionCaches(thread.opencodeSessionId);
     logAuth({ event: 'thread_delete', account: username, result: 'ok', ip });
     sendJson(res, 200, { ok: true });
   }
@@ -5270,7 +5370,6 @@ export function createPortal(options = {}) {
     const account = authed.account;
     const deleted = [];
     const errors = [];
-    const sessionIds = [];
     for (const id of checked.ids) {
       const thread = findThreadById(account, id);
       if (!thread) {
@@ -5284,31 +5383,47 @@ export function createPortal(options = {}) {
         });
         continue;
       }
-      if (typeof thread.opencodeSessionId === 'string' && thread.opencodeSessionId) {
-        sessionIds.push(thread.opencodeSessionId);
-      }
       deleted.push(id);
     }
     if (deleted.length > 0) {
       const deletedIds = new Set(deleted);
       const previousThreads = account.threads;
+      const previousHiddenThreads = account.hiddenThreads;
       const previousUpdatedAt = account.updatedAt;
       const previousMirror = account.opencodeSessionId;
+      const ts = new Date(now()).toISOString();
+      const removedThreads = (Array.isArray(previousThreads) ? previousThreads : []).filter(
+        (thread) => thread && deletedIds.has(thread.id),
+      );
       account.threads = (Array.isArray(previousThreads) ? previousThreads : []).filter(
         (thread) => !thread || !deletedIds.has(thread.id),
       );
-      account.updatedAt = new Date(now()).toISOString();
+      account.hiddenThreads = Array.isArray(previousHiddenThreads)
+        ? previousHiddenThreads.slice()
+        : [];
+      for (const thread of removedThreads) {
+        thread.hiddenAt = ts;
+        account.hiddenThreads.push(thread);
+      }
+      account.updatedAt = ts;
       syncLegacyMirror(account);
       try {
         saveAccounts();
       } catch (err) {
         account.threads = previousThreads;
+        if (previousHiddenThreads === undefined) delete account.hiddenThreads;
+        else account.hiddenThreads = previousHiddenThreads;
+        for (const thread of removedThreads) delete thread.hiddenAt;
         account.updatedAt = previousUpdatedAt;
         account.opencodeSessionId = previousMirror;
         throw err;
       }
       for (const id of deleted) dropThreadRuntime(username, id);
-      for (const sessionId of sessionIds) deleteOpencodeSessionBestEffort(sessionId);
+      // Aucune requete DELETE a OpenCode : on oublie seulement les caches
+      // locaux des sessions des discussions masquees (ADR-0089).
+      for (const thread of removedThreads) {
+        forgetOpencodeSessionCaches(thread.opencodeSessionId);
+      }
     }
     logAuth({
       event: 'thread_delete',
@@ -5459,12 +5574,7 @@ export function createPortal(options = {}) {
       }
       target.active = false;
       pendingBackupPlain.delete(target.username);
-      for (const thread of Array.isArray(target.threads) ? target.threads : []) {
-        if (!thread || typeof thread !== 'object') continue;
-        const dropped = thread.opencodeSessionId;
-        if (dropped) deleteOpencodeSessionBestEffort(dropped);
-        thread.opencodeSessionId = null;
-      }
+      clearAccountThreadSessions(target);
       syncLegacyMirror(target);
       invalidateAccount(target);
       const runtime = appStates.get(accountId);
@@ -5496,12 +5606,7 @@ export function createPortal(options = {}) {
         );
         return;
       }
-      for (const thread of Array.isArray(target.threads) ? target.threads : []) {
-        if (!thread || typeof thread !== 'object') continue;
-        const dropped = thread.opencodeSessionId;
-        if (dropped) deleteOpencodeSessionBestEffort(dropped);
-        thread.opencodeSessionId = null;
-      }
+      clearAccountThreadSessions(target);
       syncLegacyMirror(target);
       target.updatedAt = new Date(now()).toISOString();
       saveAccounts();
