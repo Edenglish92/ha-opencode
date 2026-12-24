@@ -1432,11 +1432,18 @@ if [ "$fail" -eq 0 ]; then
     and (.system | contains("relis le PNG avec"))
     and (.system | contains("existante et réelle"))
     and (.system | contains("image à créer ou imaginée demandée ⇒ génération"))
+    and (.system | contains("**Placement dans la réponse**"))
+    and (.system | contains("juste après le paragraphe ou la phrase qu'\''elle illustre"))
+    and (.system | contains("seule sur sa propre ligne entre deux paragraphes"))
+    and (.system | contains("jamais au milieu d'\''une phrase"))
+    and (.system | contains("jamais toutes en bloc à la fin"))
+    and (.system | contains("les images accompagnent les explications dans l'\''ordre où elles sont citées"))
+    and (.system | contains("à proximité de l'\''image ou en fin de réponse"))
     and ((.system | contains("au plus 2 appels")) | not)
     and ((.system | contains("max` 1 ou 2")) | not)
     and ((.system | contains("1 à 2 (défaut 2)")) | not)
     and ((.system | contains("jamais pour une question simple")) | not)' "$atelier" >/dev/null \
-    || err "atelier: consignes images web (schema, bornes, metadonnees, affichage /api/me/files) incompletes"
+    || err "atelier: consignes images web (schema, bornes, metadonnees, placement dans la reponse, affichage /api/me/files) incompletes"
   jq -e '.permissions[0] == {"action":"*","resource":"*","effect":"deny"}' "$atelier" >/dev/null \
     || err "atelier: deny global absent en tete"
   jq -e '[.permissions[] | select(.action == "shell" and .effect == "allow")] | length == 3' "$atelier" >/dev/null \

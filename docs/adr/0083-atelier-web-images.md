@@ -148,7 +148,7 @@ kept unchanged.
   in `opencode_vscode/family-portal/app.css:1106-1114`; CSP is unchanged,
   `img-src 'self' data:` (`family-portal.mjs:103-107`). Tests cover links,
   accepted local images, refused URLs and alt escaping
-  (`scripts/test-family-portal.mjs:5836-5926`).
+  (`scripts/test-family-portal.mjs:5845-5935`).
 - The `atelier` prompt documents the `image` schema, bounds, `IMAGES:` metadata
   and inline syntax: call `image` only when the user asks for an image/photo/
   illustration or asks to illustrate a document (never for a simple question),

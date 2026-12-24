@@ -752,7 +752,12 @@ place, object, work, news — or to illustrate a document with real images;
 sources Commons first then Openverse as a complement; the `image` query is
 subject keywords only, never a name, first name or personal data; PNG re-read
 and refusal, source/author/licence citation, inline
-`![description](/api/me/files/<nom-du-fichier>)` display), and a
+`![description](/api/me/files/<nom-du-fichier>)` display; **placement**: each
+image is placed **just after the paragraph or sentence it illustrates**, alone
+on its own line between two paragraphs, with a short caption — never
+mid-sentence, never all in a block at the end — the text stays fluid and
+images follow the order in which they are cited, credits (source page, author,
+licence) staying near the image or at the end of the answer), and a
 « Budget d'étapes (impératif) » section
 (`opencode_vscode/config/atelier-agent.json:190`): only the three wrappers are
 allowed in shell (never `magick`, `convert`, `identify`, `python3`, `ls`,
@@ -762,8 +767,9 @@ allowed in shell (never `magick`, `convert`, `identify`, `python3`, `ls`,
 `.atelier-web-request.json` without a `-2` suffix, no identical retry after an
 error or refusal, always finish with a text answer (even short), and one image
 read is usually enough.
-`scripts/check-writer-agents.sh:1394-1439` asserts `steps == 45` and the key
-substrings of those sections in the prompt.
+`scripts/check-writer-agents.sh:1386-1446` asserts `steps == 45` and the key
+substrings of those sections in the prompt (including the image placement
+clauses, ADR-0086).
 
 The three wrappers take **no argument** and read a JSON request in the current
 directory of the session (`.atelier-request.json`, `.atelier-image-request.json`
@@ -992,14 +998,17 @@ is ≤ 120 characters, has no leading dot, `..`, slash, backslash, query,
 fragment or control character, and ends with a gallery raster extension
 (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`) (`markdown.js:20-45`). Any other
 URL (`http(s)://`, `data:`, another path, `.svg`, `.html`, query string) stays
-literal text (`markdown.js:104-123`); the HTML is never interpreted. The node
+literal text (`markdown.js:104-123`); the HTML is never interpreted. A line
+holding only an image becomes its own paragraph block
+(`markdown.js:493-509`), so an image can be placed between any two paragraphs
+without a portal change (`markdown.js:104-123,545-555`; ADR-0086). The node
 is created with `createElement` as `<img class="markdown-image"
 loading="lazy">`, its `alt` is escaped plain text (`decodeAltText`,
 `markdown.js:48-52,545-555`), and the responsive style
 (`max-width: 100%; height: auto`) is in
 `opencode_vscode/family-portal/app.css:1106-1114`. CSP is unchanged, with
 `img-src 'self' data:` (`family-portal.mjs:103-107`). Tests:
-`scripts/test-family-portal.mjs:5836-5926`.
+`scripts/test-family-portal.mjs:5845-5935`.
 
 ### Image generation — `/etc/atelier-image.sh`
 

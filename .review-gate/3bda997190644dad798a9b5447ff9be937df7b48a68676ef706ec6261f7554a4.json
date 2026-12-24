@@ -1,0 +1,24 @@
+{
+  "verdict": "PASS",
+  "hash": "3bda997190644dad798a9b5447ff9be937df7b48a68676ef706ec6261f7554a4",
+  "session": "ses_d58533354ffeTdie8SBrRBZvj5",
+  "agent": "reviewer",
+  "created_at": "2026-12-24T10:51:39Z",
+  "findings": "Aucun défaut réel trouvé dans le delta (identique au diff complet) après vérification des références et du comportement :\n\n- `scripts/check-writer-agents.sh:1435-1441` : les sept clauses assertées correspondent exactement au nouveau texte de `opencode_vscode/config/atelier-agent.json:190` ; le bloc d'assertions images va bien de `:1417` à `:1446`.\n- `opencode_vscode_famille/DOCS.md:755-760,770-772,1001-1004` : les références recomputées pointent exactement sur les passages modifiés.\n- `markdown.js:493-509` et `:104-123,545-555` : le parseur transforme bien une ligne contenant seulement une image (encadrée par des lignes vides) en bloc paragraphe, et `![alt](url)` est analysé en ligne avec `img` créé via `createElement` — l'affirmation de l'ADR-0086 et du CHANGELOG est exacte.\n- `scripts/test-family-portal.mjs:5845-5935` : correspond au test d'image locale attendu.\n- Versions : `0.20.1` cohérente dans les trois `config.yaml`, `integrations/opencode_assist/manifest.json`, les quatre `CHANGELOG.md` (blobs identiques) et `docs/adr/0086` ; seul `opencode_vscode/config/atelier-agent.json` existe (aucune copie oubliée), conforme à la liste des risques.\n- Aucune régression par rapport aux risques acceptés (permissions, `steps`, wrappers inchangés).\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "0d548219abc12effd5f16aef2b42bc87b1fe6fb9",
+    "docs/adr/0083-atelier-web-images.md": "5051d3ae5a22a22999c940c673b2b713db701ae6",
+    "docs/adr/0086-atelier-image-placement.md": "369a93062b21a99dceb92367fa14e8c7a8f301fd",
+    "docs/adr/README.md": "bea07ab51b909dd90be25fbde3ba63dc090342d3",
+    "integrations/opencode_assist/manifest.json": "f004f20c087e661e9b07c53ed91e3015edf43ec8",
+    "opencode_vscode/CHANGELOG.md": "0d548219abc12effd5f16aef2b42bc87b1fe6fb9",
+    "opencode_vscode/config.yaml": "49119dee1c48bf5aa1e9586f857a3915b4be6134",
+    "opencode_vscode/config/atelier-agent.json": "4996448d4e60e86ee8e32067abcab5c5b4f16f64",
+    "opencode_vscode_famille/CHANGELOG.md": "0d548219abc12effd5f16aef2b42bc87b1fe6fb9",
+    "opencode_vscode_famille/DOCS.md": "0bce29b535b6ab17a4f55245f60991ce757f57c5",
+    "opencode_vscode_famille/config.yaml": "e9d7ebfa92d28668d41981bef02c7c8418346107",
+    "opencode_vscode_ro/CHANGELOG.md": "0d548219abc12effd5f16aef2b42bc87b1fe6fb9",
+    "opencode_vscode_ro/config.yaml": "95e269190d666a156d83d3e1fe5df555646291bb",
+    "scripts/check-writer-agents.sh": "49813b17180941606830169c7b5b73bf27befc0b"
+  }
+}
