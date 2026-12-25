@@ -124,13 +124,13 @@ Three coordinated changes, version 0.22.0:
    - **server-anchored turn boundary** (`opencode_vscode/family-portal.mjs`):
      at prompt acceptance the server saves the previous values, pushes the
      user message, then issues a unique `turnId` and sets `turnBoundary = index
-     of the pushed user message` (`:4234-4259`), restoring them on failure;
+     of the pushed user message` (`:4493-4518`), restoring them on failure;
      when history is replaced (end of turn, hydration/recovery) the boundary
      follows the **current turn's** user message through `setStateMessages` =
-     index of the last user message (`:3482-3497`, called at `:4166` and in
+     index of the last user message (`:3741-3756`, called at `:4425` and in
      the hydration branches); the state payloads carry `turnId` and
-     `turnBoundary` (`:4841-4842,5047-5048`), and the `202` response to a sent
-     message returns `turnId` (`:4907-4909,5131-5133`), which the client keeps
+     `turnBoundary` (`:5100-5101,5306-5307`), and the `202` response to a sent
+     message returns `turnId` (`:5166-5168,5390-5392`), which the client keeps
      in `awaitingContext` (`app.js:3763-3769`);
    - in `renderMessages`: every rendered assistant key is marked seen
      (history included); an assistant message is flagged only while
