@@ -150,7 +150,7 @@ exposure):
   route (`requireAdminPage` at `:5125`, route `:6944-6953`); members still
   get `403`, anonymous `303` to login; `/api/admin` remains `401/403`. No new
   public or member endpoint is added.
-- Tests (`scripts/test-family-portal.mjs:14774-15133`): pure parsing
+- Tests (`scripts/test-family-portal.mjs:14839-15198`): pure parsing
   (fields, negative/non-numeric coerced to 0, no title/content/model kept,
   missing tokens zeros), per-account aggregation (visible + hidden, dedup,
   disappeared session ignored, account without session, global total),
@@ -161,9 +161,9 @@ exposure):
   `500` → `/admin` still `200` with « indisponible », failure retried),
   cache/TTL/pagination (`limit=200`, `cursor=CUR1`, 60 s cache hit, refresh
   after expiry), admin POST error render without any « indisponible »
-  section (`:15030-15052`), short page with `cursor.next` still read,
+  section (`:15095-15117`), short page with `cursor.next` still read,
   global budget cutting a slow second page in time and cursor loop bounded
-  to 2 requests (`:15054-15133`). The fake OpenCode server handles
+  to 2 requests (`:15119-15198`). The fake OpenCode server handles
   `GET /api/session` (`sessionList`, `sessionListHandler`, gate/delay at
   `:218-238`, field `:113`). Suite 127 tests green.
 

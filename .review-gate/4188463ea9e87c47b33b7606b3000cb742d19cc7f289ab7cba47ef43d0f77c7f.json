@@ -1,0 +1,28 @@
+{
+  "verdict": "PASS",
+  "hash": "4188463ea9e87c47b33b7606b3000cb742d19cc7f289ab7cba47ef43d0f77c7f",
+  "session": "ses_d5317baadffeTGq9ETi6WuXF78",
+  "agent": "reviewer",
+  "created_at": "2026-12-25T11:16:25Z",
+  "findings": "Je n'ai examiné que le delta (`review-gate-delta.6ekEtT`) et le diff complet, sans parcourir le dépôt.\n\nAnalyse du delta :\n\n- Le seul changement de code exécutable est la réécriture du traçage de descripteurs dans `scripts/test-family-portal.mjs` (`installFdTrace`, `waitFor`, `markClosed`). La logique tient : le suivi par génération de fd via `trace.active` évite qu'une réutilisation du numéro masque une fuite (un fd non fermé ne peut pas être réattribué par l'OS), l'ouverture de `/dev/null` ne pollue pas `trace.records` (chemin hors des préfixes tracés), et la restauration des patches est bien faite dans `finally`. Aucun chemin de production n'est touché.\n- Les autres modifications sont des recalibrages de références de lignes (CHANGELOG, ADR 0088–0092, DOCS.md). Les décalages ne sont pas uniformes (+65 pour les tests 0.22.0/0.23.0/0.24.0, +98/+153/+199 ailleurs), ce qui est mathématiquement incompatible avec un simple « ancien état + 65 lignes » ; cela signale au plus que les anciennes références étaient périmées et que le delta les recalcule. Sans accès au fichier de test (hors périmètre), je ne peux pas démontrer qu'une valeur *nouvelle* est fausse : ce n'est donc pas un défaut réel prouvable, seulement une recalibration non vérifiable ici.\n- Aucune contradiction sur les versions (0.24.0 aligné sur les trois `config.yaml`, le manifeste et les quatre CHANGELOG) ni régression par rapport à la liste des risques acceptés.\n\nAucun défaut réel (logique, cas limite, permission, contradiction, version) démontrable n'a été trouvé dans le delta.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "de7c86b3f42cc83ab0382c807915bdc321f2ff3f",
+    "docs/adr/0088-atelier-lively-replies.md": "4c6866e918f874a17a95991049f9bfaad27ad224",
+    "docs/adr/0089-atelier-thread-delete-keeps-opencode-session.md": "e00caaad7e4d1b65054acb3c0b3da2b5d767424e",
+    "docs/adr/0090-atelier-admin-usage.md": "cb881e55349476a7920e16e2a36a1ca77773cf11",
+    "docs/adr/0091-atelier-admin-usage-chart.md": "fe5eed2f6173f62432fa94b74a391561d75994d2",
+    "docs/adr/0092-portal-admin-mobile-cards.md": "cc937b109bf82e9b9b611119c46a0af365dda758",
+    "docs/adr/README.md": "2005c2203d41aa2eb0f8d45d0bc0309b50b6108d",
+    "integrations/opencode_assist/manifest.json": "c80b62ba8ba44f52b32fefe560273e0c7293a0cb",
+    "opencode_vscode/CHANGELOG.md": "de7c86b3f42cc83ab0382c807915bdc321f2ff3f",
+    "opencode_vscode/config.yaml": "869893e2da70cf55973676ae8eead496a02570be",
+    "opencode_vscode/family-portal.mjs": "64c7f21ed75fb3ebe9b924760da3374ae0cfd1c8",
+    "opencode_vscode/family-portal/app.css": "4eca30109b225c60df889b2033b4fda0457dc9aa",
+    "opencode_vscode_famille/CHANGELOG.md": "de7c86b3f42cc83ab0382c807915bdc321f2ff3f",
+    "opencode_vscode_famille/DOCS.md": "1c668396d1ff4b16bc632f300c48c8a98a5a27fe",
+    "opencode_vscode_famille/config.yaml": "39dadd52cc077d693b76b2fae574f1cd564e2b56",
+    "opencode_vscode_ro/CHANGELOG.md": "de7c86b3f42cc83ab0382c807915bdc321f2ff3f",
+    "opencode_vscode_ro/config.yaml": "ba1ee82c8fa149cf574e763489a9e5263ad7e727",
+    "scripts/test-family-portal.mjs": "076bdcfa1259ec38da114fd07f10c360df3c0546"
+  }
+}

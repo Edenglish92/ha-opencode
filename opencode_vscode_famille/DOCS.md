@@ -603,11 +603,11 @@ follows the image pin (ADR-0037).
   (`opencode_vscode/family-portal/app.css:694-726`); 44 px mobile targets are
   kept for `.thread-select-label` and `.threads-selection button`
   (`:2653-2654,2672,2698`). Tests:
-  `scripts/test-family-portal.mjs:13092-13277` (HTTP route, persistence, cap),
-  `:13280-13377` (markup, CSS), `:13781-14082` (VM `initChat`
-  selection/modal/focus), `:14084-14179` (failed save keeps API, memory,
+  `scripts/test-family-portal.mjs:13190-13376` (HTTP route, persistence, cap),
+  `:13378-13475` (markup, CSS), `:13879-14180` (VM `initChat`
+  selection/modal/focus), `:14182-14277` (failed save keeps API, memory,
   `accounts.json` and hidden state intact, then retry hides) and
-  `:14618-14692` and `:14694-14768` (hiding keeps `hiddenThreads` and the
+  `:14683-14757` and `:14759-14833` (hiding keeps `hiddenThreads` and the
   OpenCode session; admin disable/reset purges visible and hidden sessions).
 - **Conversation and Markdown**: user bubbles render with `textContent`
   (`app.js:2642-2645`); assistant bubbles go through the local parser
@@ -780,7 +780,7 @@ follows the image pin (ADR-0037).
   change only structure/shadows/radii/decorative backgrounds/typography —
   never the text colour variables; glass surfaces are composited over
   `--bg` and the two decorative gradient colours in the AA test
-  (`scripts/test-family-portal.mjs:9216-9254`). The Design buttons form a
+  (`scripts/test-family-portal.mjs:9415-9453`). The Design buttons form a
   three-column grid (`app.css:404-407`) and `prefers-reduced-motion` (`:2824-2841`)
   neutralises the added transitions, including the `.msg-enter` arrival
   animation (`:2837`). The header « Thème » menu
@@ -1196,7 +1196,7 @@ loading="lazy">`, its `alt` is escaped plain text (`decodeAltText`,
 `opencode_vscode/family-portal/app.css:1203-1217` (hover transition and shadow
 at `:1214-1217`). CSP is unchanged, with
 `img-src 'self' data:` (`family-portal.mjs:132-136`). Tests:
-`scripts/test-family-portal.mjs:5884-5974`.
+`scripts/test-family-portal.mjs:5841-6072`.
 
 ### Image generation — `/etc/atelier-image.sh`
 
@@ -1431,9 +1431,9 @@ at `:1214-1217`). CSP is unchanged, with
   and SVG previews capped at 1 MiB, iframe keyboard relay and
   click/auxclick interception silently disabled if `contentDocument` is
   inaccessible, no browser/screen reader in the test suite; tests are
-  static/VM; the 0.14.5 tests span `scripts/test-family-portal.mjs:10260-11656`
-  and the 0.14.6 tests add 7 tests (2 route tests at `:2123-2292,2298-2453` and
-  5 UI tests at `:12023-13013`; suite of 108 tests, all green). ADR-0068,
+  static/VM; the 0.14.5 tests span `scripts/test-family-portal.mjs:10459-11855`
+  and the 0.14.6 tests add 7 tests (2 route tests at `:2221-2390,2396-2551` and
+  5 UI tests at `:12176-13166`; suite of 108 tests, all green). ADR-0068,
   ADR-0069.
 - Only regular files with extension `.pptx`, `.png`, `.svg`, `.html`, `.jpg`,
   `.jpeg`, `.webp` or `.gif` are listed; names ≤ 120 characters, no leading
@@ -1578,7 +1578,7 @@ Administrator-only pages (`family-portal.mjs:5125-5143`):
   `{available:false}` (no partial chart, never cached); a complete success is
   cached separately for 60 s (`usageSeriesCache`, `:2910`, `:3443-3445`,
   `:3546`). Same admin-only `/admin` route; no new endpoint.
-  Tests: `scripts/test-family-portal.mjs:15139-15925` (parsing, Paris day
+  Tests: `scripts/test-family-portal.mjs:15204-15990` (parsing, Paris day
   shift 23:30 UTC → next day, 30-day boundaries, visible+hidden+dedup+gone,
   incomplete assistant ignored, sum of 5 fields, SVG columns/segments/ratios/
   legend/escape/`<title>`/`<desc>`/empty state, HTTP pagination desc+cursor,
@@ -1610,15 +1610,15 @@ Administrator-only pages (`family-portal.mjs:5125-5143`):
   the table wrapper collapsing to height 0 in the flex column `main`.
   Desktop is unchanged (tables stay tables); measured Chromium 390×844 and
   1280×900 in ADR-0092. Tests:
-  `scripts/test-family-portal.mjs:15662-15777` (data-label coverage, ARIA
+  `scripts/test-family-portal.mjs:15727-15842` (data-label coverage, ARIA
   roles, thead preserved, CSS block rules, theme palette variables, chart
-  responsiveness), and `:15139-15925` for the chart/mobile suite plus the
+  responsiveness), and `:15204-15990` for the chart/mobile suite plus the
   17-account pattern and Y-axis scale tests.
-- **Usage tests (0.23.0/0.24.0)**: `scripts/test-family-portal.mjs:14774-15133`
+- **Usage tests (0.23.0/0.24.0)**: `scripts/test-family-portal.mjs:14839-15198`
   (parsing, aggregation visible+hidden+gone+no-session, admin-only access, no
   content leak, OpenCode failure, 60 s cache/TTL, cursor pagination, admin POST
-  error render without « indisponible » `:15030-15052`, short page with
-  `cursor.next`, global budget cut and cursor loop bounded `:15054-15133`).
+  error render without « indisponible » `:15095-15117`, short page with
+  `cursor.next`, global budget cut and cursor loop bounded `:15119-15198`).
 - `/admin/sessions` and `/admin/sessions/<compte>` — every account's discussion
   threads with stored titles (including manual renames) and activity, no rename
   control (`family-portal.mjs:2447-2510,6480-6518`).

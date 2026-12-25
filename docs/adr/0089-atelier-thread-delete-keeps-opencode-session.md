@@ -87,7 +87,7 @@ confirmation no longer says « Cette action est définitive. » but
 `:2097-2109`); the message is followed by the first five titles as before.
 
 Tests (`scripts/test-family-portal.mjs`, 0.22.0 tests at
-`:14618-14692` and `:14694-14768` plus adapted deletion tests): the single and batch routes
+`:14683-14757` and `:14759-14833` plus adapted deletion tests): the single and batch routes
 return `200`, hide the thread in `hiddenThreads` with its complete object,
 `opencodeSessionId` and `hiddenAt`, persist it in `accounts.json`, make the
 thread inaccessible (`404`), emit no `DELETE /api/session/…` (nor file

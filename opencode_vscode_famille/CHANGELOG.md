@@ -51,7 +51,7 @@
   partial chart, table stays, figure shows « Évolution indisponible » at
   `:2162`, nothing cached); success cached separately 60 s (`usageSeriesCache`
   `:2910`, `:3443-3445`, `:3546`). Tests
-  `scripts/test-family-portal.mjs:15139-15925`; ADR `docs/adr/0091-atelier-admin-usage-chart.md`.
+  `scripts/test-family-portal.mjs:15204-15990`; ADR `docs/adr/0091-atelier-admin-usage-chart.md`.
 - **Family portal: mobile cards for the admin tables (ADR-0092, amending
   ADR-0064, ADR-0069, ADR-0090)**: measured at 390×844 in Chromium on the real
   `/admin` HTML, `main` (652 px high) collapsed the first `.table-wrap`
@@ -78,7 +78,7 @@
   `scrollWidth` = `clientWidth` = 358, actions 332×44, chart figure 358×396
   with SVG 358×236 (`viewBox 0 0 380 250`), create form 358 wide, dark theme
   no overflow; desktop 1280 keeps `display: table` and SVG 560×368. Tests
-  `scripts/test-family-portal.mjs:15662-15777`; ADR
+  `scripts/test-family-portal.mjs:15727-15842`; ADR
   `docs/adr/0092-portal-admin-mobile-cards.md`.
 - `opencode_vscode_famille/DOCS.md` Administration section documents the
   chart, bounds, cache, degradation, privacy, mobile cards and explicit ARIA

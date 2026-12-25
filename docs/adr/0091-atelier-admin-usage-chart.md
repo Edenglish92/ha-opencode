@@ -171,7 +171,7 @@ with a bounded message read.**
   the existing admin-only `/admin` route (`:6944-6953`), no new endpoint.
   The mobile card layout is ADR-0092; measured at 390×844 the figure and SVG
   fit in 358 px (SVG 358×236, no horizontal scroll).
-- **Tests** (`scripts/test-family-portal.mjs:15139-15925`): fake OpenCode
+- **Tests** (`scripts/test-family-portal.mjs:15204-15990`): fake OpenCode
   message pagination (desc first page, `limit=200`, `type=assistant`, cursor
   page without `order`, short page not following its cursor, old message
   dropped), day/timezone (`23:30 UTC` → next Paris day, summer midnight),
@@ -246,6 +246,6 @@ options and `usageSeriesCache` (`:2878-2882`,`:2910`), restore
 `series` argument in `handleAdminPage` (`:6446-6477`), remove the chart CSS
 (`app.css:1696-1806`) and palette variables, revert the DOCS.md section
 « Évolution des tokens sur 30 jours », remove the 0.24.0 tests and the fake
-message cursor cases added in `scripts/test-family-portal.mjs:15139-15925`,
+message cursor cases added in `scripts/test-family-portal.mjs:15204-15990`,
 and delete this record with its line in `docs/adr/README.md`. Keep ADR-0090
 and its table; no data migration is needed (no stored state).

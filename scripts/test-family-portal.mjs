@@ -1886,123 +1886,188 @@ test('galerie par personne : membre limite a son dossier, admin tous les comptes
 
     // Le telechargement ouvre le dossier par descripteur puis le fichier une
     // seule fois (O_NOFOLLOW), verifie le descripteur par fstat, streame depuis
-    // ce descripteur et doit le fermer en fin de flux.
-    const waitFdClosed = async (fd) => {
-      for (let i = 0; i < 100; i += 1) {
-        try {
-          fs.fstatSync(fd);
-        } catch (err) {
-          if (err && err.code === 'EBADF') return true;
-          throw err;
+    // ce descripteur et doit le fermer en fin de flux. Le suivi compte les
+    // ouvertures/fermetures par generation de fd (closeSync et close async)
+    // pour ne pas dependre du numero de fd ni d'une fenetre de setImmediate.
+    const waitFor = (promise, message, timeoutMs = 2000) => {
+      let timer;
+      const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+      });
+      return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+    };
+    const installFdTrace = ({ streamFor = null } = {}) => {
+      const original = {
+        openSync: fs.openSync,
+        fstatSync: fs.fstatSync,
+        closeSync: fs.closeSync,
+        close: fs.close,
+        createReadStream: fs.createReadStream,
+      };
+      const trace = { records: [], active: new Map(), open: null, stream: null };
+      const markClosed = (fd) => {
+        const record = trace.active.get(fd);
+        if (!record) return;
+        trace.active.delete(fd);
+        record.closed = true;
+        record.resolveClosed();
+      };
+      const addRecord = (target, fd, flags) => {
+        let resolveClosed;
+        const closedPromise = new Promise((resolve) => {
+          resolveClosed = resolve;
+        });
+        const record = { target, fd, flags, closed: false, closedPromise, resolveClosed };
+        trace.records.push(record);
+        trace.active.set(fd, record);
+        return record;
+      };
+      fs.openSync = function (target, flags, ...args) {
+        const fd = original.openSync.call(fs, target, flags, ...args);
+        const targetStr = String(target);
+        if (
+          targetStr.startsWith(harness.atelierRoot) ||
+          targetStr.startsWith('/proc/self/fd/')
+        ) {
+          const record = addRecord(targetStr, fd, flags);
+          if (
+            streamFor &&
+            targetStr.endsWith(path.sep + streamFor) &&
+            typeof flags === 'number'
+          ) {
+            trace.open = record;
+          }
         }
-        await new Promise((resolve) => setImmediate(resolve));
-      }
-      return false;
+        return fd;
+      };
+      fs.fstatSync = function (fd, ...args) {
+        const stats = original.fstatSync.call(fs, fd, ...args);
+        if (trace.open && fd === trace.open.fd) {
+          trace.fstatFd = fd;
+          trace.fstatSize = stats.size;
+        }
+        return stats;
+      };
+      fs.closeSync = function (fd, ...args) {
+        markClosed(fd);
+        return original.closeSync.call(fs, fd, ...args);
+      };
+      fs.close = function (fd, ...args) {
+        markClosed(fd);
+        return original.close.call(fs, fd, ...args);
+      };
+      fs.createReadStream = function (target, options, ...args) {
+        const stream = original.createReadStream.call(fs, target, options, ...args);
+        if (
+          options &&
+          typeof options.fd === 'number' &&
+          trace.open &&
+          options.fd === trace.open.fd
+        ) {
+          let resolveClosed;
+          const closed = new Promise((resolve) => {
+            resolveClosed = resolve;
+          });
+          stream.once('close', () => {
+            markClosed(options.fd);
+            resolveClosed();
+          });
+          trace.stream = { fd: options.fd, autoClose: options.autoClose, closed };
+        }
+        return stream;
+      };
+      return {
+        trace,
+        restore() {
+          fs.openSync = original.openSync;
+          fs.fstatSync = original.fstatSync;
+          fs.closeSync = original.closeSync;
+          fs.close = original.close;
+          fs.createReadStream = original.createReadStream;
+        },
+      };
     };
-    const originalOpenSync = fs.openSync;
-    const originalFstatSync = fs.fstatSync;
-    const originalCloseSync = fs.closeSync;
-    const originalCreateReadStream = fs.createReadStream;
-    const trace = {
-      open: null,
-      fstatFd: null,
-      fstatSize: null,
-      stream: null,
-      opened: [],
-      closedSync: new Set(),
-    };
-    fs.openSync = function (target, flags, ...args) {
-      const fd = originalOpenSync.call(fs, target, flags, ...args);
-      const targetStr = String(target);
-      if (
-        targetStr.startsWith(harness.atelierRoot) ||
-        targetStr.startsWith('/proc/self/fd/')
-      ) {
-        trace.opened.push(fd);
-      }
-      if (targetStr.endsWith(path.sep + 'photo.png') && typeof flags === 'number') {
-        trace.open = { target: targetStr, flags, fd };
-      }
-      return fd;
-    };
-    fs.fstatSync = function (fd, ...args) {
-      const stats = originalFstatSync.call(fs, fd, ...args);
-      if (trace.open && fd === trace.open.fd) {
-        trace.fstatFd = fd;
-        trace.fstatSize = stats.size;
-      }
-      return stats;
-    };
-    fs.closeSync = function (fd, ...args) {
-      trace.closedSync.add(fd);
-      return originalCloseSync.call(fs, fd, ...args);
-    };
-    fs.createReadStream = function (target, options, ...args) {
-      const stream = originalCreateReadStream.call(fs, target, options, ...args);
-      if (
-        options &&
-        typeof options.fd === 'number' &&
-        trace.open &&
-        options.fd === trace.open.fd
-      ) {
-        trace.stream = { fd: options.fd, autoClose: options.autoClose };
-      }
-      return stream;
-    };
+    const downloadTracer = installFdTrace({ streamFor: 'photo.png' });
     let tracedDownload;
+    let reuseFd = null;
     try {
       tracedDownload = await lea.get('/api/me/files/photo.png');
+      assert.ok(downloadTracer.trace.stream, 'createReadStream sur le descripteur ouvert');
+      await waitFor(
+        downloadTracer.trace.stream.closed,
+        `flux non ferme apres 2 s (fd ${downloadTracer.trace.open && downloadTracer.trace.open.fd})`,
+      );
+      // Reutilise le plus petit fd libre apres la fermeture : le test ne doit
+      // pas dependre du numero de fd ni d'un fstatSync sur un fd nu.
+      reuseFd = fs.openSync('/dev/null', 'r');
+      assert.ok(
+        downloadTracer.trace.records.every((record) => record.closed),
+        'tous les fds traces sont fermes malgre la reutilisation du numero',
+      );
+      fs.closeSync(reuseFd);
+      reuseFd = null;
     } finally {
-      fs.openSync = originalOpenSync;
-      fs.fstatSync = originalFstatSync;
-      fs.closeSync = originalCloseSync;
-      fs.createReadStream = originalCreateReadStream;
+      if (reuseFd !== null) {
+        try {
+          fs.closeSync(reuseFd);
+        } catch {
+          /* ignore */
+        }
+      }
+      downloadTracer.restore();
     }
     assert.equal(tracedDownload.status, 200);
     assert.deepEqual(tracedDownload.bytes, files['photo.png']);
+    const trace = downloadTracer.trace;
     assert.ok(trace.open, 'openSync appele pour le telechargement');
     assert.ok(trace.open.flags & fs.constants.O_NOFOLLOW, 'O_NOFOLLOW utilise');
     assert.equal(trace.fstatFd, trace.open.fd, 'fstat sur le descripteur ouvert');
     assert.equal(trace.fstatSize, files['photo.png'].length);
-    assert.deepEqual(trace.stream, { fd: trace.open.fd, autoClose: true });
-    for (const fd of new Set(trace.opened)) {
-      assert.equal(await waitFdClosed(fd), true, `fd ${fd} ferme apres la reponse`);
+    assert.deepEqual(
+      trace.stream && { fd: trace.stream.fd, autoClose: trace.stream.autoClose },
+      { fd: trace.open.fd, autoClose: true },
+    );
+    assert.ok(trace.records.length > 0, 'ouvertures tracees');
+    for (const record of trace.records) {
+      await waitFor(
+        record.closedPromise,
+        `fd ${record.fd} non ferme (${record.target}) apres la reponse`,
+      );
     }
+    assert.equal(trace.open.closed, true, 'descripteur du fichier ferme');
 
     // La liste ferme aussi ses descripteurs (closeSync dans listAccountFiles et
     // pour les descripteurs de dossier).
-    const listTrace = { opened: [], closedSync: new Set() };
-    const originalOpenSync2 = fs.openSync;
-    const originalCloseSync2 = fs.closeSync;
-    fs.openSync = function (target, flags, ...args) {
-      const fd = originalOpenSync2.call(fs, target, flags, ...args);
-      const targetStr = String(target);
-      if (
-        targetStr.startsWith(harness.atelierRoot) ||
-        targetStr.startsWith('/proc/self/fd/')
-      ) {
-        listTrace.opened.push(fd);
-      }
-      return fd;
-    };
-    fs.closeSync = function (fd, ...args) {
-      listTrace.closedSync.add(fd);
-      return originalCloseSync2.call(fs, fd, ...args);
-    };
+    const listTracer = installFdTrace();
     let tracedList;
+    let listReuseFd = null;
     try {
       tracedList = await lea.get('/api/me/files');
+      listReuseFd = fs.openSync('/dev/null', 'r');
+      assert.ok(
+        listTracer.trace.records.every((record) => record.closed),
+        'tous les fds de la liste sont fermes malgre la reutilisation du numero',
+      );
+      fs.closeSync(listReuseFd);
+      listReuseFd = null;
     } finally {
-      fs.openSync = originalOpenSync2;
-      fs.closeSync = originalCloseSync2;
+      if (listReuseFd !== null) {
+        try {
+          fs.closeSync(listReuseFd);
+        } catch {
+          /* ignore */
+        }
+      }
+      listTracer.restore();
     }
     assert.equal(tracedList.status, 200);
-    assert.ok(listTrace.opened.length > 0, 'descripteurs ouverts pendant listAccountFiles');
-    for (const fd of listTrace.opened) {
-      assert.ok(listTrace.closedSync.has(fd), `fd ${fd} ferme par closeSync dans la liste`);
-    }
-    for (const fd of new Set(listTrace.opened)) {
-      assert.equal(await waitFdClosed(fd), true, `fd ${fd} ferme apres listAccountFiles`);
+    const listTrace = listTracer.trace;
+    assert.ok(listTrace.records.length > 0, 'descripteurs ouverts pendant listAccountFiles');
+    for (const record of listTrace.records) {
+      await waitFor(
+        record.closedPromise,
+        `fd ${record.fd} non ferme apres listAccountFiles (${record.target})`,
+      );
     }
 
     for (const name of ['note.html', 'logo.svg', 'deck.pptx']) {

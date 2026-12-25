@@ -155,7 +155,7 @@ Three coordinated changes, version 0.22.0:
      (`:2713-2747`), never the animation class; no `innerHTML`, no inline
      script.
 
-Tests (`scripts/test-family-portal.mjs:14218-14616`): markup/CSS checks
+Tests (`scripts/test-family-portal.mjs:14283-14681`): markup/CSS checks
 (enriched rules, `@keyframes msg-enter`, `.msg-enter` in the reduced-motion
 block, no external resource/`@import`, 44 px mobile targets) and a VM harness
 of `resetAssistantEnter`/`rememberAssistantEnter`/`renderMessages` proving:

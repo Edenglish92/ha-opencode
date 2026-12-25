@@ -116,7 +116,7 @@ desktop table layout unchanged.**
   Desktop (`> 859px`) keeps the table layout and the 40 px base actions from
   ADR-0064; the theme variables and `prefers-color-scheme`/`data-theme` dark
   palettes are unchanged (the cards use `--card`, `--border`, `--muted`).
-- Tests (`scripts/test-family-portal.mjs:15662-15777`): `/admin` HTML carries
+- Tests (`scripts/test-family-portal.mjs:15727-15842`): `/admin` HTML carries
   `admin-table-wrap`/`admin-table` on both tables, `data-label` on every
   body Comptes cell and every body/`tfoot` Usage cell, explicit ARIA roles
   on every admin table/cell (`role="table"`, `rowgroup`, `row`,
@@ -167,6 +167,6 @@ Remove the `admin-table`/`admin-table-wrap` classes and the `data-label`
 attributes from `family-portal.mjs` (`:2335-2355`,`:2379-2388`,`:2296-2299`,
 wrapper at `:2360`,`:2424`), delete the `@media (max-width: 859px)` block
 `app.css:2714-2822` and the comment/rule `main > .table-wrap` (`:1688-1693`),
-remove the 0.24.0 mobile test (`scripts/test-family-portal.mjs:15662-15777`)
+remove the 0.24.0 mobile test (`scripts/test-family-portal.mjs:15727-15842`)
 and delete this record with its line in `docs/adr/README.md`. No data
 migration; keep ADR-0090/0091 and the desktop styles intact.
