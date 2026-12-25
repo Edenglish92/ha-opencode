@@ -28,57 +28,57 @@ for usage statistics.
   `account.hiddenThreads` array (created when absent), keeping the **complete
   object** — `id`, `title`, `opencodeSessionId`, `createdAt`, `lastAt` (and
   `titleManual` when set) — and gaining `hiddenAt` (ISO timestamp);
-- `handleMeThreadDelete` (`:5557-5614`): saves the previous
-  `threads` / `hiddenThreads` / `updatedAt` / mirror (`:5579-5584`), filters
-  the thread out of the visible list (`:5585-5587`), pushes the same object
-  into `account.hiddenThreads` with `hiddenAt` (`:5588-5593`), calls
-  `syncLegacyMirror` (`:5594`) and saves once (`:5595-5596`); on save failure
+- `handleMeThreadDelete` (`:6098-6155`): saves the previous
+  `threads` / `hiddenThreads` / `updatedAt` / mirror (`:6120-6125`), filters
+  the thread out of the visible list (`:6126-6128`), pushes the same object
+  into `account.hiddenThreads` with `hiddenAt` (`:6129-6134`), calls
+  `syncLegacyMirror` (`:6135`) and saves once (`:6136-6137`); on save failure
   it restores the previous in-memory state (`threads`, `hiddenThreads`
-  including its absence, `hiddenAt`, `updatedAt`, mirror, `:5597-5605`) and
+  including its absence, `hiddenAt`, `updatedAt`, mirror, `:6138-6146`) and
   rethrows, so the route answers `500` with no persisted mutation; after
-  success it drops the thread runtime (`dropThreadRuntime`, `:5610`) and
-  forgets the local caches (`forgetOpencodeSessionCaches`, `:5611`), logs
-  `thread_delete` and answers `200 {ok:true}` (`:5612-5613`);
-- `handleMeThreadsDelete` (`:5616-5694`): same model for the batch —
-  `removedThreads` (`:5654-5656`), visible list filtered (`:5657-5659`),
-  objects moved into `account.hiddenThreads` with `hiddenAt` (`:5660-5666`),
-  single `saveAccounts()` (`:5669-5670`) with the same full rollback
-  (`:5671-5679`), then `dropThreadRuntime` (`:5680`) and
-  `forgetOpencodeSessionCaches` for each hidden thread (`:5683-5685`),
-  `logAuth('thread_delete')` (`:5687-5692`) and
-  `200 {ok:true, deleted, errors}` (`:5693`); per-entry unknown/busy errors
-  are unchanged (`:5634-5645`);
+  success it drops the thread runtime (`dropThreadRuntime`, `:6151`) and
+  forgets the local caches (`forgetOpencodeSessionCaches`, `:6152`), logs
+  `thread_delete` and answers `200 {ok:true}` (`:6153-6154`);
+- `handleMeThreadsDelete` (`:6157-6235`): same model for the batch —
+  `removedThreads` (`:6195-6197`), visible list filtered (`:6198-6200`),
+  objects moved into `account.hiddenThreads` with `hiddenAt` (`:6201-6207`),
+  single `saveAccounts()` (`:6210-6211`) with the same full rollback
+  (`:6212-6220`), then `dropThreadRuntime` (`:6221`) and
+  `forgetOpencodeSessionCaches` for each hidden thread (`:6224-6226`),
+  `logAuth('thread_delete')` (`:6228-6233`) and
+  `200 {ok:true, deleted, errors}` (`:6234`); per-entry unknown/busy errors
+  are unchanged (`:6175-6186`);
 - **no `DELETE /api/session/…`** is emitted by either route, and
   `deleteOpencodeSessionBestEffort` is not called; a new local helper
-  `forgetOpencodeSessionCaches` (`:3870-3875`) deletes only `activityCache`,
+  `forgetOpencodeSessionCaches` (`:4411-4416`) deletes only `activityCache`,
   `activityInFlight` and `draftAccumulators` for the session, and
-  `deleteOpencodeSessionBestEffort` (`:3877-3886`) now reuses it for its
+  `deleteOpencodeSessionBestEffort` (`:4418-4427`) now reuses it for its
   remaining, unchanged callers:
-  - `:4113` hydration `404`/`sessionGone` (session disappeared);
-  - `:4365` and `:4370` prompt `404`/`sessionGone` (recreation, then failure);
-  - `:4453` `runPromptTask` `gone` cleanup;
-  - `:5204` account `new-session` replacing the former session;
-  - `:5261` new-thread creation above the 20-thread cap;
-  - via `clearAccountThreadSessions` (`:3891-3906`), which walks **both**
+  - `:4654` hydration `404`/`sessionGone` (session disappeared);
+  - `:4906` and `:4911` prompt `404`/`sessionGone` (recreation, then failure);
+  - `:4994` `runPromptTask` `gone` cleanup;
+  - `:5745` account `new-session` replacing the former session;
+  - `:5802` new-thread creation above the 20-thread cap;
+  - via `clearAccountThreadSessions` (`:4432-4447`), which walks **both**
     `account.threads` and `account.hiddenThreads`, sets every
     `opencodeSessionId = null` and calls `deleteOpencodeSessionBestEffort`
-    (`:3901`): account disable (`:5836`) and admin reset/new-session
-    (`:5868`).
+    (`:4442`): account disable (`:6377`) and admin reset/new-session
+    (`:6409`).
 
-Visibility: `findThreadById` (`:3645-3649`), `latestThreadFor`
-(`:3635-3643`) and `sortedThreadsFor` only read `account.threads`. A hidden
+Visibility: `findThreadById` (`:4186-4190`), `latestThreadFor`
+(`:4176-4184`) and `sortedThreadsFor` only read `account.threads`. A hidden
 thread therefore appears neither in « Mes discussions », `GET /api/me/threads`
 nor the admin thread count (visible threads only), and its state, rename,
 message, attachment and delete routes answer `404` as for an unknown id. A
 hidden thread no longer counts toward `MAX_THREADS_PER_ACCOUNT = 20`
-(`:84`, checked on `account.threads` at `:5245,5260`): hiding it frees a
+(`:106`, checked on `account.threads` at `:5786,5801`): hiding it frees a
 visible slot while its object and session stay in `account.hiddenThreads`.
-`syncLegacyMirror` (`:3651-3655`) mirrors only the latest visible thread's
+`syncLegacyMirror` (`:4192-4196`) mirrors only the latest visible thread's
 session (or `null`), so no hidden session id is exposed through the legacy
 field. No file or directory of the account is touched; account disable and
 new-session admin actions keep their existing cleanup paths, now extended to
-hidden threads through `clearAccountThreadSessions` (`:3891-3906`, called at
-`:5836,5868`).
+hidden threads through `clearAccountThreadSessions` (`:4432-4447`, called at
+`:6377,6409`).
 
 UI text (`opencode_vscode/family-portal/app.js`): the thread deletion
 confirmation no longer says « Cette action est définitive. » but
@@ -87,7 +87,7 @@ confirmation no longer says « Cette action est définitive. » but
 `:2097-2109`); the message is followed by the first five titles as before.
 
 Tests (`scripts/test-family-portal.mjs`, 0.22.0 tests at
-`:14574-14648` and `:14650-14724` plus adapted deletion tests): the single and batch routes
+`:14683-14757` and `:14759-14833` plus adapted deletion tests): the single and batch routes
 return `200`, hide the thread in `hiddenThreads` with its complete object,
 `opencodeSessionId` and `hiddenAt`, persist it in `accounts.json`, make the
 thread inaccessible (`404`), emit no `DELETE /api/session/…` (nor file
