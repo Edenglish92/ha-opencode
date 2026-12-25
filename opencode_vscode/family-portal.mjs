@@ -59,6 +59,28 @@ export const DEFAULT_USAGE_TIMEOUT_MS = 4000;
 export const DEFAULT_USAGE_CACHE_MS = 60000;
 const USAGE_PAGE_LIMIT = 200;
 const USAGE_MAX_PAGES = 10;
+// Evolution 30 jours (ADR-0091) : messages assistant pagines (200 max par
+// page, filtre `type=assistant`, ordre desc), arret des qu'un message sort de
+// la fenetre ou que la page est incomplete. Budget propre et pages plafonnees
+// par session et au total ; toute lecture incomplete -> `{available:false}`.
+export const DEFAULT_USAGE_SERIES_TIMEOUT_MS = 6000;
+export const DEFAULT_ADMIN_USAGE_TOTAL_MS = 8000;
+export const USAGE_SERIES_DAYS = 30;
+const USAGE_SERIES_MESSAGE_LIMIT = 200;
+const USAGE_SERIES_MAX_PAGES_PER_SESSION = 8;
+const USAGE_SERIES_MAX_PAGES = 80;
+const USAGE_SERIES_TIME_ZONE = 'Europe/Paris';
+const USAGE_CHART_COLORS = 8;
+// Motifs SVG surimposes au-dela de 8 comptes : 8 couleurs x (1 aplat + 6
+// motifs) = 56 combinaisons uniques ; au-dela, le motif se repete.
+const USAGE_CHART_PATTERNS = [
+  '<path class="usage-chart-hatch" d="M0 6 L6 0"></path>',
+  '<path class="usage-chart-hatch" d="M0 6 L6 0 M0 0 L6 6"></path>',
+  '<circle class="usage-chart-hatch-dot" cx="3" cy="3" r="1.1"></circle>',
+  '<path class="usage-chart-hatch" d="M0 3 H6"></path>',
+  '<path class="usage-chart-hatch" d="M3 0 V6"></path>',
+  '<path class="usage-chart-hatch" d="M0 0 L6 6"></path>',
+];
 const MIN_PORT = 1024;
 const MAX_PORT = 65535;
 const RESERVED_USERNAMES = new Set(['__proto__', 'prototype', 'constructor']);
@@ -673,6 +695,180 @@ export function summarizeAccountUsage(accountsList, usageMap) {
   }
   total.total = opencodeTokensTotal(total.tokens);
   return { accounts: accountsUsage, total };
+}
+
+// --- Serie d'evolution 30 jours (ADR-0091) ---------------------------------
+// Jour calendaire local (Europe/Paris, meme mecanisme Intl que atelier-web)
+// et fenetre de 30 jours incluant aujourd'hui. Aucun contenu, titre, modele
+// ni cout n'est lu : seuls le type, `time.created` et les 5 compteurs.
+
+const usageDayFormatters = new Map();
+
+function usageDayFormatter(timeZone) {
+  let formatter = usageDayFormatters.get(timeZone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat('fr-FR', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
+    usageDayFormatters.set(timeZone, formatter);
+  }
+  return formatter;
+}
+
+export function usageDayKey(ms, timeZone = USAGE_SERIES_TIME_ZONE) {
+  if (!Number.isFinite(ms)) return null;
+  try {
+    const parts = usageDayFormatter(timeZone).formatToParts(new Date(ms));
+    const pick = (type) => (parts.find((part) => part.type === type) || {}).value;
+    const y = pick('year');
+    const m = pick('month');
+    const d = pick('day');
+    if (y && m && d) return `${y}-${m}-${d}`;
+  } catch {
+    /* repli ci-dessous */
+  }
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+function shiftDayKey(dateKey, deltaDays) {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const date = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  return date.toISOString().slice(0, 10);
+}
+
+// Les 30 jours calendaires locaux, du plus ancien (J-29) a aujourd'hui.
+export function usageWindowDays(nowMs, timeZone = USAGE_SERIES_TIME_ZONE) {
+  const today = usageDayKey(nowMs, timeZone) || new Date(nowMs).toISOString().slice(0, 10);
+  const days = [];
+  for (let i = USAGE_SERIES_DAYS - 1; i >= 0; i -= 1) {
+    days.push(shiftDayKey(today, -i));
+  }
+  return days;
+}
+
+// Premier instant (ms) du jour calendaire local `dateKey` : recherche
+// binaire sur la cle de jour, exacte aux changements d'heure.
+export function localDayStartMs(dateKey, timeZone = USAGE_SERIES_TIME_ZONE) {
+  if (typeof dateKey !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) return NaN;
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const base = Date.UTC(y, m - 1, d);
+  let lo = base - 16 * 3600 * 1000;
+  let hi = base + 16 * 3600 * 1000;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    const key = usageDayKey(mid, timeZone);
+    if (key === null || key < dateKey) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+// Message assistant complet uniquement : `finish` texte non vide et `tokens`
+// objet ; un message en cours (sans finish ni tokens) est ignore.
+export function parseOpencodeUsageMessage(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  const kind = entry.type ?? entry.role;
+  if (kind !== 'assistant') return null;
+  if (typeof entry.finish !== 'string' || entry.finish.length === 0) return null;
+  if (!entry.tokens || typeof entry.tokens !== 'object') return null;
+  const created = entry.time && typeof entry.time === 'object' ? entry.time.created : NaN;
+  if (typeof created !== 'number' || !Number.isFinite(created)) return null;
+  const tokens = entry.tokens;
+  const cache = tokens.cache && typeof tokens.cache === 'object' ? tokens.cache : {};
+  const parsed = {
+    input: nonNegativeCount(tokens.input),
+    output: nonNegativeCount(tokens.output),
+    reasoning: nonNegativeCount(tokens.reasoning),
+    cacheRead: nonNegativeCount(cache.read),
+    cacheWrite: nonNegativeCount(cache.write),
+  };
+  return { createdAt: created, tokens: parsed, total: opencodeTokensTotal(parsed) };
+}
+
+export function parseOpencodeSessionIndexEntry(entry) {
+  const parsed = parseOpencodeUsageSession(entry);
+  if (!parsed) return null;
+  const time = entry.time && typeof entry.time === 'object' ? entry.time : {};
+  const created =
+    typeof time.created === 'number' && Number.isFinite(time.created) ? time.created : 0;
+  const updated =
+    typeof time.updated === 'number' && Number.isFinite(time.updated) ? time.updated : 0;
+  return { id: parsed.id, tokens: parsed.tokens, time: { created, updated } };
+}
+
+// Agregation pure : comptes (visible + hidden, ids dedupliques), sessions
+// presentes dans l'index (disparue = ignoree), messages assistant complets ;
+// somme des 5 compteurs par jour local et par compte. Les messages anterieurs
+// a la fenetre ou posterieurs a aujourd'hui sont ignores.
+export function buildUsageSeries(
+  accountsList,
+  sessionEntries,
+  messagesBySession,
+  nowMs,
+  timeZone = USAGE_SERIES_TIME_ZONE,
+) {
+  const days = usageWindowDays(nowMs, timeZone);
+  const dayIndex = new Map(days.map((date, index) => [date, index]));
+  const startMs = localDayStartMs(days[0], timeZone);
+  const entries = sessionEntries instanceof Map ? sessionEntries : new Map();
+  const messages =
+    messagesBySession instanceof Map ? messagesBySession : new Map();
+  const usernames = [];
+  const seenUsers = new Set();
+  for (const account of Array.isArray(accountsList) ? accountsList : []) {
+    if (!account || typeof account.username !== 'string') continue;
+    if (seenUsers.has(account.username)) continue;
+    seenUsers.add(account.username);
+    usernames.push(account.username);
+  }
+  usernames.sort((a, b) => a.localeCompare(b));
+  const byDay = days.map(() => ({ byAccount: {}, total: 0 }));
+  const accountTotals = {};
+  for (const username of usernames) accountTotals[username] = 0;
+  const perSession = new Map();
+  for (const account of Array.isArray(accountsList) ? accountsList : []) {
+    if (!account || typeof account.username !== 'string') continue;
+    for (const id of accountOpencodeSessionIds(account)) {
+      const entry = entries.get(id);
+      if (!entry) continue; // session disparue / non listee : ignoree
+      const updated = entry.time && typeof entry.time.updated === 'number'
+        ? entry.time.updated
+        : 0;
+      if (!(updated >= startMs)) continue; // hors fenetre : ignoree
+      let dayTotals = perSession.get(id);
+      if (!dayTotals) {
+        dayTotals = new Array(days.length).fill(0);
+        for (const message of messages.get(id) || []) {
+          if (!message || typeof message !== 'object') continue;
+          if (!Number.isFinite(message.createdAt) || message.createdAt < startMs) continue;
+          const key = usageDayKey(message.createdAt, timeZone);
+          const index = dayIndex.get(key);
+          if (index === undefined) continue;
+          dayTotals[index] += nonNegativeCount(message.total);
+        }
+        perSession.set(id, dayTotals);
+      }
+      for (let index = 0; index < days.length; index += 1) {
+        const value = dayTotals[index];
+        if (value <= 0) continue;
+        byDay[index].byAccount[account.username] =
+          (byDay[index].byAccount[account.username] || 0) + value;
+        byDay[index].total += value;
+        accountTotals[account.username] += value;
+      }
+    }
+  }
+  const dayList = days.map((date, index) => ({
+    date,
+    byAccount: byDay[index].byAccount,
+    total: byDay[index].total,
+  }));
+  const total = dayList.reduce((sum, day) => sum + day.total, 0);
+  const maxDay = dayList.reduce((max, day) => Math.max(max, day.total), 0);
+  return { days: dayList, accounts: usernames, accountTotals, total, maxDay };
 }
 
 // --- Extraction des messages OpenCode (forme d'opencode_assist) ------------
@@ -1911,15 +2107,221 @@ function formatUsageNumber(value) {
   return String(nonNegativeCount(value)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
 }
 
-function renderAdminUsageSection(usage) {
+// Format court pour l'axe Y du graphique : 0, 950, 1,5 k, 12 k, 3,2 M.
+export function formatCompactTokens(value) {
+  const n = nonNegativeCount(value);
+  if (n < 1000) return String(n);
+  const trim = (v) => {
+    const digits = v >= 100 ? 0 : v >= 10 ? 1 : 2;
+    const [whole, frac] = v.toFixed(digits).split('.');
+    const trimmed = frac ? frac.replace(/0+$/, '') : '';
+    return trimmed ? `${whole},${trimmed}` : whole;
+  };
+  if (n < 1000000) return `${trim(n / 1000)} k`;
+  return `${trim(n / 1000000)} M`;
+}
+
+function usageChartAxisMax(max) {
+  // Echelle minimale 4 et pas entiers : les 5 libelles (0..max) sont
+  // strictement croissants et alignes sur les lignes de grille.
+  const min = 4;
+  if (!(max > min)) return min;
+  const exp = Math.floor(Math.log10(max));
+  const base = 10 ** exp;
+  const frac = max / base;
+  const nice = frac <= 1 ? 1 : frac <= 2 ? 2 : frac <= 5 ? 5 : 10;
+  let axis = nice * base;
+  if (axis < min) axis = min;
+  const step = axis / 4;
+  if (!Number.isInteger(step)) axis = Math.ceil(step) * 4;
+  return axis;
+}
+
+function formatDayShort(dateKey) {
+  const parts = String(dateKey || '').split('-');
+  return parts.length === 3 ? `${parts[2]}/${parts[1]}` : String(dateKey || '');
+}
+
+function formatDayFull(dateKey) {
+  const parts = String(dateKey || '').split('-');
+  return parts.length === 3 ? `${parts[2]}/${parts[1]}/${parts[0]}` : String(dateKey || '');
+}
+
+function roundChart(value) {
+  return Math.round(value * 100) / 100;
+}
+
+// Rendu SVG serveur du graphique d'evolution (aucune lib, aucun JS) :
+// barres empilees par jour (30 colonnes) et par compte, legende texte,
+// tableau textuel repliable, titres accessibles. Tout nom est echappe.
+export function renderAdminUsageChart(series) {
+  if (!series || typeof series !== 'object') return '';
+  if (!series.available || !series.series) {
+    return `<figure class="admin-usage-chart">
+<figcaption>Évolution des tokens sur 30 jours</figcaption>
+<p class="muted" role="status">Évolution indisponible (lecture des messages OpenCode incomplète ou en erreur).</p>
+</figure>`;
+  }
+  const data = series.series;
+  const days = Array.isArray(data.days) ? data.days : [];
+  const accounts = (Array.isArray(data.accounts) ? data.accounts : []).filter(
+    (name) =>
+      typeof name === 'string' &&
+      data.accountTotals &&
+      nonNegativeCount(data.accountTotals[name]) > 0,
+  );
+  const accountStyles = accounts.map((username, index) => {
+    const color = (index % USAGE_CHART_COLORS) + 1;
+    const cycle = Math.floor(index / USAGE_CHART_COLORS);
+    const patternKind = cycle === 0 ? 0 : ((cycle - 1) % USAGE_CHART_PATTERNS.length) + 1;
+    return { username, index, color, patternKind };
+  });
+  const usedPatternKinds = [
+    ...new Set(accountStyles.map((style) => style.patternKind).filter((kind) => kind > 0)),
+  ].sort((a, b) => a - b);
+  const range = days.length
+    ? `${formatDayFull(days[0].date)} – ${formatDayFull(days[days.length - 1].date)}`
+    : '';
+  const caption = `Évolution des tokens par jour et par compte — 30 derniers jours (${escapeHtml(range)})`;
+  if (!(data.total > 0)) {
+    return `<figure class="admin-usage-chart">
+<figcaption>${caption}</figcaption>
+<p class="muted" role="status">Aucune consommation de tokens sur les 30 derniers jours.</p>
+</figure>`;
+  }
+  const width = 380;
+  const height = 250;
+  const left = 44;
+  const right = 6;
+  const top = 10;
+  const bottom = 34;
+  const plotW = width - left - right;
+  const plotH = height - top - bottom;
+  const baseY = top + plotH;
+  const column = days.length > 0 ? plotW / days.length : plotW;
+  const barW = Math.max(2, column * 0.68);
+  const axisMax = usageChartAxisMax(data.maxDay || 0);
+  const ratio = axisMax > 0 ? plotH / axisMax : 0;
+  const gridParts = [];
+  for (let step = 0; step <= 4; step += 1) {
+    const tick = Math.round((axisMax * step) / 4);
+    const y = roundChart(baseY - tick * ratio);
+    gridParts.push(
+      `<line class="usage-chart-grid" x1="${left}" y1="${y}" x2="${left + plotW}" y2="${y}"></line>`,
+    );
+    gridParts.push(
+      `<text class="usage-chart-y-label" x="${left - 5}" y="${y}" text-anchor="end" dy="3">${escapeHtml(formatCompactTokens(tick))}</text>`,
+    );
+  }
+  const defs = usedPatternKinds.length
+    ? `<defs>${usedPatternKinds
+        .map(
+          (kind) =>
+            `<pattern id="usage-chart-p-${kind}" patternUnits="userSpaceOnUse" width="6" height="6">${USAGE_CHART_PATTERNS[kind - 1]}</pattern>`,
+        )
+        .join('')}</defs>`
+    : '';
+  const columnParts = days.map((day, dayIndex) => {
+    const x = roundChart(left + dayIndex * column + (column - barW) / 2);
+    const segments = [];
+    let cumulative = 0;
+    accountStyles.forEach((style) => {
+      const username = style.username;
+      const value = day && day.byAccount ? nonNegativeCount(day.byAccount[username]) : 0;
+      if (value <= 0) return;
+      const y = roundChart(baseY - (cumulative + value) * ratio);
+      const h = roundChart(value * ratio);
+      const color = `chart-c${style.color}`;
+      const patternAttr = style.patternKind
+        ? ` data-pattern="usage-chart-p-${style.patternKind}"`
+        : '';
+      const title = `${formatDayFull(day.date)} · ${username} : ${formatUsageNumber(value)} tokens`;
+      segments.push(
+        `<rect class="usage-chart-seg ${color}" data-account="${escapeHtml(username)}" data-date="${escapeHtml(day.date)}"${patternAttr} x="${x}" y="${y}" width="${roundChart(barW)}" height="${h}"><title>${escapeHtml(title)}</title></rect>`,
+      );
+      if (style.patternKind) {
+        segments.push(
+          `<rect class="usage-chart-hatch-overlay" data-account="${escapeHtml(username)}" data-date="${escapeHtml(day.date)}" data-pattern="usage-chart-p-${style.patternKind}" x="${x}" y="${y}" width="${roundChart(barW)}" height="${h}" fill="url(#usage-chart-p-${style.patternKind})"></rect>`,
+        );
+      }
+      cumulative += value;
+    });
+    return `<g class="usage-chart-day" data-date="${escapeHtml(day.date)}">${segments.join('')}</g>`;
+  });
+  const xIndexes = new Set();
+  for (let index = 0; index < days.length; index += 5) xIndexes.add(index);
+  if (days.length > 0) xIndexes.add(days.length - 1);
+  const xLabels = [...xIndexes]
+    .sort((a, b) => a - b)
+    .map((index) => {
+      const x = roundChart(left + index * column + column / 2);
+      return `<text class="usage-chart-x-label" x="${x}" y="${baseY + 15}" text-anchor="middle">${escapeHtml(formatDayShort(days[index].date))}</text>`;
+    })
+    .join('');
+  const svgTitle = `Évolution des tokens par jour et par compte du ${range}`;
+  const svgDesc = `Barres empilées par jour sur 30 jours, une couleur par compte${usedPatternKinds.length ? ' et un motif au-delà de huit comptes' : ''} (${accounts.join(', ') || 'aucun'}). Total ${formatUsageNumber(data.total)} tokens, maximum journalier ${formatUsageNumber(data.maxDay)} tokens.`;
+  const svg = `<svg class="admin-usage-svg" viewBox="0 0 ${width} ${height}" role="img" aria-labelledby="usage-chart-title usage-chart-desc">
+<title id="usage-chart-title">${escapeHtml(svgTitle)}</title>
+<desc id="usage-chart-desc">${escapeHtml(svgDesc)}</desc>
+${defs}
+${gridParts.join('\n')}
+<line class="usage-chart-axis" x1="${left}" y1="${top}" x2="${left}" y2="${baseY}"></line>
+<line class="usage-chart-axis" x1="${left}" y1="${baseY}" x2="${left + plotW}" y2="${baseY}"></line>
+${columnParts.join('\n')}
+${xLabels}
+</svg>`;
+  const legend = accountStyles.length
+    ? `<ul class="admin-chart-legend">${accountStyles
+        .map((style) => {
+          const color = `chart-c${style.color}`;
+          const total = data.accountTotals ? data.accountTotals[style.username] : 0;
+          const swatch = style.patternKind
+            ? `<span class="admin-chart-swatch admin-chart-swatch-pattern ${color}" aria-hidden="true"><svg viewBox="0 0 10 10" aria-hidden="true" focusable="false"><defs><pattern id="usage-chart-legend-p-${style.index}" patternUnits="userSpaceOnUse" width="6" height="6">${USAGE_CHART_PATTERNS[style.patternKind - 1]}</pattern></defs><rect width="10" height="10" fill="url(#usage-chart-legend-p-${style.index})"></rect></svg></span>`
+            : `<span class="admin-chart-swatch ${color}" aria-hidden="true"></span>`;
+          const patternAttr = style.patternKind
+            ? ` data-pattern="usage-chart-p-${style.patternKind}"`
+            : '';
+          return `<li data-account="${escapeHtml(style.username)}"${patternAttr}>${swatch}<span>${escapeHtml(style.username)} <span class="muted">(${formatUsageNumber(total)} tokens)</span></span></li>`;
+        })
+        .join('')}</ul>`
+    : '';
+  const headerCells = `<th scope="col" role="columnheader">Date</th>${accounts
+    .map((username) => `<th scope="col" role="columnheader">${escapeHtml(username)}</th>`)
+    .join('')}<th scope="col" role="columnheader">Total</th>`;
+  const dataRows = days
+    .map((day) => {
+      const cells = accounts
+        .map(
+          (username) =>
+            `<td role="cell" data-label="${escapeHtml(username)}">${formatUsageNumber(day.byAccount ? day.byAccount[username] : 0)}</td>`,
+        )
+        .join('');
+      return `<tr role="row"><th scope="row" role="rowheader" data-label="Date">${escapeHtml(formatDayFull(day.date))}</th>${cells}<td role="cell" data-label="Total">${formatUsageNumber(day.total)}</td></tr>`;
+    })
+    .join('\n');
+  const details = `<details class="admin-chart-data"><summary>Voir les données du graphique (tableau)</summary><div class="table-wrap admin-table-wrap"><table class="admin-table admin-chart-table" role="table" aria-label="Données du graphique d'évolution des tokens">
+<thead role="rowgroup"><tr role="row">${headerCells}</tr></thead>
+<tbody role="rowgroup">${dataRows}</tbody>
+</table></div></details>`;
+  return `<figure class="admin-usage-chart">
+<figcaption>${caption}</figcaption>
+${svg}
+${legend}
+${details}
+</figure>`;
+}
+
+function renderAdminUsageSection(usage, series = null) {
   // `usage` absent (rendus d'erreur des POST admin, qui n'appellent pas
   // fetchOpencodeUsage) : aucune section, pas de faux diagnostic de panne.
   if (!usage || typeof usage !== 'object') return '';
   const heading = `<h2 id="admin-usage-title">Usage par compte</h2>`;
+  const chartHtml = renderAdminUsageChart(series);
   if (!usage.available || !usage.summary) {
     return `<section class="admin-usage" aria-labelledby="admin-usage-title">
 ${heading}
 <p class="muted" role="status">Usage OpenCode indisponible (serveur injoignable ou réponse invalide).</p>
+${chartHtml}
 </section>`;
   }
   const summary = usage.summary;
@@ -1929,42 +2331,43 @@ ${heading}
       const entry = summary.accounts[username];
       const u = escapeHtml(username);
       const t = entry.tokens;
-      return `<tr class="admin-usage-row" data-account="${u}">
-<th scope="row">${u}</th>
-<td>${formatUsageNumber(entry.sessions)}</td>
-<td>${formatUsageNumber(t.input)}</td>
-<td>${formatUsageNumber(t.output)}</td>
-<td>${formatUsageNumber(t.reasoning)}</td>
-<td>${formatUsageNumber(t.cacheRead)}</td>
-<td>${formatUsageNumber(t.cacheWrite)}</td>
-<td>${formatUsageNumber(entry.total)}</td>
+      return `<tr class="admin-usage-row" data-account="${u}" role="row">
+<th scope="row" role="rowheader" data-label="Compte">${u}</th>
+<td role="cell" data-label="Sessions">${formatUsageNumber(entry.sessions)}</td>
+<td role="cell" data-label="Entrée">${formatUsageNumber(t.input)}</td>
+<td role="cell" data-label="Sortie">${formatUsageNumber(t.output)}</td>
+<td role="cell" data-label="Raisonnement">${formatUsageNumber(t.reasoning)}</td>
+<td role="cell" data-label="Cache lu">${formatUsageNumber(t.cacheRead)}</td>
+<td role="cell" data-label="Cache écrit">${formatUsageNumber(t.cacheWrite)}</td>
+<td role="cell" data-label="Total">${formatUsageNumber(entry.total)}</td>
 </tr>`;
     })
     .join('\n');
   const t = summary.total.tokens;
-  const totalRow = `<tr class="admin-usage-total">
-<th scope="row">Total</th>
-<td>${formatUsageNumber(summary.total.sessions)}</td>
-<td>${formatUsageNumber(t.input)}</td>
-<td>${formatUsageNumber(t.output)}</td>
-<td>${formatUsageNumber(t.reasoning)}</td>
-<td>${formatUsageNumber(t.cacheRead)}</td>
-<td>${formatUsageNumber(t.cacheWrite)}</td>
-<td>${formatUsageNumber(summary.total.total)}</td>
+  const totalRow = `<tr class="admin-usage-total" role="row">
+<th scope="row" role="rowheader" data-label="Compte">Total</th>
+<td role="cell" data-label="Sessions">${formatUsageNumber(summary.total.sessions)}</td>
+<td role="cell" data-label="Entrée">${formatUsageNumber(t.input)}</td>
+<td role="cell" data-label="Sortie">${formatUsageNumber(t.output)}</td>
+<td role="cell" data-label="Raisonnement">${formatUsageNumber(t.reasoning)}</td>
+<td role="cell" data-label="Cache lu">${formatUsageNumber(t.cacheRead)}</td>
+<td role="cell" data-label="Cache écrit">${formatUsageNumber(t.cacheWrite)}</td>
+<td role="cell" data-label="Total">${formatUsageNumber(summary.total.total)}</td>
 </tr>`;
   return `<section class="admin-usage" aria-labelledby="admin-usage-title">
 ${heading}
 <p class="muted">Sessions OpenCode et tokens consommés, cumulés depuis la création de chaque session (fils visibles et masqués).</p>
-<div class="table-wrap"><table>
+<div class="table-wrap admin-table-wrap"><table class="admin-table" role="table">
 <caption class="muted">Compteurs de tokens déclarés par l'API OpenCode, aucun contenu de message.</caption>
-<thead><tr><th scope="col">Compte</th><th scope="col">Sessions</th><th scope="col">Entrée</th><th scope="col">Sortie</th><th scope="col">Raisonnement</th><th scope="col">Cache lu</th><th scope="col">Cache écrit</th><th scope="col">Total</th></tr></thead>
-<tbody>${rows}</tbody>
-<tfoot>${totalRow}</tfoot>
+<thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Compte</th><th scope="col" role="columnheader">Sessions</th><th scope="col" role="columnheader">Entrée</th><th scope="col" role="columnheader">Sortie</th><th scope="col" role="columnheader">Raisonnement</th><th scope="col" role="columnheader">Cache lu</th><th scope="col" role="columnheader">Cache écrit</th><th scope="col" role="columnheader">Total</th></tr></thead>
+<tbody role="rowgroup">${rows}</tbody>
+<tfoot role="rowgroup">${totalRow}</tfoot>
 </table></div>
+${chartHtml}
 </section>`;
 }
 
-function renderAdminPage({ account, csrf, accounts, notice = '', error = '', usage = null }) {
+function renderAdminPage({ account, csrf, accounts, notice = '', error = '', usage = null, series = null }) {
   const list = Object.values(accounts).sort((a, b) => a.username.localeCompare(b.username));
   const rows = list
     .map((item) => {
@@ -1972,13 +2375,13 @@ function renderAdminPage({ account, csrf, accounts, notice = '', error = '', usa
       const mfa = item.totp && item.totp.confirmed ? 'inscrit' : 'non inscrit';
       const state = item.active ? 'actif' : 'désactivé';
       const threadCount = Array.isArray(item.threads) ? item.threads.length : 0;
-      return `<tr>
-<td><strong>${u}</strong><br><span class="muted">${escapeHtml(item.displayName || '')}</span></td>
-<td>${escapeHtml(item.role)}</td>
-<td>${state}</td>
-<td>TOTP ${mfa}</td>
-<td>${threadCount}</td>
-<td class="actions">
+      return `<tr role="row">
+<td role="cell" data-label="Compte"><strong>${u}</strong><br><span class="muted">${escapeHtml(item.displayName || '')}</span></td>
+<td role="cell" data-label="Rôle">${escapeHtml(item.role)}</td>
+<td role="cell" data-label="État">${state}</td>
+<td role="cell" data-label="MFA">TOTP ${mfa}</td>
+<td role="cell" data-label="Discussions">${threadCount}</td>
+<td class="actions" data-label="Actions" role="cell">
 <form method="post" action="/admin/accounts/${u}/reset-password" class="action">
 <input type="hidden" name="_csrf" value="${escapeHtml(csrf)}">
 <input type="password" name="password" minlength="${MIN_MEMBER_PASSWORD}" maxlength="${MAX_PASSWORD_CHARS}" placeholder="Nouveau mot de passe (12+)" required aria-label="Nouveau mot de passe pour ${u}">
@@ -2007,7 +2410,7 @@ function renderAdminPage({ account, csrf, accounts, notice = '', error = '', usa
   const errorHtml = error
     ? `<p class="error" role="alert">${escapeHtml(error)}</p>`
     : '';
-  const usageHtml = renderAdminUsageSection(usage);
+  const usageHtml = renderAdminUsageSection(usage, series);
   return layout({
     title: 'Administration',
     csrf,
@@ -2018,9 +2421,10 @@ ${noticeHtml}
 ${errorHtml}
 <p><a href="/admin/sessions">Voir les sessions OpenCode</a></p>
 <h2>Comptes</h2>
-<div class="table-wrap"><table>
-<thead><tr><th>Compte</th><th>Rôle</th><th>État</th><th>MFA</th><th>Discussions</th><th>Actions</th></tr></thead>
-<tbody>${rows}</tbody>
+<div class="table-wrap admin-table-wrap"><table class="admin-table" role="table">
+<caption class="muted">Comptes du portail familial et actions d'administration.</caption>
+<thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Compte</th><th scope="col" role="columnheader">Rôle</th><th scope="col" role="columnheader">État</th><th scope="col" role="columnheader">MFA</th><th scope="col" role="columnheader">Discussions</th><th scope="col" role="columnheader">Actions</th></tr></thead>
+<tbody role="rowgroup">${rows}</tbody>
 </table></div>
 ${usageHtml}
 <h2>Créer un compte membre</h2>
@@ -2471,6 +2875,11 @@ export function createPortal(options = {}) {
   const opencodeRequestTimeoutMs = isPositiveInt(options.requestTimeoutMs, 15000);
   const usageTimeoutMs = isPositiveInt(options.usageTimeoutMs, DEFAULT_USAGE_TIMEOUT_MS);
   const usageCacheMs = isPositiveInt(options.usageCacheMs, DEFAULT_USAGE_CACHE_MS);
+  const usageSeriesTimeoutMs = isPositiveInt(
+    options.usageSeriesTimeoutMs,
+    DEFAULT_USAGE_SERIES_TIMEOUT_MS,
+  );
+  const adminUsageTotalMs = isPositiveInt(options.adminUsageTotalMs, DEFAULT_ADMIN_USAGE_TOTAL_MS);
   const uploadBodyTimeoutMs = isPositiveInt(options.uploadBodyTimeoutMs, UPLOAD_BODY_TIMEOUT_MS);
   const qrencodeCommand =
     typeof options.qrencodeCommand === 'string' && options.qrencodeCommand
@@ -2494,8 +2903,11 @@ export function createPortal(options = {}) {
   const activityCache = new Map();
   const activityInFlight = new Map();
   const draftAccumulators = new Map();
-  // Cache memoire unique (TTL) de l'usage OpenCode par session (ADR-0090).
+  // Cache memoire unique (TTL) de l'usage OpenCode par session (ADR-0090),
+  // index partage avec la serie d'evolution (ADR-0091) ; cache separe pour la
+  // serie elle-meme (succes complet seulement).
   let usageCache = null;
+  let usageSeriesCache = null;
   let server = null;
   let actualPort = configuredPort;
 
@@ -2954,24 +3366,25 @@ export function createPortal(options = {}) {
   // Usage par compte (ADR-0090) : `GET /api/session` pagine (200 par page,
   // 10 pages max = 2000 sessions, arret sur `!cursor.next` ou page vide, pas
   // sur la taille de page) donne les compteurs de toutes les sessions ; on ne
-  // garde que id + tokens. Budget GLOBAL `usageTimeoutMs` partage entre les
+  // garde que id, tokens et `time` (created/updated, necessaires a la serie
+  // 30 jours ADR-0091). Budget GLOBAL `usageTimeoutMs` partage entre les
   // pages (deadline, timeout par requete = temps restant). Toute pagination
   // incomplete (erreur, timeout, reponse invalide, boucle de curseur, 10 pages
   // avec suite) retourne `{available:false}` : pas de resultat partiel
   // silencieux, aucun contenu, aucune exception vers la page, rien en cache.
-  async function fetchOpencodeUsage() {
+  async function fetchOpencodeSessionIndex() {
     const current = now();
     if (usageCache && current - usageCache.at < usageCacheMs) {
-      return { available: true, sessions: usageCache.sessions };
+      return { available: true, entries: usageCache.entries };
     }
-    const sessions = new Map();
+    const entries = new Map();
     const deadline = Date.now() + usageTimeoutMs;
     const seenCursors = new Set();
     let cursor = '';
     try {
       for (let page = 0; page < USAGE_MAX_PAGES; page += 1) {
         const remaining = deadline - Date.now();
-        if (remaining <= 0) return { available: false, sessions: null };
+        if (remaining <= 0) return { available: false, entries: null };
         const params = new URLSearchParams();
         params.set('limit', String(USAGE_PAGE_LIMIT));
         if (cursor) params.set('cursor', cursor);
@@ -2985,25 +3398,153 @@ export function createPortal(options = {}) {
               ? payload
               : null;
         if (!list) throw new OpencodeError('http', 'Reponse usage OpenCode invalide.');
-        for (const entry of extractOpencodeUsageSessions(payload)) {
-          sessions.set(entry.id, entry.tokens);
+        for (const raw of list) {
+          const entry = parseOpencodeSessionIndexEntry(raw);
+          if (entry) entries.set(entry.id, entry);
         }
         const next =
           payload && payload.cursor && typeof payload.cursor.next === 'string'
             ? payload.cursor.next
             : '';
         if (!next || list.length === 0) {
-          usageCache = { at: now(), sessions };
-          return { available: true, sessions };
+          usageCache = { at: now(), entries };
+          return { available: true, entries };
         }
         if (seenCursors.has(next)) break; // boucle de curseur : bornee, incomplete
         seenCursors.add(next);
         cursor = next;
       }
     } catch {
-      return { available: false, sessions: null };
+      return { available: false, entries: null };
     }
-    return { available: false, sessions: null };
+    return { available: false, entries: null };
+  }
+
+  async function fetchOpencodeUsage() {
+    const index = await fetchOpencodeSessionIndex();
+    if (!index.available) return { available: false, sessions: null };
+    const sessions = new Map();
+    for (const [id, entry] of index.entries) sessions.set(id, entry.tokens);
+    return { available: true, sessions };
+  }
+
+  // Serie d'evolution 30 jours (ADR-0091) : pour les seules sessions
+  // rattachees a un compte (visible + masque, dedupliquees) et dont
+  // `time.updated >= debutFenetre`, lit les messages `type=assistant` en ordre
+  // desc (200 max par page, maximum 8 pages par session et 80 pages au total)
+  // et s'arrete des qu'un message sort de la fenetre ou que la page est
+  // incomplete. Aucun contenu/titre/modele/cout n'est conserve (le parseur ne
+  // retient que type, time.created et les 5 compteurs). Toute lecture
+  // incomplete (erreur, timeout, reponse invalide, curseur en boucle, plafond
+  // de pages, budget epuise) retourne `{available:false}` : pas de trace
+  // partiel trompeur, rien en cache. Succes complet mis en cache TTL.
+  async function fetchOpencodeUsageSeries(accountsList, budgetMs) {
+    const current = now();
+    if (usageSeriesCache && current - usageSeriesCache.at < usageCacheMs) {
+      return { available: true, series: usageSeriesCache.series };
+    }
+    const index = await fetchOpencodeSessionIndex();
+    if (!index.available) return { available: false, series: null };
+    const days = usageWindowDays(current, USAGE_SERIES_TIME_ZONE);
+    const startMs = localDayStartMs(days[0], USAGE_SERIES_TIME_ZONE);
+    const candidateIds = new Set();
+    for (const account of Array.isArray(accountsList) ? accountsList : []) {
+      for (const id of accountOpencodeSessionIds(account)) {
+        const entry = index.entries.get(id);
+        if (!entry) continue; // session disparue / non listee : ignoree
+        const updated = entry.time && typeof entry.time.updated === 'number'
+          ? entry.time.updated
+          : 0;
+        if (!(updated >= startMs)) continue; // hors fenetre : ignoree
+        candidateIds.add(id);
+      }
+    }
+    const ids = [...candidateIds].sort();
+    const budget = Number.isFinite(budgetMs) ? budgetMs : usageSeriesTimeoutMs;
+    const timeout = Math.max(0, Math.min(usageSeriesTimeoutMs, budget));
+    if (ids.length > 0 && timeout <= 0) return { available: false, series: null };
+    const deadline = Date.now() + timeout;
+    let globalPages = 0;
+    const messagesBySession = new Map();
+    try {
+      for (const id of ids) {
+        const collected = [];
+        let cursor = '';
+        let pages = 0;
+        let done = false;
+        const seenCursors = new Set();
+        while (!done) {
+          if (pages >= USAGE_SERIES_MAX_PAGES_PER_SESSION) {
+            return { available: false, series: null };
+          }
+          if (globalPages >= USAGE_SERIES_MAX_PAGES) {
+            return { available: false, series: null };
+          }
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) return { available: false, series: null };
+          const params = new URLSearchParams();
+          params.set('limit', String(USAGE_SERIES_MESSAGE_LIMIT));
+          params.set('type', 'assistant');
+          if (cursor) params.set('cursor', cursor);
+          else params.set('order', 'desc');
+          const payload = await opencodeRequest(
+            'GET',
+            `/api/session/${encodeURIComponent(id)}/message?${params.toString()}`,
+            {
+              timeoutMs: Math.max(1, Math.min(opencodeRequestTimeoutMs, remaining)),
+            },
+          );
+          const list =
+            payload && Array.isArray(payload.data)
+              ? payload.data
+              : Array.isArray(payload)
+                ? payload
+                : null;
+          if (!list) throw new OpencodeError('http', 'Reponse messages OpenCode invalide.');
+          globalPages += 1;
+          pages += 1;
+          let pageOldest = Infinity;
+          for (const raw of list) {
+            if (raw && raw.time && typeof raw.time.created === 'number') {
+              if (Number.isFinite(raw.time.created) && raw.time.created < pageOldest) {
+                pageOldest = raw.time.created;
+              }
+            }
+            const parsed = parseOpencodeUsageMessage(raw);
+            if (!parsed) continue;
+            if (parsed.createdAt >= startMs) collected.push(parsed);
+          }
+          const next =
+            payload && payload.cursor && typeof payload.cursor.next === 'string'
+              ? payload.cursor.next
+              : '';
+          if (
+            list.length === 0 ||
+            pageOldest < startMs ||
+            list.length < USAGE_SERIES_MESSAGE_LIMIT ||
+            !next
+          ) {
+            done = true;
+            break;
+          }
+          if (seenCursors.has(next)) return { available: false, series: null };
+          seenCursors.add(next);
+          cursor = next;
+        }
+        messagesBySession.set(id, collected);
+      }
+    } catch {
+      return { available: false, series: null };
+    }
+    const series = buildUsageSeries(
+      accountsList,
+      index.entries,
+      messagesBySession,
+      current,
+      USAGE_SERIES_TIME_ZONE,
+    );
+    usageSeriesCache = { at: now(), series };
+    return { available: true, series };
   }
 
   function ensureAccountDir(username) {
@@ -5902,13 +6443,26 @@ export function createPortal(options = {}) {
       typeof okCode === 'string' && Object.hasOwn(ADMIN_NOTICES, okCode)
         ? ADMIN_NOTICES[okCode]
         : '';
+    // Budget total partage entre le tableau d'usage (liste des sessions) et
+    // la serie 30 jours : la seconde ne recoit que le temps restant
+    // (DEFAULT_ADMIN_USAGE_TOTAL_MS, ADR-0091).
+    const startedAt = Date.now();
+    const ownership = Object.values(accounts);
     const usageResult = await fetchOpencodeUsage();
     const usage = usageResult.available
       ? {
           available: true,
-          summary: summarizeAccountUsage(Object.values(accounts), usageResult.sessions),
+          summary: summarizeAccountUsage(ownership, usageResult.sessions),
         }
       : { available: false, summary: null };
+    const elapsed = Date.now() - startedAt;
+    const seriesBudget = Math.max(0, adminUsageTotalMs - elapsed);
+    const seriesResult = usageResult.available
+      ? await fetchOpencodeUsageSeries(ownership, seriesBudget)
+      : { available: false, series: null };
+    const series = seriesResult.available
+      ? { available: true, series: seriesResult.series }
+      : { available: false, series: null };
     sendHtml(
       res,
       200,
@@ -5918,6 +6472,7 @@ export function createPortal(options = {}) {
         accounts,
         notice,
         usage,
+        series,
       }),
     );
   }

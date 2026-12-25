@@ -1,5 +1,93 @@
 # Changelog
 
+## 0.24.0
+
+- **Atelier admin: 30-day token evolution chart (ADR-0091, amending
+  ADR-0090)**: under the « Usage par compte » table of `/admin`,
+  `renderAdminUsageChart` (`opencode_vscode/family-portal.mjs:2157-2312`)
+  renders a server-side stacked bar chart (30 columns, one colour per account,
+  legend, Y axis with **5 grid lines/labels** (`usageChartAxisMax`
+  `:2124-2138`, loop `:2205-2215`, minimum scale 4 and integer steps so labels
+  stay strictly increasing on the lines; `formatCompactTokens` `:2111-2122`
+  for `k`/`M`), X labels every 5 days, `role="img"` with `<title>`/`<desc>`,
+  per-segment `<title>`, collapsible text table with explicit ARIA roles
+  (`:2288-2304`), `aria-labelledby`, `<figure>`/`<figcaption>`; beyond 8
+  accounts a distinct SVG hatch pattern (8 colours × 1 solid + 6 hatches = 56
+  unique combinations, repeated beyond 56; `USAGE_CHART_PATTERNS` `:74-83`,
+  style mapping `:2173-2178`, `<defs>` patterns `:2216-2223`, hatch overlay
+  `:2244`, legend pattern swatch `:2279`) distinguishes accounts sharing a
+  colour; no library, no JS, CSP unchanged; escaped names; empty state when
+  every account is 0 at `:2189`).
+  Aggregation is by local calendar day **Europe/Paris, today included**
+  (`usageDayKey` `:721-734`, `usageWindowDays` `:743-750`, `localDayStartMs`
+  `:754-767`; same `Intl` mechanism as `atelier-web.mjs:756-773`) per account
+  (visible + hidden threads, `opencodeSessionId` deduplicated, gone/unmapped
+  ignored) using `buildUsageSeries` (`:806-872`): metric is the sum of the
+  five counters of each completed `assistant` message (`finish` non-empty and
+  `tokens` object, `parseOpencodeUsageMessage` `:771-789`); content, title,
+  model and cost are discarded. **Measured on local OpenCode 2.6.7
+  (2026-12-25)**: 1915 sessions, 1807 with `time.updated` in the 30-day
+  window; `GET /api/session/<id>/message?order=desc&limit=200` returns
+  `{data, cursor:{previous,next}}`, max limit 200 (201 → HTTP 400), no time
+  filter, `order` rejected with `cursor` (400 `InvalidCursorError`),
+  `type=assistant` supported, `cursor.next` present even on the last page
+  (stop on empty/short page or old timestamp); sum of assistant message
+  tokens equals the session summary exactly (session `ses_d55a4a6f1ffe…`,
+  input=125906, output=4621, reasoning=8707, cache.read=1011200,
+  cache.write=0; messages at 23:20–23:23 UTC = next Paris day); sample of 25
+  in-window sessions = 30 pages / 2056 messages, CLI latencies incl. ~0.44 s
+  startup: 1-msg page 473–515 ms, 24–40-msg page 640–776 ms, 200-msg page
+  (734 KB) 871–1631 ms, 1915-session list 834–999 ms; scanning all 1807
+  sessions (~2200 pages) is infeasible. `fetchOpencodeUsageSeries`
+  (`:3441-3548`) shares the session index cache (`fetchOpencodeSessionIndex`
+  `:3375-3421`, now keeping `time{created,updated}`), reads only mapped
+  sessions updated in the window, first page `?order=desc&limit=200&type=assistant`
+  then cursor pages without `order`, stops on empty/short page, oldest
+  `time.created` before the window, or cursor loop, with 8 pages per session
+  and 80 pages total; budget `usageSeriesTimeoutMs` 6000 ms (`:66`, option
+  `:2878-2881`) capped by the remaining overall `/admin` budget
+  `adminUsageTotalMs` 8000 ms (`:67`, `:2882`, `:6459-6461`); any failure,
+  timeout, cursor loop, page cap or budget returns `{available:false}` (no
+  partial chart, table stays, figure shows « Évolution indisponible » at
+  `:2162`, nothing cached); success cached separately 60 s (`usageSeriesCache`
+  `:2910`, `:3443-3445`, `:3546`). Tests
+  `scripts/test-family-portal.mjs:15139-15925`; ADR `docs/adr/0091-atelier-admin-usage-chart.md`.
+- **Family portal: mobile cards for the admin tables (ADR-0092, amending
+  ADR-0064, ADR-0069, ADR-0090)**: measured at 390×844 in Chromium on the real
+  `/admin` HTML, `main` (652 px high) collapsed the first `.table-wrap`
+  (Comptes) to **height 0** (`overflow-x:auto` + `min-height:0` +
+  `flex-shrink:1`, table 646×1377 clipped and invisible) and the Usage wrapper
+  was 358 px wide over a 628 px table (270 px horizontal scroll → left crop
+  seen as « ssions »); document `scrollWidth` was already 390. Fix:
+  `main > .table-wrap { flex-shrink: 0 }` (`app.css:1691-1693`) plus
+  `@media (max-width: 859px)` (`app.css:2714-2822`): admin tables
+  (`.admin-table` on Comptes `family-portal.mjs:2424-2427`, Usage
+  `:2360-2365`, chart data `:2302-2305`) become cards, `thead` visually
+  hidden but kept (`position:absolute; 1px; clip`, not `display:none`),
+  explicit ARIA roles preserve table semantics under `display:block`
+  (`role="table"` on all three tables, `rowgroup` on `thead`/`tbody`/`tfoot`,
+  `row` on every `tr`, `columnheader` on `th scope="col"`, `rowheader` on
+  `th scope="row"` Compte/Date, `cell` on every `td`; caption on Comptes at
+  `:2425` and Usage at `:2361`, `aria-label` on chart data `:2302`),
+  `data-label` on every **body/foot** cell (header cells keep `scope`/`role`:
+  `:2379-2384`,`:2335-2342`,`:2348-2355`, total row and `scope="row"`
+  preserved), labels via `content: attr(data-label)`, `.action` forms stacked
+  full width, inputs/buttons/links full width and ≥44 px, wrappers
+  `overflow-x: visible`; desktop unchanged. Measured after fix at 390×844:
+  document/body `scrollWidth` 390 = client, admin wrappers
+  `scrollWidth` = `clientWidth` = 358, actions 332×44, chart figure 358×396
+  with SVG 358×236 (`viewBox 0 0 380 250`), create form 358 wide, dark theme
+  no overflow; desktop 1280 keeps `display: table` and SVG 560×368. Tests
+  `scripts/test-family-portal.mjs:15662-15777`; ADR
+  `docs/adr/0092-portal-admin-mobile-cards.md`.
+- `opencode_vscode_famille/DOCS.md` Administration section documents the
+  chart, bounds, cache, degradation, privacy, mobile cards and explicit ARIA
+  roles with recomputed line references; ADRs 0088, 0089, 0090, 0091, 0092
+  recalibrated; suite 134 tests green.
+- App version bumped to 0.24.0 in the three `config.yaml` files and
+  `integrations/opencode_assist/manifest.json`; the four CHANGELOG copies are
+  identical. ADR: 0092, 0091, 0090.
+
 ## 0.23.0
 
 - **Atelier admin: per-account session and token usage (ADR-0090, amending

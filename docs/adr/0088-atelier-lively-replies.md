@@ -34,7 +34,7 @@ Facts read in the repository before the change:
   Markdown parser and without copy button (ADR-0075, ADR-0080, ADR-0082); it
   must stay that way.
 - Motion is already neutralised under `@media (prefers-reduced-motion: reduce)`
-  (`app.css:2566-2583`).
+  (`app.css:2824-2841`).
 
 ## Decision
 
@@ -90,27 +90,28 @@ Three coordinated changes, version 0.22.0:
 2. **Enriched `.markdown-body` CSS and arrival animation** —
    `opencode_vscode/family-portal/app.css`:
    - headings with a discreet accent (`h1` bottom rule 2 px `--accent`
-     `:1059-1063`, `h2` bottom border `--border` `:1065-1069`, `h3` left
-     accent 3 px `--accent` `:1071-1075`);
+     `:1086-1090`, `h2` bottom border `--border` `:1092-1096`, `h3` left
+     accent 3 px `--accent` `:1098-1102`);
    - `blockquote` tinted and framed on `--accent-soft` with a 1 px `--border`
-     and 3 px accent left border (`:1098-1106`), text `--fg-soft` (same AA
+     and 3 px accent left border (`:1125-1133`), text `--fg-soft` (same AA
      contrast in light and dark themes);
    - tables with alternating rows (`tbody tr:nth-child(even)` on `--bg`,
-     `:1224-1226`), contrasted header on `--accent-soft` with `--fg` text and
-     a 2 px `--border-strong` bottom border (`:1213-1218`), cells `--border`
-     (`:1220-1222`);
-   - `strong` in `--fg` (`:1198-1201`), links with a soft colour transition
-     and `--accent-hover` on hover (`:1165-1174`), `img.markdown-image` with
+     `:1251-1253`), contrasted header on `--accent-soft` with `--fg` text and
+     a 2 px `--border-strong` bottom border (`:1240-1245`), cells `--border`
+     (`:1247-1249`);
+   - `strong` in `--fg` (`:1225-1228`), links with a soft colour transition
+     and `--accent-hover` on hover (`:1192-1201`), `img.markdown-image` with
      a soft transform/box-shadow transition and `scale(1.01)` + `--shadow` on
-     hover (`:1176-1190`);
+     hover (`:1203-1217`);
    - airier lists (`ul`/`ol` padding, `li` margin `0.3rem`, nested lists
-     `:1083-1096`);
+     `:1110-1123`);
    - no external resource, no `@import`;
-   - `@keyframes msg-enter` (`:917-926`: opacity 0 → 1 and `translateY(4px)`
-     → none, `0.2s ease-out`) applied by `.msg.msg-enter` (`:913-915`),
+   - `@keyframes msg-enter` (`:944-953`: opacity 0 → 1 and `translateY(4px)`
+     → none, `0.2s ease-out`) applied by `.msg.msg-enter` (`:940-942`),
      neutralised under `prefers-reduced-motion: reduce` by adding `.msg-enter`
-     to the existing `animation: none !important` list (`:2566-2583`, at
-     `:2579`); mobile/44 px rules untouched.
+     to the existing `animation: none !important` list (`:2824-2841`, at
+     `:2837`); mobile/44 px rules untouched (`@media (max-width: 600px)` at
+     `:2567-2583`).
 
 3. **Animation played once per new assistant message** —
    `opencode_vscode/family-portal/app.js`:
@@ -124,13 +125,13 @@ Three coordinated changes, version 0.22.0:
    - **server-anchored turn boundary** (`opencode_vscode/family-portal.mjs`):
      at prompt acceptance the server saves the previous values, pushes the
      user message, then issues a unique `turnId` and sets `turnBoundary = index
-     of the pushed user message` (`:4493-4518`), restoring them on failure;
+     of the pushed user message` (`:5034-5059`), restoring them on failure;
      when history is replaced (end of turn, hydration/recovery) the boundary
      follows the **current turn's** user message through `setStateMessages` =
-     index of the last user message (`:3741-3756`, called at `:4425` and in
+     index of the last user message (`:4282-4297`, called at `:4966` and in
      the hydration branches); the state payloads carry `turnId` and
-     `turnBoundary` (`:5100-5101,5306-5307`), and the `202` response to a sent
-     message returns `turnId` (`:5166-5168,5390-5392`), which the client keeps
+     `turnBoundary` (`:5641-5642,5847-5848`), and the `202` response to a sent
+     message returns `turnId` (`:5707-5709,5931-5933`), which the client keeps
      in `awaitingContext` (`app.js:3763-3769`);
    - in `renderMessages`: every rendered assistant key is marked seen
      (history included); an assistant message is flagged only while
@@ -154,7 +155,7 @@ Three coordinated changes, version 0.22.0:
      (`:2713-2747`), never the animation class; no `innerHTML`, no inline
      script.
 
-Tests (`scripts/test-family-portal.mjs:14174-14572`): markup/CSS checks
+Tests (`scripts/test-family-portal.mjs:14218-14616`): markup/CSS checks
 (enriched rules, `@keyframes msg-enter`, `.msg-enter` in the reduced-motion
 block, no external resource/`@import`, 44 px mobile targets) and a VM harness
 of `resetAssistantEnter`/`rememberAssistantEnter`/`renderMessages` proving:

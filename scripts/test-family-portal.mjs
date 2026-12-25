@@ -30,12 +30,23 @@ import {
   DEFAULT_WAIT_SLICE_MS,
   DEFAULT_USAGE_TIMEOUT_MS,
   DEFAULT_USAGE_CACHE_MS,
+  DEFAULT_USAGE_SERIES_TIMEOUT_MS,
+  DEFAULT_ADMIN_USAGE_TOTAL_MS,
+  USAGE_SERIES_DAYS,
   parseOpencodeUsageSession,
+  parseOpencodeSessionIndexEntry,
   extractOpencodeUsageSessions,
   buildOpencodeUsageMap,
   accountOpencodeSessionIds,
   opencodeTokensTotal,
   summarizeAccountUsage,
+  usageDayKey,
+  usageWindowDays,
+  localDayStartMs,
+  parseOpencodeUsageMessage,
+  buildUsageSeries,
+  formatCompactTokens,
+  renderAdminUsageChart,
 } from '../opencode_vscode/family-portal.mjs';
 
 const ADMIN_PASSWORD = 'admin-portal-password-123456';
@@ -14913,21 +14924,21 @@ test('usage 0.23.0 : /admin affiche sessions et tokens par compte, admin seul, s
     assert.match(page.text, /Sessions OpenCode et tokens consommés/);
     const rowFor = (username) => {
       const match = page.text.match(
-        new RegExp(`<tr class="admin-usage-row" data-account="${username}">([\\s\\S]*?)</tr>`),
+        new RegExp(`<tr class="admin-usage-row" data-account="${username}"[^>]*>([\\s\\S]*?)</tr>`),
       );
       assert.ok(match, `ligne d'usage pour ${username}`);
-      return [...match[1].matchAll(/<td>(.*?)<\/td>/g)].map((m) => m[1]);
+      return [...match[1].matchAll(/<td[^>]*>(.*?)<\/td>/g)].map((m) => m[1]);
     };
     // sessions, entree, sortie, raisonnement, cache lu, cache ecrit, total
     assert.deepEqual(rowFor('lea'), ['2', '1 010', '202', '33', '4 004', '10', '5 259']);
     assert.deepEqual(rowFor('tom'), ['0', '0', '0', '0', '0', '0', '0']);
     assert.deepEqual(rowFor('admin'), ['0', '0', '0', '0', '0', '0', '0']);
     const totalMatch = page.text.match(
-      /<tr class="admin-usage-total">([\s\S]*?)<\/tr>/,
+      /<tr class="admin-usage-total"[^>]*>([\s\S]*?)<\/tr>/,
     );
     assert.ok(totalMatch);
     assert.deepEqual(
-      [...totalMatch[1].matchAll(/<td>(.*?)<\/td>/g)].map((m) => m[1]),
+      [...totalMatch[1].matchAll(/<td[^>]*>(.*?)<\/td>/g)].map((m) => m[1]),
       ['2', '1 010', '202', '33', '4 004', '10', '5 259'],
     );
     // Aucun contenu, titre ou modele de session n'est affiche.
@@ -15077,11 +15088,11 @@ test('usage 0.23.0 : page courte avec curseur, budget global, curseur en boucle'
     assert.equal(shortReqs[0].search.includes('cursor='), false);
     assert.match(shortReqs[1].search, /cursor=CUR1/);
     const leaRow = shortPage.text.match(
-      /<tr class="admin-usage-row" data-account="lea">([\s\S]*?)<\/tr>/,
+      /<tr class="admin-usage-row" data-account="lea"[^>]*>([\s\S]*?)<\/tr>/,
     );
     assert.ok(leaRow);
     assert.deepEqual(
-      [...leaRow[1].matchAll(/<td>(.*?)<\/td>/g)].map((m) => m[1]),
+      [...leaRow[1].matchAll(/<td[^>]*>(.*?)<\/td>/g)].map((m) => m[1]),
       ['1', '7', '3', '0', '0', '0', '10'],
       'tokens de la seconde page agreges',
     );
@@ -15118,5 +15129,797 @@ test('usage 0.23.0 : page courte avec curseur, budget global, curseur en boucle'
     assert.equal(listReqs().length - beforeBudget, 2, 'deuxieme page tentee puis coupee');
   } finally {
     await harness.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 0.24.0 — ADR-0091 : graphique d'evolution des tokens 30 jours + ADR-0092
+// ---------------------------------------------------------------------------
+
+test('usage 0.24.0 : parsing messages, fuseau, fenetre 30 jours et agregation', () => {
+  assert.equal(DEFAULT_USAGE_SERIES_TIMEOUT_MS, 6000);
+  assert.equal(DEFAULT_ADMIN_USAGE_TOTAL_MS, 8000);
+  assert.equal(USAGE_SERIES_DAYS, 30);
+
+  // Fuseau : 23:30 UTC le 24 -> 00:30 Europe/Paris le 25 (jour local suivant).
+  assert.equal(usageDayKey(Date.parse('2026-12-24T23:30:00Z')), '2026-12-25');
+  assert.equal(usageDayKey(Date.parse('2026-12-24T22:59:59Z')), '2026-12-24');
+  assert.equal(usageDayKey(Date.parse('2026-12-24T23:30:00Z'), 'UTC'), '2026-12-24');
+
+  const now = Date.parse('2026-12-25T12:00:00Z');
+  const days = usageWindowDays(now);
+  assert.equal(days.length, 30);
+  assert.equal(days[0], '2026-11-26');
+  assert.equal(days[29], '2026-12-25');
+  const start = localDayStartMs(days[0]);
+  assert.equal(start, Date.parse('2026-11-25T23:00:00Z'));
+  // Changement d'heure : minuit local ete = 22:00 UTC la veille.
+  assert.equal(localDayStartMs('2026-07-15'), Date.parse('2026-07-14T22:00:00Z'));
+
+  // Message assistant complet = 5 compteurs additionnes ; rien d'autre retenu.
+  const parsed = parseOpencodeUsageMessage({
+    type: 'assistant',
+    finish: 'stop',
+    time: { created: 1798154630000, completed: 1798154631000 },
+    tokens: { input: 1, output: 2, reasoning: 3, cache: { read: 4, write: 5 } },
+    content: [{ type: 'text', text: 'SECRET' }],
+    model: { id: 'SECRET-MODELE' },
+    cost: 1.5,
+  });
+  assert.deepEqual(parsed, {
+    createdAt: 1798154630000,
+    tokens: { input: 1, output: 2, reasoning: 3, cacheRead: 4, cacheWrite: 5 },
+    total: 15,
+  });
+  assert.ok(!('content' in parsed) && !('model' in parsed) && !('cost' in parsed));
+  // Incomplet (sans finish ou sans tokens), user, sans time : ignores.
+  for (const bad of [
+    { type: 'assistant', time: { created: 1 }, tokens: { input: 9 } },
+    { type: 'assistant', finish: 'stop', time: { created: 1 } },
+    { type: 'assistant', finish: '', time: { created: 1 }, tokens: { input: 9 } },
+    { type: 'user', time: { created: 1 } },
+    { type: 'assistant', finish: 'stop', time: {}, tokens: { input: 9 } },
+    null,
+  ]) {
+    assert.equal(parseOpencodeUsageMessage(bad), null);
+  }
+  assert.deepEqual(
+    parseOpencodeSessionIndexEntry({
+      id: 's1',
+      title: 'SECRET',
+      tokens: { input: 1 },
+      time: { created: 10, updated: 20, viewed: 30 },
+    }),
+    {
+      id: 's1',
+      tokens: { input: 1, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
+      time: { created: 10, updated: 20 },
+    },
+  );
+
+  // Agregation : visible + hidden, dedup, disparue ignoree, session hors
+  // fenetre ignoree, messages plus vieux que la fenetre coupes, bornes
+  // incluses/exclues, total = somme des 5 compteurs.
+  const accountsList = [
+    {
+      username: 'lea',
+      threads: [
+        { opencodeSessionId: 's1' },
+        { opencodeSessionId: 's1' },
+        { opencodeSessionId: 'gone' },
+      ],
+      hiddenThreads: [{ opencodeSessionId: 's2' }],
+    },
+    { username: 'tom', threads: [{ opencodeSessionId: 's3' }], hiddenThreads: [] },
+    { username: 'zoe', threads: [{ opencodeSessionId: 'gone' }], hiddenThreads: [] },
+  ];
+  const entries = new Map([
+    ['s1', { id: 's1', tokens: {}, time: { created: start, updated: start + 10 } }],
+    ['s2', { id: 's2', tokens: {}, time: { created: start, updated: start + 10 } }],
+    ['s3', { id: 's3', tokens: {}, time: { created: start - 5000, updated: start - 1 } }],
+  ]);
+  const mk = (ms, total) =>
+    parseOpencodeUsageMessage({
+      type: 'assistant',
+      finish: 'stop',
+      time: { created: ms },
+      tokens: { input: total },
+    });
+  const endOfTodayLocal = Date.parse('2026-12-25T22:59:59Z');
+  const nextLocalDay = Date.parse('2026-12-25T23:00:00Z');
+  const messagesBySession = new Map([
+    [
+      's1',
+      [
+        mk(start, 10), // borne incluse -> 26/11
+        mk(start - 1, 30), // plus vieux -> coupe
+        mk(Date.parse('2026-12-24T23:30:00Z'), 20), // 25/12 local
+        mk(endOfTodayLocal, 5), // 25/12 local, borne haute incluse
+        mk(nextLocalDay, 40), // 26/12 local -> hors fenetre
+      ],
+    ],
+    ['s2', [mk(Date.parse('2026-11-26T09:00:00Z'), 7)]],
+    ['s3', [mk(start, 100)]], // session hors fenetre -> ignoree
+    ['unmapped', [mk(start, 1000)]],
+  ]);
+  const series = buildUsageSeries(accountsList, entries, messagesBySession, now);
+  assert.deepEqual(series.accounts, ['lea', 'tom', 'zoe']);
+  assert.equal(series.days.length, 30);
+  assert.deepEqual(series.days[0], {
+    date: '2026-11-26',
+    byAccount: { lea: 17 },
+    total: 17,
+  });
+  assert.deepEqual(series.days[28], { date: '2026-12-24', byAccount: {}, total: 0 });
+  assert.deepEqual(series.days[29], {
+    date: '2026-12-25',
+    byAccount: { lea: 25 },
+    total: 25,
+  });
+  assert.equal(series.accountTotals.lea, 42);
+  assert.equal(series.accountTotals.tom, 0);
+  assert.equal(series.accountTotals.zoe, 0);
+  assert.equal(series.total, 42);
+  assert.equal(series.maxDay, 25);
+  assert.equal(series.days.reduce((sum, day) => sum + day.total, 0), series.total);
+});
+
+test('usage 0.24.0 : rendu SVG (barres empilees, legende, axe, accessibilite, echappement)', () => {
+  assert.equal(formatCompactTokens(0), '0');
+  assert.equal(formatCompactTokens(950), '950');
+  assert.equal(formatCompactTokens(1500), '1,5 k');
+  assert.equal(formatCompactTokens(12345), '12,3 k');
+  assert.equal(formatCompactTokens(150000), '150 k');
+  assert.equal(formatCompactTokens(2000000), '2 M');
+
+  assert.equal(renderAdminUsageChart(null), '');
+  const unavailable = renderAdminUsageChart({ available: false, series: null });
+  assert.match(unavailable, /Évolution indisponible/);
+  assert.ok(!unavailable.includes('<svg'));
+
+  const now = Date.parse('2026-12-25T12:00:00Z');
+  const empty = buildUsageSeries(
+    [{ username: 'lea', threads: [], hiddenThreads: [] }],
+    new Map(),
+    new Map(),
+    now,
+  );
+  const emptyHtml = renderAdminUsageChart({ available: true, series: empty });
+  assert.match(emptyHtml, /Aucune consommation de tokens sur les 30 derniers jours/);
+  assert.ok(!emptyHtml.includes('<svg'));
+
+  const hostile = 'lea<script>"&';
+  const accountsList = [
+    { username: hostile, threads: [{ opencodeSessionId: 's1' }], hiddenThreads: [] },
+    { username: 'tom', threads: [{ opencodeSessionId: 's2' }], hiddenThreads: [] },
+  ];
+  const entries = new Map([
+    ['s1', { id: 's1', tokens: {}, time: { created: now, updated: now } }],
+    ['s2', { id: 's2', tokens: {}, time: { created: now, updated: now } }],
+  ]);
+  const mk = (ms, total) =>
+    parseOpencodeUsageMessage({
+      type: 'assistant',
+      finish: 'stop',
+      time: { created: ms },
+      tokens: { input: total },
+    });
+  const today = Date.parse('2026-12-25T09:00:00Z');
+  const series = buildUsageSeries(
+    accountsList,
+    entries,
+    new Map([
+      ['s1', [mk(today, 25)]],
+      ['s2', [mk(today, 100)]],
+    ]),
+    now,
+  );
+  const html = renderAdminUsageChart({ available: true, series });
+  assert.match(html, /<figure class="admin-usage-chart">/);
+  assert.match(html, /<figcaption>Évolution des tokens par jour et par compte/);
+  assert.match(
+    html,
+    /<svg class="admin-usage-svg" viewBox="0 0 380 250" role="img" aria-labelledby="usage-chart-title usage-chart-desc">/,
+  );
+  assert.match(html, /<title id="usage-chart-title">/);
+  assert.match(html, /<desc id="usage-chart-desc">/);
+  assert.equal([...html.matchAll(/<g class="usage-chart-day" data-date="/g)].length, 30);
+  assert.match(html, /class="usage-chart-axis"/);
+  assert.match(html, /class="usage-chart-grid"/);
+  assert.match(html, /usage-chart-y-label/);
+  assert.match(html, /usage-chart-x-label/);
+  // Legende texte par compte + nom echappe (jamais de balise brute).
+  assert.match(html, /class="admin-chart-legend"/);
+  assert.ok(html.includes('lea&lt;script&gt;&quot;&amp;'));
+  assert.ok(!html.includes('<script>'));
+  assert.match(html, /<span class="muted">\(25 tokens\)<\/span>/);
+  assert.match(html, /<span class="muted">\(100 tokens\)<\/span>/);
+  // Tableau textuel accessible repliable.
+  assert.match(html, /<details class="admin-chart-data">/);
+  assert.match(
+    html,
+    /<table class="admin-table admin-chart-table" role="table" aria-label="Données du graphique d'évolution des tokens">/,
+  );
+  assert.match(
+    html,
+    /<thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Date<\/th>/,
+  );
+  assert.match(html, /<tbody role="rowgroup"><tr role="row">/);
+  assert.match(html, /<th scope="row" role="rowheader" data-label="Date">25\/12\/2026<\/th>/);
+  assert.match(html, /<td role="cell" data-label="Total">/);
+
+  // Hauteurs proportionnelles et empilement (tom au-dessus de lea).
+  const rects = [
+    ...html.matchAll(
+      /<rect class="usage-chart-seg (chart-c\d)" data-account="([^"]*)" data-date="([^"]*)" x="[^"]*" y="([^"]*)" width="[^"]*" height="([^"]*)">/g,
+    ),
+  ];
+  assert.equal(rects.length, 2);
+  const lea = rects.find((m) => m[2].includes('lea'));
+  const tom = rects.find((m) => m[2] === 'tom');
+  assert.ok(lea && tom);
+  const hLea = Number(lea[5]);
+  const hTom = Number(tom[5]);
+  assert.ok(hLea > 0 && hTom > 0);
+  assert.ok(Math.abs(hTom / hLea - 4) < 0.02, `ratio hauteurs ${hTom}/${hLea}`);
+  assert.ok(Number(tom[4]) < Number(lea[4]), 'tom empile au-dessus de lea');
+  // Segment avec <title> jour + compte + tokens.
+  assert.match(html, /<title>25\/12\/2026 · tom : 100 tokens<\/title>/);
+});
+
+test('usage 0.24.0 : /admin graphique, pagination messages desc/curseur, cache, admin seul', async () => {
+  const harness = await startPortal({ portal: { usageCacheMs: 1000 } });
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    assert.equal((await adminCreateMember(admin, 'tom', 'tom-password-12345', 'Tom')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const tom = makeClient(harness.baseUrl);
+    await loginAndEnroll(tom, 'tom', 'tom-password-12345', harness.clock.time);
+
+    const leaThread = await createThread(lea);
+    const leaSession = readAccounts(harness).accounts.lea.threads[0].opencodeSessionId;
+    const tomThread = await createThread(tom);
+    const tomSession = readAccounts(harness).accounts.tom.threads[0].opencodeSessionId;
+    assert.equal((await deleteThread(tom, tomThread.data.thread.id)).status, 200);
+
+    const clockNow = harness.clock.time;
+    const startMs = localDayStartMs(usageWindowDays(clockNow)[0]);
+    assert.ok(startMs < clockNow);
+    harness.fake.sessionList = () => ({
+      data: [
+        {
+          id: leaSession,
+          title: 'SECRET-TITRE-LEA',
+          time: { created: clockNow - 10000, updated: clockNow },
+          tokens: { input: 25, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        },
+        {
+          id: tomSession,
+          title: 'SECRET-TITRE-TOM',
+          time: { created: clockNow - 10000, updated: clockNow },
+          tokens: { input: 100, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        },
+      ],
+      cursor: { previous: '', next: '' },
+    });
+    const assistantPage = (count, baseTime, cursorOut) => ({
+      data: Array.from({ length: count }, (_, i) => ({
+        type: 'assistant',
+        finish: 'stop',
+        agent: 'SECRET-AGENT',
+        model: { id: 'SECRET-MODELE' },
+        content: [{ type: 'text', text: 'SECRET-CONTENU' }],
+        time: { created: baseTime - i * 1000, completed: baseTime - i * 1000 + 5 },
+        tokens: {
+          input: i === 0 ? 1 : 0,
+          output: i === 0 ? 2 : 0,
+          reasoning: i === 0 ? 3 : 0,
+          cache: { read: i === 0 ? 4 : 0, write: i === 0 ? 5 : 0 },
+        },
+      })),
+      cursor: { previous: '', next: cursorOut },
+    });
+    harness.fake.messageHandler = (sessionId, record) => {
+      const params = new URLSearchParams(record.search);
+      if (sessionId === leaSession) {
+        if (!params.get('cursor')) {
+          return { status: 200, body: assistantPage(200, clockNow, 'NEXT1') };
+        }
+        if (params.get('cursor') === 'NEXT1') {
+          return {
+            status: 200,
+            body: {
+              data: [
+                {
+                  type: 'assistant',
+                  finish: 'stop',
+                  time: { created: clockNow - 300000, completed: clockNow - 299000 },
+                  tokens: { input: 10, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+                  content: [{ type: 'text', text: 'SECRET-CONTENU-2' }],
+                },
+                {
+                  type: 'assistant',
+                  finish: 'stop',
+                  time: { created: startMs - 1000 },
+                  tokens: { input: 999 },
+                },
+              ],
+              cursor: { previous: '', next: 'IGNORED' },
+            },
+          };
+        }
+        return { status: 404, body: { error: 'unexpected cursor' } };
+      }
+      if (sessionId === tomSession) {
+        return {
+          status: 200,
+          body: {
+            data: [
+              {
+                type: 'assistant',
+                finish: 'stop',
+                time: { created: clockNow - 1000, completed: clockNow - 900 },
+                tokens: { input: 100, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+              },
+            ],
+            cursor: { previous: '', next: 'SHOULD_NOT_FOLLOW' },
+          },
+        };
+      }
+      return { status: 404, body: { error: 'unexpected session' } };
+    };
+
+    harness.clock.time += 1001; // expire les caches remplis par les GET /admin precedents
+    const before = harness.fake.requests.length;
+    const page = await admin.get('/admin');
+    assert.equal(page.status, 200);
+    assert.match(page.text, /<figure class="admin-usage-chart">/);
+    assert.match(page.text, /<svg class="admin-usage-svg"/);
+    const today = usageDayKey(clockNow);
+    const dayGroup = page.text.match(
+      new RegExp(`<g class="usage-chart-day" data-date="${today}">([\\s\\S]*?)</g>`),
+    );
+    assert.ok(dayGroup, 'groupe du jour present');
+    const segs = [
+      ...dayGroup[1].matchAll(
+        /<rect class="usage-chart-seg (chart-c\d)" data-account="([^"]*)"[^>]*height="([^"]*)"/g,
+      ),
+    ];
+    assert.deepEqual(segs.map((m) => m[2]).sort(), ['lea', 'tom']);
+    const heights = Object.fromEntries(segs.map((m) => [m[2], Number(m[3])]));
+    assert.ok(Math.abs(heights.tom / heights.lea - 4) < 0.02, 'hauteurs proportionnelles 100/25');
+    // Totaux : 25 (lea, somme des 5 champs + page 2) et 100 (tom masque).
+    assert.match(page.text, /lea <span class="muted">\(25 tokens\)<\/span>/);
+    assert.match(page.text, /tom <span class="muted">\(100 tokens\)<\/span>/);
+    // Aucun contenu, titre, modele ni identifiant de session n'est rendu.
+    for (const forbidden of [
+      'SECRET-TITRE-LEA',
+      'SECRET-TITRE-TOM',
+      'SECRET-CONTENU',
+      'SECRET-MODELE',
+      'SECRET-AGENT',
+      leaSession,
+      tomSession,
+    ]) {
+      assert.ok(!page.text.includes(forbidden), `ne doit pas fuiter ${forbidden}`);
+    }
+    // Un seul GET /api/session (index partage usage + serie) ; messages desc.
+    const reqs = harness.fake.requests.slice(before);
+    const listReqs = reqs.filter((r) => r.method === 'GET' && r.path === '/api/session');
+    assert.equal(listReqs.length, 1, 'index de sessions partage');
+    assert.ok(!reqs.some((r) => r.method === 'POST' || r.method === 'DELETE'));
+    const msgReqs = reqs.filter((r) => r.method === 'GET' && /\/message$/.test(r.path));
+    assert.equal(
+      msgReqs.length,
+      3,
+      '2 pages lea + 1 page tom, pas de page vide ni curseur court suivi',
+    );
+    const leaReqs = msgReqs.filter((r) => r.path === `/api/session/${leaSession}/message`);
+    assert.equal(leaReqs.length, 2);
+    const first = new URLSearchParams(leaReqs[0].search);
+    assert.equal(first.get('order'), 'desc');
+    assert.equal(first.get('limit'), '200');
+    assert.equal(first.get('type'), 'assistant');
+    assert.equal(first.get('cursor'), null);
+    const second = new URLSearchParams(leaReqs[1].search);
+    assert.equal(second.get('cursor'), 'NEXT1');
+    assert.equal(second.get('type'), 'assistant');
+    assert.equal(second.get('order'), null, 'order interdit avec cursor');
+    const tomReqs = msgReqs.filter((r) => r.path === `/api/session/${tomSession}/message`);
+    assert.equal(tomReqs.length, 1, 'page courte : curseur non suivi');
+
+    // Cache : second chargement sans nouvelle requete messages ni liste.
+    const atCache = harness.fake.requests.length;
+    const cached = await admin.get('/admin');
+    assert.equal(cached.status, 200);
+    assert.match(cached.text, /admin-usage-chart/);
+    assert.equal(harness.fake.requests.length, atCache, 'cache memoire : aucun appel supplementaire');
+
+    // TTL expire : nouvelle lecture des messages.
+    harness.clock.time += 1001;
+    await admin.get('/admin');
+    const refreshMsgs = harness.fake.requests
+      .slice(atCache)
+      .filter((r) => r.method === 'GET' && /\/message$/.test(r.path));
+    assert.equal(refreshMsgs.length, 3, 'lecture retentee apres le TTL');
+
+    // Acces reserve : membre 403, anonyme redirige.
+    assert.equal((await lea.get('/admin')).status, 403);
+    assert.equal((await makeClient(harness.baseUrl).get('/admin')).status, 303);
+    assert.ok(leaThread && leaSession);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('usage 0.24.0 : serie indisponible (erreur, timeout, boucle) sans casser le tableau', async () => {
+  const harness = await startPortal({
+    portal: { usageCacheMs: 1000, usageSeriesTimeoutMs: 150, adminUsageTotalMs: 5000 },
+  });
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    await createThread(lea);
+    const leaSession = readAccounts(harness).accounts.lea.threads[0].opencodeSessionId;
+    const now = harness.clock.time;
+    harness.fake.sessionList = () => ({
+      data: [
+        {
+          id: leaSession,
+          title: 'SECRET-TITRE',
+          time: { created: now - 1000, updated: now },
+          tokens: { input: 42, output: 8, reasoning: 0, cache: { read: 0, write: 0 } },
+        },
+      ],
+      cursor: { previous: '', next: '' },
+    });
+    const rowValues = (text) => {
+      const match = text.match(
+        /<tr class="admin-usage-row" data-account="lea"[^>]*>([\s\S]*?)<\/tr>/,
+      );
+      assert.ok(match);
+      return [...match[1].matchAll(/<td[^>]*>(.*?)<\/td>/g)].map((m) => m[1]);
+    };
+    const assertDegraded = (text) => {
+      assert.match(text, /Usage par compte/);
+      assert.deepEqual(rowValues(text), ['1', '42', '8', '0', '0', '0', '50']);
+      assert.match(text, /Évolution indisponible/);
+      assert.ok(!text.includes('<svg class="admin-usage-svg"'));
+      assert.ok(!text.includes('SECRET-TITRE'));
+      assert.match(text, /Créer un compte membre/);
+    };
+
+    // (a) Erreur HTTP sur les messages : tableau intact, figure indisponible.
+    harness.fake.messageHandler = () => ({ status: 500, body: { error: 'SECRET-ERREUR' } });
+    harness.clock.time += 1001;
+    const errored = await admin.get('/admin');
+    assert.equal(errored.status, 200);
+    assertDegraded(errored.text);
+    assert.ok(!errored.text.includes('SECRET-ERREUR'));
+    const afterError = harness.fake.requests.length;
+    // Echec non mis en cache : un second chargement retente.
+    harness.clock.time += 1001;
+    await admin.get('/admin');
+    assert.ok(
+      harness.fake.requests.slice(afterError).some((r) => /\/message$/.test(r.path)),
+      'echec retente',
+    );
+
+    // (b) Timeout (delai 400 ms > budget serie 150 ms) : borne et degrade.
+    harness.fake.messageHandler = () => ({
+      delay: 400,
+      status: 200,
+      body: { data: [], cursor: { next: '' } },
+    });
+    harness.clock.time += 1001;
+    const beforeSlow = harness.fake.requests.length;
+    const startedAt = Date.now();
+    const slow = await admin.get('/admin');
+    const elapsed = Date.now() - startedAt;
+    assert.equal(slow.status, 200);
+    assertDegraded(slow.text);
+    assert.ok(elapsed < 380, `budget serie respecte (${elapsed} ms)`);
+    assert.ok(
+      harness.fake.requests.slice(beforeSlow).some((r) => /\/message$/.test(r.path)),
+    );
+
+    // (c) Curseur en boucle : 2 requetes max puis indisponible.
+    harness.fake.messageHandler = () => ({
+      status: 200,
+      body: {
+        data: Array.from({ length: 200 }, (_, i) => ({
+          type: 'assistant',
+          finish: 'stop',
+          time: { created: now - i * 1000 },
+          tokens: { input: 0 },
+        })),
+        cursor: { previous: '', next: 'LOOP' },
+      },
+    });
+    harness.clock.time += 1001;
+    const beforeLoop = harness.fake.requests.length;
+    const loop = await admin.get('/admin');
+    assert.equal(loop.status, 200);
+    assertDegraded(loop.text);
+    assert.equal(
+      harness.fake.requests
+        .slice(beforeLoop)
+        .filter((r) => /\/message$/.test(r.path)).length,
+      2,
+      'boucle de curseur bornee a deux requetes',
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
+test('usage 0.24.0 : /admin mobile — data-label, thead conserve, CSS cartes 859 px et SVG', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const page = await admin.get('/admin');
+    assert.equal(page.status, 200);
+    // Deux tableaux admin avec wrapper, classe dediee et roles ARIA explicites.
+    assert.match(
+      page.text,
+      /<div class="table-wrap admin-table-wrap"><table class="admin-table" role="table">/,
+    );
+    assert.match(
+      page.text,
+      /<caption class="muted">Comptes du portail familial et actions d'administration\.<\/caption>/,
+    );
+    const usageSection = page.text.slice(page.text.indexOf('<section class="admin-usage"'));
+    assert.match(
+      usageSection,
+      /<div class="table-wrap admin-table-wrap"><table class="admin-table" role="table">/,
+    );
+    assert.match(
+      usageSection,
+      /<caption class="muted">Compteurs de tokens déclarés par l'API OpenCode, aucun contenu de message\.<\/caption>/,
+    );
+    // Header accessible conserve (thead non supprime) + roles explicites.
+    assert.match(
+      page.text,
+      /<thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Compte<\/th><th scope="col" role="columnheader">Rôle<\/th><th scope="col" role="columnheader">État<\/th><th scope="col" role="columnheader">MFA<\/th><th scope="col" role="columnheader">Discussions<\/th><th scope="col" role="columnheader">Actions<\/th><\/tr><\/thead>/,
+    );
+    assert.match(
+      page.text,
+      /<tbody role="rowgroup"><tr role="row">/,
+    );
+    assert.match(
+      usageSection,
+      /<thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Compte<\/th><th scope="col" role="columnheader">Sessions<\/th><th scope="col" role="columnheader">Entrée<\/th>/,
+    );
+    assert.match(usageSection, /<tbody role="rowgroup">/);
+    assert.match(
+      usageSection,
+      /<tr class="admin-usage-row" data-account="lea" role="row">/,
+    );
+    assert.match(usageSection, /<tfoot role="rowgroup"><tr class="admin-usage-total" role="row">/);
+    // Comptes : chaque cellule porte data-label + role=cell.
+    for (const label of ['Compte', 'Rôle', 'État', 'MFA', 'Discussions']) {
+      assert.match(
+        page.text,
+        new RegExp(`<td role="cell" data-label="${label}">`),
+        `comptes ${label}`,
+      );
+    }
+    assert.match(page.text, /<td class="actions" data-label="Actions" role="cell">/);
+    // Usage : ligne compte et ligne Total (scope=row + role=rowheader).
+    for (const label of [
+      'Sessions',
+      'Entrée',
+      'Sortie',
+      'Raisonnement',
+      'Cache lu',
+      'Cache écrit',
+      'Total',
+    ]) {
+      assert.ok(
+        usageSection.includes(`<td role="cell" data-label="${label}">`),
+        `usage ${label}`,
+      );
+    }
+    assert.match(usageSection, /<th scope="row" role="rowheader" data-label="Compte">lea<\/th>/);
+    assert.match(usageSection, /<th scope="row" role="rowheader" data-label="Compte">Total<\/th>/);
+    // Aucune cellule admin sans role explicite, aucun conflit avec scope.
+    const adminBody = page.text.slice(
+      page.text.indexOf('<h2>Comptes</h2>'),
+      page.text.indexOf('<h2>Créer un compte membre</h2>'),
+    );
+    assert.equal([...adminBody.matchAll(/<th scope="col">/g)].length, 0);
+    assert.equal([...adminBody.matchAll(/<th scope="col" role="columnheader">/g)].length, 14);
+    assert.equal([...adminBody.matchAll(/<th scope="row">/g)].length, 0);
+    assert.equal([...adminBody.matchAll(/<th scope="row" role="rowheader"/g)].length, 3);
+    assert.equal([...adminBody.matchAll(/<td(?![^>]*role="cell")/g)].length, 0);
+    assert.equal([...adminBody.matchAll(/<tr(?![^>]*role="row")/g)].length, 0);
+    assert.equal([...adminBody.matchAll(/<table(?![^>]*role="table")/g)].length, 0);
+
+    // CSS : bloc mobile <= 859 px en cartes, thead masque visuellement (pas
+    // display:none), libelles ::before, actions pleine largeur >= 44 px,
+    // wrapper sans scroll horizontal, graphique responsive, themes sombres.
+    const cssText = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'app.css'), 'utf8');
+    assert.match(cssText, /main > \.table-wrap \{\n  flex-shrink: 0;\n\}/);
+    const start = cssText.indexOf('/* Administration mobile (ADR-0092)');
+    assert.ok(start >= 0, 'bloc mobile admin present');
+    const block = cssText.slice(
+      start,
+      cssText.indexOf('@media (prefers-reduced-motion: reduce)', start),
+    );
+    assert.match(block, /@media \(max-width: 859px\)/);
+    assert.match(block, /\.admin-table-wrap \{\n    overflow-x: visible;/);
+    assert.match(
+      block,
+      /\.admin-table thead \{\n    position: absolute;[\s\S]*?clip: rect\(0, 0, 0, 0\);/,
+    );
+    assert.ok(!/\.admin-table thead \{[^}]*display: none/.test(block));
+    assert.match(
+      block,
+      /\.admin-table td\[data-label\]::before,\n  \.admin-table th\[data-label\]::before \{\n    content: attr\(data-label\);/,
+    );
+    assert.match(block, /\.admin-table td\.actions,\n  \.admin-table th\.actions \{\n    min-width: 0;/);
+    assert.match(block, /\.admin-table \.action button,[\s\S]*?min-height: 44px;/);
+    assert.match(block, /\.admin-usage-svg \{\n    max-width: 100%;\n  \}/);
+    assert.match(cssText, /--chart-1: #1d4ed8;/);
+    assert.match(cssText, /--chart-1: #60a5fa;/);
+    assert.match(cssText, /\.admin-usage-svg \{[\s\S]*?max-width: 560px;/);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('usage 0.24.0 : graphique au-dela de 8 comptes, motifs SVG distincts', () => {
+  const now = Date.parse('2026-12-25T12:00:00Z');
+  const today = Date.parse('2026-12-25T09:00:00Z');
+  const accountsList = Array.from({ length: 17 }, (_, index) => ({
+    username: `u${String(index).padStart(2, '0')}`,
+    threads: [{ opencodeSessionId: `s${index}` }],
+    hiddenThreads: [],
+  }));
+  const entries = new Map(
+    accountsList.map((_, index) => [
+      `s${index}`,
+      { id: `s${index}`, tokens: {}, time: { created: now, updated: now } },
+    ]),
+  );
+  const messagesBySession = new Map(
+    accountsList.map((_, index) => [
+      `s${index}`,
+      [
+        parseOpencodeUsageMessage({
+          type: 'assistant',
+          finish: 'stop',
+          time: { created: today },
+          tokens: { input: 10 + index },
+        }),
+      ],
+    ]),
+  );
+  const series = buildUsageSeries(accountsList, entries, messagesBySession, now);
+  const html = renderAdminUsageChart({ available: true, series });
+  assert.match(html, /<defs><pattern id="usage-chart-p-1" /);
+  assert.match(html, /<pattern id="usage-chart-p-2" /);
+  assert.match(html, /un motif au-delà de huit comptes/);
+  // 17 comptes : 17 segments de base, 9 surimpressions (index 8..16).
+  const baseSegments = [
+    ...html.matchAll(
+      /<rect class="usage-chart-seg (chart-c\d)" data-account="([^"]*)" data-date="[^"]*"(?: data-pattern="([^"]*)")? x="/g,
+    ),
+  ];
+  assert.equal(baseSegments.length, 17);
+  const combos = new Set(baseSegments.map((m) => `${m[1]}|${m[3] || 'solid'}`));
+  assert.equal(combos.size, 17, 'combinaisons couleur+motif uniques');
+  const overlays = [
+    ...html.matchAll(
+      /<rect class="usage-chart-hatch-overlay" data-account="([^"]*)" data-date="[^"]*" data-pattern="(usage-chart-p-\d+)"/g,
+    ),
+  ];
+  assert.equal(overlays.length, 9);
+  assert.equal(overlays.filter((m) => m[2] === 'usage-chart-p-1').length, 8);
+  assert.equal(overlays.filter((m) => m[2] === 'usage-chart-p-2').length, 1);
+  const byUser = Object.fromEntries(
+    baseSegments.map((m) => [m[2], { color: m[1], pattern: m[3] || '' }]),
+  );
+  // Index 0 et 8 partagent la couleur chart-c1 mais pas le motif.
+  assert.equal(byUser.u00.color, 'chart-c1');
+  assert.equal(byUser.u00.pattern, '');
+  assert.equal(byUser.u08.color, 'chart-c1');
+  assert.equal(byUser.u08.pattern, 'usage-chart-p-1');
+  assert.equal(byUser.u16.color, 'chart-c1');
+  assert.equal(byUser.u16.pattern, 'usage-chart-p-2');
+  // Legende : 8 aplats + 9 motifs avec des ids uniques et surs.
+  const legendStart = html.indexOf('<ul class="admin-chart-legend">');
+  const legend = html.slice(legendStart, html.indexOf('</ul>', legendStart));
+  assert.equal(
+    [...legend.matchAll(/<span class="admin-chart-swatch chart-c\d" aria-hidden="true"><\/span>/g)]
+      .length,
+    8,
+  );
+  assert.equal([...legend.matchAll(/admin-chart-swatch-pattern/g)].length, 9);
+  const legendIds = [
+    ...legend.matchAll(/<pattern id="(usage-chart-legend-p-\d+)"/g),
+  ].map((m) => m[1]);
+  assert.equal(legendIds.length, 9);
+  assert.equal(new Set(legendIds).size, 9);
+  assert.ok(legendIds.every((id) => /^usage-chart-legend-p-\d+$/.test(id)));
+  assert.equal([...legend.matchAll(/ data-pattern="usage-chart-p-\d+"/g)].length, 9);
+});
+
+test('usage 0.24.0 : graduations Y entieres, croissantes et alignees sur la grille', () => {
+  const now = Date.parse('2026-12-25T12:00:00Z');
+  const today = Date.parse('2026-12-25T09:00:00Z');
+  const renderFor = (amount) => {
+    const accountsList = [
+      { username: 'lea', threads: [{ opencodeSessionId: 's' }], hiddenThreads: [] },
+    ];
+    const entries = new Map([
+      ['s', { id: 's', tokens: {}, time: { created: now, updated: now } }],
+    ]);
+    const message = parseOpencodeUsageMessage({
+      type: 'assistant',
+      finish: 'stop',
+      time: { created: today },
+      tokens: { input: amount },
+    });
+    const series = buildUsageSeries(
+      accountsList,
+      entries,
+      new Map([['s', [message]]]),
+      now,
+    );
+    return renderAdminUsageChart({ available: true, series });
+  };
+  const labelsOf = (html) =>
+    [
+      ...html.matchAll(
+        /<text class="usage-chart-y-label" x="[^"]*" y="([^"]*)" text-anchor="end" dy="3">([^<]*)<\/text>/g,
+      ),
+    ].map((m) => ({ y: Number(m[1]), text: m[2] }));
+  const linesOf = (html) =>
+    [
+      ...html.matchAll(
+        /<line class="usage-chart-grid" x1="[^"]*" y1="([^"]*)" x2="[^"]*" y2="([^"]*)"><\/line>/g,
+      ),
+    ].map((m) => ({ y1: Number(m[1]), y2: Number(m[2]) }));
+  const parseCompact = (text) => {
+    const parts = text.replace(/\u00a0/g, ' ').split(' ');
+    const num = Number(parts[0].replace(',', '.'));
+    const unit = parts[1] || '';
+    return num * (unit === 'k' ? 1e3 : unit === 'M' ? 1e6 : 1);
+  };
+  // Petits volumes : echelle minimale 4, libelles entiers 0..4.
+  for (const amount of [1, 2, 3]) {
+    const html = renderFor(amount);
+    const labels = labelsOf(html);
+    assert.equal(labels.length, 5, `5 graduations pour max ${amount}`);
+    assert.deepEqual(labels.map((label) => label.text), ['0', '1', '2', '3', '4']);
+    const lines = linesOf(html);
+    assert.equal(lines.length, 5);
+    assert.deepEqual(labels.map((label) => label.y), lines.map((line) => line.y1));
+  }
+  // Autres volumes (dont max = 4 et tres grand) : croissants, uniques, alignes.
+  for (const amount of [4, 5, 12, 2500000, 2000000000]) {
+    const html = renderFor(amount);
+    const labels = labelsOf(html);
+    assert.equal(labels.length, 5, `5 graduations pour max ${amount}`);
+    const values = labels.map((label) => parseCompact(label.text));
+    for (let index = 1; index < values.length; index += 1) {
+      assert.ok(
+        values[index] > values[index - 1],
+        `libelles strictement croissants pour max ${amount}: ${labels.map((l) => l.text)}`,
+      );
+    }
+    assert.equal(new Set(labels.map((label) => label.text)).size, 5);
+    const lines = linesOf(html);
+    assert.equal(lines.length, 5);
+    assert.deepEqual(labels.map((label) => label.y), lines.map((line) => line.y1));
   }
 });

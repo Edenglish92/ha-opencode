@@ -1,0 +1,28 @@
+{
+  "verdict": "PASS",
+  "hash": "38e7b03c167aa9ec6f3fff270a7be9e7868ea682ee24caf1331e2cf731ae4f93",
+  "session": "ses_d5336d87bffeh96MOdh6Yu1BUO",
+  "agent": "reviewer",
+  "created_at": "2026-12-25T10:42:03Z",
+  "findings": "Aucun constat retenu : sur le delta comme sur le diff complet, je n'ai trouvé ni erreur de logique, ni cas limite non traité, ni violation de garantie écrite (ADR/CHANGELOG/DOCS), ni permission élargie, ni incohérence de version.\n\nPoints vérifiés sans défaut réel :\n- `opencode_vscode/family-portal.mjs:3441-3548` : bornes de pagination (8 pages/session, 80 total), arrêt sur page vide/courte/ancienne, boucle de curseur, budget `min(usageSeriesTimeoutMs, budget)` et absence de cache en cas d'échec correspondent à ADR-0091.\n- `family-portal.mjs:721-872` : fenêtre Europe/Paris, recherche binaire de minuit (DST) et agrégation par jour/compte (visibles + masqués, dédupliqués) cohérentes avec les tests et la doc.\n- `family-portal.mjs:2111-2312` : échappement de tous les noms, ids de motifs distincts, palette et combinaisons 8×7=56 conformes.\n- Versions 0.24.0 alignées dans les trois `config.yaml`, `integrations/opencode_assist/manifest.json` et les quatre `CHANGELOG.md` ; pas de régression au regard des risques acceptés (le bump de `opencode_vscode_ro/config.yaml` y est explicitement hors grief).\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "d72bd411f046ea6d6706d4a53745108a7d11555d",
+    "docs/adr/0088-atelier-lively-replies.md": "0193e34960cc31364762d3057c73b09377bc2fe5",
+    "docs/adr/0089-atelier-thread-delete-keeps-opencode-session.md": "626a90ce38a095933160fb0a87384dcae367e154",
+    "docs/adr/0090-atelier-admin-usage.md": "fb23825a92c46391f0e97360ccac6eb14df25fad",
+    "docs/adr/0091-atelier-admin-usage-chart.md": "0a999d32bcfb9775b02b205ca5dd119f9e8ddb78",
+    "docs/adr/0092-portal-admin-mobile-cards.md": "6a5f512f1d8c9247ad52b4872acbd7f41377267a",
+    "docs/adr/README.md": "2005c2203d41aa2eb0f8d45d0bc0309b50b6108d",
+    "integrations/opencode_assist/manifest.json": "c80b62ba8ba44f52b32fefe560273e0c7293a0cb",
+    "opencode_vscode/CHANGELOG.md": "d72bd411f046ea6d6706d4a53745108a7d11555d",
+    "opencode_vscode/config.yaml": "869893e2da70cf55973676ae8eead496a02570be",
+    "opencode_vscode/family-portal.mjs": "64c7f21ed75fb3ebe9b924760da3374ae0cfd1c8",
+    "opencode_vscode/family-portal/app.css": "4eca30109b225c60df889b2033b4fda0457dc9aa",
+    "opencode_vscode_famille/CHANGELOG.md": "d72bd411f046ea6d6706d4a53745108a7d11555d",
+    "opencode_vscode_famille/DOCS.md": "66c0c630c0dd38dba0e876dc8ea913b09aaadbee",
+    "opencode_vscode_famille/config.yaml": "39dadd52cc077d693b76b2fae574f1cd564e2b56",
+    "opencode_vscode_ro/CHANGELOG.md": "d72bd411f046ea6d6706d4a53745108a7d11555d",
+    "opencode_vscode_ro/config.yaml": "ba1ee82c8fa149cf574e763489a9e5263ad7e727",
+    "scripts/test-family-portal.mjs": "db9714284adc0392589c959f83b236f080d4cff7"
+  }
+}

@@ -71,31 +71,31 @@ logged):
 existing admin page with its auth/TOTP gate; no new route, no member
 exposure):
 
-- `handleAdminPage` (`opencode_vscode/family-portal.mjs:5899-5923`, awaited
-  at `:6396`) calls `fetchOpencodeUsage()` and passes a `usage` object to
-  `renderAdminPage` (`:1967-2041`, section inserted at `:2025`);
-  `renderAdminUsageSection` (`:1914-1965`) renders a `<section
+- `handleAdminPage` (`opencode_vscode/family-portal.mjs:6440-6478`, awaited
+  at `:6951`) calls `fetchOpencodeUsage()` and passes a `usage` object to
+  `renderAdminPage` (`:2370-2445`, section inserted at `:2429`);
+  `renderAdminUsageSection` (`:2314-2368`) renders a `<section
   class="admin-usage">` table with one row per account
-  (`tr.admin-usage-row[data-account]`, sorted, `:1927-1943`) and a `<tfoot>`
-  global `tr.admin-usage-total` row (`:1944-1954`). Columns: **Compte,
+  (`tr.admin-usage-row[data-account]`, sorted, `:2329-2345`) and a `<tfoot>`
+  global `tr.admin-usage-total` row (`:2346-2356`). Columns: **Compte,
   Sessions, Entrée, Sortie, Raisonnement, Cache lu, Cache écrit, Total**
-  (`:1960`); numbers are formatted with a plain space thousands separator
-  (`formatUsageNumber`, `:1910-1912`). Markup uses only escaped text from
+  (`:2362`); numbers are formatted with a plain space thousands separator
+  (`formatUsageNumber`, `:2106-2108`). Markup uses only escaped text from
   the server, no `innerHTML`, no CSP change, no `app.js`/`app.css` change
   needed (existing `.table-wrap` table styles); the section carries
   `aria-labelledby` and `<caption>`, headers have `scope`. **Distinction
   « non fourni » / « indisponible »**: when `usage` is absent or not an
-  object (`:1914-1917`) the section renders nothing — this is the case of
+  object (`:2314-2317`) the section renders nothing — this is the case of
   the admin POST error renders (`handleAdminAccountsCreate`/`handleAdminAccountAction`
-  error paths, e.g. `:5707`,`:5761`) which never call `fetchOpencodeUsage`,
+  error paths, e.g. `:6248`,`:6302`) which never call `fetchOpencodeUsage`,
   so no misleading « indisponible » appears next to « Ce compte existe
   déjà. »; the « Usage OpenCode indisponible (serveur injoignable ou réponse
-  invalide). » message (`:1919-1923`) is shown only for the
+  invalide). » message (`:2320-2325`) is shown only for the
   `{available:false}` object returned by a real `fetchOpencodeUsage`
   failure.
 - **Sessions counted**: distinct non-empty `opencodeSessionId` values across
   the account's visible `threads` **and** `hiddenThreads`
-  (`accountOpencodeSessionIds`, `:610-626`), deduplicated per account. A
+  (`accountOpencodeSessionIds`, `:632-648`), deduplicated per account. A
   mapped id absent from the OpenCode session list (session deleted/gone) is
   ignored: it adds 0 tokens and is not counted. OpenCode sessions with no
   thread mapping cannot be attributed to an account and are ignored. An
@@ -103,11 +103,11 @@ exposure):
   account stays listed with its counters.
 - **Tokens counted**: only numeric counters extracted from the session
   summary — `input`, `output`, `reasoning`, `cache.read`, `cache.write`
-  (`parseOpencodeUsageSession`, `:565-580`; `cacheRead`/`cacheWrite` internal
+  (`parseOpencodeUsageSession`, `:587-602`; `cacheRead`/`cacheWrite` internal
   names). Negative/non-numeric/missing values become `0` (`nonNegativeCount`,
-  `:554-557`). `Total = input + output + reasoning + cacheRead + cacheWrite`
-  (`opencodeTokensTotal`, `:629-638`). Per-account and global sums are
-  computed from those counters (`summarizeAccountUsage`, `:648-676`), the
+  `:576-579`). `Total = input + output + reasoning + cacheRead + cacheWrite`
+  (`opencodeTokensTotal`, `:651-660`). Per-account and global sums are
+  computed from those counters (`summarizeAccountUsage`, `:670-698`), the
   global total deduplicating session ids across accounts. `cost`, `model`,
   session `title` and message content are never kept, displayed or logged
   (`parseOpencodeUsageSession` returns only `{id, tokens}`).
@@ -117,40 +117,40 @@ exposure):
   from the session disappearing (session reset/disable/account deletion clears
   thread mappings via `clearAccountThreadSessions` and deletes the sessions;
   hidden threads are included).
-- **Fetch strategy / budget**: `fetchOpencodeUsage` (`:2954-3007`) calls
+- **Fetch strategy / budget**: `fetchOpencodeUsage` (`:3366-3548`) calls
   `GET /api/session?limit=200`, following `cursor.next` up to **10 pages
   (2000 sessions max)** (`USAGE_PAGE_LIMIT = 200`, `USAGE_MAX_PAGES = 10`,
   `:60-61`), through the existing `opencodeRequest` (Basic auth header,
   `Accept: application/json`, GET only, no write). **Global budget**:
-  `deadline = Date.now() + usageTimeoutMs` (`:2968`) is shared by all pages;
-  before each page the remaining time is checked (`:2973-2974`) and
+  `deadline = Date.now() + usageTimeoutMs` (`:3381`) is shared by all pages;
+  before each page the remaining time is checked (`:3386-3387`) and
   `opencodeRequest` receives `timeoutMs = min(opencodeRequestTimeoutMs,
-  remaining)` (`:2979`), so `/admin` cannot block beyond the budget even if
+  remaining)` (`:3392`), so `/admin` cannot block beyond the budget even if
   OpenCode is slow (`DEFAULT_USAGE_TIMEOUT_MS = 4000`, `:58`, option
-  `usageTimeoutMs`, `:2472`). Pagination stops **only** on `!cursor.next` or
-  an empty page (`:2995-2998`), never on `list.length < 200` (a server
+  `usageTimeoutMs`, `:2876`). Pagination stops **only** on `!cursor.next` or
+  an empty page (`:3409-3412`), never on `list.length < 200` (a server
   capping a page below 200 with a `cursor.next` still has its next page
-  read); an identical cursor already seen (`seenCursors`, `:2969`,
-  `:2999-3001`) and the 10-page cap bound a loop. **Decision on incomplete
+  read); an identical cursor already seen (`seenCursors`, `:3382`,
+  `:3413-3415`) and the 10-page cap bound a loop. **Decision on incomplete
   pagination**: any error, timeout, invalid payload (`data` not an array),
   cursor loop, global deadline or 10-page cap still followed by a
-  `cursor.next` returns `{available:false}` (`:3003-3006`) — no silent
+  `cursor.next` returns `{available:false}` (`:3417-3420`, wrapper `:3424-3425`) — no silent
   partial result, never throws to the page; `renderAdminUsageSection`
   displays « Usage OpenCode indisponible (serveur injoignable ou réponse
   invalide). » and `/admin` still answers `200`.
 - **Cache**: one bounded in-memory entry `usageCache = {at, sessions}`
-  (`:2498`), TTL `DEFAULT_USAGE_CACHE_MS = 60000` (`:59`, option
-  `usageCacheMs`, `:2473`, checked at `:2963-2966`, stored only on a
-  complete success at `:2996`). Failures/incomplete runs are **not** cached
+  (`:2909`), TTL `DEFAULT_USAGE_CACHE_MS = 60000` (`:59`, option
+  `usageCacheMs`, `:2877`, checked at `:3376-3379`, stored only on a
+  complete success at `:3410`). Failures/incomplete runs are **not** cached
   so the next load retries. No disk storage, no new secret, no schema change
   in `accounts.json`; only `GET /api/session` is added to OpenCode reads, no
   message body is fetched and no `DELETE`/`POST` is emitted by the usage
   view.
 - **Access control**: the table lives on the existing admin-only `/admin`
-  route (`requireAdminPage` at `:4584`, route `:6389-6398`); members still
+  route (`requireAdminPage` at `:5125`, route `:6944-6953`); members still
   get `403`, anonymous `303` to login; `/api/admin` remains `401/403`. No new
   public or member endpoint is added.
-- Tests (`scripts/test-family-portal.mjs:14763-15122`): pure parsing
+- Tests (`scripts/test-family-portal.mjs:14774-15133`): pure parsing
   (fields, negative/non-numeric coerced to 0, no title/content/model kept,
   missing tokens zeros), per-account aggregation (visible + hidden, dedup,
   disappeared session ignored, account without session, global total),
@@ -161,11 +161,11 @@ exposure):
   `500` → `/admin` still `200` with « indisponible », failure retried),
   cache/TTL/pagination (`limit=200`, `cursor=CUR1`, 60 s cache hit, refresh
   after expiry), admin POST error render without any « indisponible »
-  section (`:15019-15041`), short page with `cursor.next` still read,
+  section (`:15030-15052`), short page with `cursor.next` still read,
   global budget cutting a slow second page in time and cursor loop bounded
-  to 2 requests (`:15043-15122`). The fake OpenCode server handles
+  to 2 requests (`:15054-15133`). The fake OpenCode server handles
   `GET /api/session` (`sessionList`, `sessionListHandler`, gate/delay at
-  `:207-227`, field `:102`). Suite 127 tests green.
+  `:218-238`, field `:113`). Suite 127 tests green.
 
 ## Consequences
 
