@@ -52,6 +52,13 @@ export const DRAFT_READ_LIMIT = 10;
 // rejette avant la fin d'un tour long et le fil est classe injoignable.
 export const DEFAULT_WAIT_SLICE_MS = 120000;
 const MAX_WAIT_SLICE_MS = 240000;
+// Usage par compte (ADR-0090) : lecture bornee de `GET /api/session`, cache
+// memoire courts (une entree, TTL) pour ne pas marteler OpenCode a chaque
+// affichage de /admin. Pagination : 200 sessions par page, 10 pages max.
+export const DEFAULT_USAGE_TIMEOUT_MS = 4000;
+export const DEFAULT_USAGE_CACHE_MS = 60000;
+const USAGE_PAGE_LIMIT = 200;
+const USAGE_MAX_PAGES = 10;
 const MIN_PORT = 1024;
 const MAX_PORT = 65535;
 const RESERVED_USERNAMES = new Set(['__proto__', 'prototype', 'constructor']);
@@ -532,6 +539,140 @@ function renderQrDataUri(otpauth, command = 'qrencode') {
   } catch {
     return null;
   }
+}
+
+// --- Usage OpenCode par compte (ADR-0090) ----------------------------------
+// Mesure du 2026-12-24 sur OpenCode 2.6.6 (local, 127.0.0.1:4096) :
+//   GET /api/session?limit=200 -> {data:[{id, tokens:{input,output,reasoning,
+//     cache:{read,write}}, ...}], cursor:{previous,next}} (50 par defaut) ;
+//   GET /api/session/<id> -> {data:{...memes champs...}} ;
+//   GET /api/session/<id>/message?order=asc&limit=200 -> messages `user`
+//     (sans tokens) et `assistant` (tokens + cost), limite max 200 ; la somme
+//     des tokens des messages assistant egale exactement les tokens de la
+//     session. On ne lit donc que le resume de session, jamais le contenu.
+
+function nonNegativeCount(value) {
+  const num = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(num) && num > 0 ? Math.floor(num) : 0;
+}
+
+export function emptyOpencodeTokens() {
+  return { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 };
+}
+
+// Ne retient que l'identifiant et les compteurs numeriques : toute autre
+// metadonnee (titre, modele, contenu) est ignoree, jamais affichee ni stockee.
+export function parseOpencodeUsageSession(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  if (typeof entry.id !== 'string' || entry.id.length === 0) return null;
+  const tokens = entry.tokens && typeof entry.tokens === 'object' ? entry.tokens : {};
+  const cache = tokens.cache && typeof tokens.cache === 'object' ? tokens.cache : {};
+  return {
+    id: entry.id,
+    tokens: {
+      input: nonNegativeCount(tokens.input),
+      output: nonNegativeCount(tokens.output),
+      reasoning: nonNegativeCount(tokens.reasoning),
+      cacheRead: nonNegativeCount(cache.read),
+      cacheWrite: nonNegativeCount(cache.write),
+    },
+  };
+}
+
+export function extractOpencodeUsageSessions(payload) {
+  const list = Array.isArray(payload?.data)
+    ? payload.data
+    : Array.isArray(payload)
+      ? payload
+      : [];
+  const out = [];
+  for (const entry of list) {
+    const parsed = parseOpencodeUsageSession(entry);
+    if (parsed) out.push(parsed);
+  }
+  return out;
+}
+
+export function buildOpencodeUsageMap(entries) {
+  const map = new Map();
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    if (entry && typeof entry.id === 'string' && entry.tokens) {
+      map.set(entry.id, entry.tokens);
+    }
+  }
+  return map;
+}
+
+// Identifiants de session d'un compte : fils visibles (`threads`) et fils
+// masques (`hiddenThreads`, ADR-0089), dedupliques. Les fils sans
+// `opencodeSessionId` sont ignores, ainsi que les sessions OpenCode sans
+// fil rattache (aucune attribution possible).
+export function accountOpencodeSessionIds(account) {
+  const ids = new Set();
+  if (!account || typeof account !== 'object') return ids;
+  for (const list of [account.threads, account.hiddenThreads]) {
+    if (!Array.isArray(list)) continue;
+    for (const thread of list) {
+      if (
+        thread &&
+        typeof thread === 'object' &&
+        typeof thread.opencodeSessionId === 'string' &&
+        thread.opencodeSessionId
+      ) {
+        ids.add(thread.opencodeSessionId);
+      }
+    }
+  }
+  return ids;
+}
+
+export function opencodeTokensTotal(tokens) {
+  if (!tokens || typeof tokens !== 'object') return 0;
+  return (
+    nonNegativeCount(tokens.input) +
+    nonNegativeCount(tokens.output) +
+    nonNegativeCount(tokens.reasoning) +
+    nonNegativeCount(tokens.cacheRead) +
+    nonNegativeCount(tokens.cacheWrite)
+  );
+}
+
+function addTokens(target, tokens) {
+  target.input += nonNegativeCount(tokens.input);
+  target.output += nonNegativeCount(tokens.output);
+  target.reasoning += nonNegativeCount(tokens.reasoning);
+  target.cacheRead += nonNegativeCount(tokens.cacheRead);
+  target.cacheWrite += nonNegativeCount(tokens.cacheWrite);
+}
+
+export function summarizeAccountUsage(accountsList, usageMap) {
+  const map = usageMap instanceof Map ? usageMap : new Map();
+  const accountsUsage = {};
+  const total = { sessions: 0, tokens: emptyOpencodeTokens(), total: 0 };
+  const globalIds = new Set();
+  for (const account of Array.isArray(accountsList) ? accountsList : []) {
+    if (!account || typeof account.username !== 'string') continue;
+    const tokens = emptyOpencodeTokens();
+    let sessions = 0;
+    for (const id of accountOpencodeSessionIds(account)) {
+      const entry = map.get(id);
+      if (!entry) continue; // session disparue ou non listee : ignoree (0)
+      sessions += 1;
+      addTokens(tokens, entry);
+      if (!globalIds.has(id)) {
+        globalIds.add(id);
+        total.sessions += 1;
+        addTokens(total.tokens, entry);
+      }
+    }
+    accountsUsage[account.username] = {
+      sessions,
+      tokens,
+      total: opencodeTokensTotal(tokens),
+    };
+  }
+  total.total = opencodeTokensTotal(total.tokens);
+  return { accounts: accountsUsage, total };
 }
 
 // --- Extraction des messages OpenCode (forme d'opencode_assist) ------------
@@ -1766,7 +1907,64 @@ ${sections || '<p class="muted">Aucun compte.</p>'}
   });
 }
 
-function renderAdminPage({ account, csrf, accounts, notice = '', error = '' }) {
+function formatUsageNumber(value) {
+  return String(nonNegativeCount(value)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+}
+
+function renderAdminUsageSection(usage) {
+  // `usage` absent (rendus d'erreur des POST admin, qui n'appellent pas
+  // fetchOpencodeUsage) : aucune section, pas de faux diagnostic de panne.
+  if (!usage || typeof usage !== 'object') return '';
+  const heading = `<h2 id="admin-usage-title">Usage par compte</h2>`;
+  if (!usage.available || !usage.summary) {
+    return `<section class="admin-usage" aria-labelledby="admin-usage-title">
+${heading}
+<p class="muted" role="status">Usage OpenCode indisponible (serveur injoignable ou réponse invalide).</p>
+</section>`;
+  }
+  const summary = usage.summary;
+  const usernameList = Object.keys(summary.accounts).sort((a, b) => a.localeCompare(b));
+  const rows = usernameList
+    .map((username) => {
+      const entry = summary.accounts[username];
+      const u = escapeHtml(username);
+      const t = entry.tokens;
+      return `<tr class="admin-usage-row" data-account="${u}">
+<th scope="row">${u}</th>
+<td>${formatUsageNumber(entry.sessions)}</td>
+<td>${formatUsageNumber(t.input)}</td>
+<td>${formatUsageNumber(t.output)}</td>
+<td>${formatUsageNumber(t.reasoning)}</td>
+<td>${formatUsageNumber(t.cacheRead)}</td>
+<td>${formatUsageNumber(t.cacheWrite)}</td>
+<td>${formatUsageNumber(entry.total)}</td>
+</tr>`;
+    })
+    .join('\n');
+  const t = summary.total.tokens;
+  const totalRow = `<tr class="admin-usage-total">
+<th scope="row">Total</th>
+<td>${formatUsageNumber(summary.total.sessions)}</td>
+<td>${formatUsageNumber(t.input)}</td>
+<td>${formatUsageNumber(t.output)}</td>
+<td>${formatUsageNumber(t.reasoning)}</td>
+<td>${formatUsageNumber(t.cacheRead)}</td>
+<td>${formatUsageNumber(t.cacheWrite)}</td>
+<td>${formatUsageNumber(summary.total.total)}</td>
+</tr>`;
+  return `<section class="admin-usage" aria-labelledby="admin-usage-title">
+${heading}
+<p class="muted">Sessions OpenCode et tokens consommés, cumulés depuis la création de chaque session (fils visibles et masqués).</p>
+<div class="table-wrap"><table>
+<caption class="muted">Compteurs de tokens déclarés par l'API OpenCode, aucun contenu de message.</caption>
+<thead><tr><th scope="col">Compte</th><th scope="col">Sessions</th><th scope="col">Entrée</th><th scope="col">Sortie</th><th scope="col">Raisonnement</th><th scope="col">Cache lu</th><th scope="col">Cache écrit</th><th scope="col">Total</th></tr></thead>
+<tbody>${rows}</tbody>
+<tfoot>${totalRow}</tfoot>
+</table></div>
+</section>`;
+}
+
+function renderAdminPage({ account, csrf, accounts, notice = '', error = '', usage = null }) {
   const list = Object.values(accounts).sort((a, b) => a.username.localeCompare(b.username));
   const rows = list
     .map((item) => {
@@ -1809,6 +2007,7 @@ function renderAdminPage({ account, csrf, accounts, notice = '', error = '' }) {
   const errorHtml = error
     ? `<p class="error" role="alert">${escapeHtml(error)}</p>`
     : '';
+  const usageHtml = renderAdminUsageSection(usage);
   return layout({
     title: 'Administration',
     csrf,
@@ -1823,6 +2022,7 @@ ${errorHtml}
 <thead><tr><th>Compte</th><th>Rôle</th><th>État</th><th>MFA</th><th>Discussions</th><th>Actions</th></tr></thead>
 <tbody>${rows}</tbody>
 </table></div>
+${usageHtml}
 <h2>Créer un compte membre</h2>
 <form method="post" action="/admin/accounts" class="card">
 <input type="hidden" name="_csrf" value="${escapeHtml(csrf)}">
@@ -2269,6 +2469,8 @@ export function createPortal(options = {}) {
   const socketLockBaseMs = isPositiveInt(options.socketLockBaseMs, 60000);
   const socketLockMaxMs = isPositiveInt(options.socketLockMaxMs, 15 * 60 * 1000);
   const opencodeRequestTimeoutMs = isPositiveInt(options.requestTimeoutMs, 15000);
+  const usageTimeoutMs = isPositiveInt(options.usageTimeoutMs, DEFAULT_USAGE_TIMEOUT_MS);
+  const usageCacheMs = isPositiveInt(options.usageCacheMs, DEFAULT_USAGE_CACHE_MS);
   const uploadBodyTimeoutMs = isPositiveInt(options.uploadBodyTimeoutMs, UPLOAD_BODY_TIMEOUT_MS);
   const qrencodeCommand =
     typeof options.qrencodeCommand === 'string' && options.qrencodeCommand
@@ -2292,6 +2494,8 @@ export function createPortal(options = {}) {
   const activityCache = new Map();
   const activityInFlight = new Map();
   const draftAccumulators = new Map();
+  // Cache memoire unique (TTL) de l'usage OpenCode par session (ADR-0090).
+  let usageCache = null;
   let server = null;
   let actualPort = configuredPort;
 
@@ -2745,6 +2949,61 @@ export function createPortal(options = {}) {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  // Usage par compte (ADR-0090) : `GET /api/session` pagine (200 par page,
+  // 10 pages max = 2000 sessions, arret sur `!cursor.next` ou page vide, pas
+  // sur la taille de page) donne les compteurs de toutes les sessions ; on ne
+  // garde que id + tokens. Budget GLOBAL `usageTimeoutMs` partage entre les
+  // pages (deadline, timeout par requete = temps restant). Toute pagination
+  // incomplete (erreur, timeout, reponse invalide, boucle de curseur, 10 pages
+  // avec suite) retourne `{available:false}` : pas de resultat partiel
+  // silencieux, aucun contenu, aucune exception vers la page, rien en cache.
+  async function fetchOpencodeUsage() {
+    const current = now();
+    if (usageCache && current - usageCache.at < usageCacheMs) {
+      return { available: true, sessions: usageCache.sessions };
+    }
+    const sessions = new Map();
+    const deadline = Date.now() + usageTimeoutMs;
+    const seenCursors = new Set();
+    let cursor = '';
+    try {
+      for (let page = 0; page < USAGE_MAX_PAGES; page += 1) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) return { available: false, sessions: null };
+        const params = new URLSearchParams();
+        params.set('limit', String(USAGE_PAGE_LIMIT));
+        if (cursor) params.set('cursor', cursor);
+        const payload = await opencodeRequest('GET', `/api/session?${params.toString()}`, {
+          timeoutMs: Math.max(1, Math.min(opencodeRequestTimeoutMs, remaining)),
+        });
+        const list =
+          payload && Array.isArray(payload.data)
+            ? payload.data
+            : Array.isArray(payload)
+              ? payload
+              : null;
+        if (!list) throw new OpencodeError('http', 'Reponse usage OpenCode invalide.');
+        for (const entry of extractOpencodeUsageSessions(payload)) {
+          sessions.set(entry.id, entry.tokens);
+        }
+        const next =
+          payload && payload.cursor && typeof payload.cursor.next === 'string'
+            ? payload.cursor.next
+            : '';
+        if (!next || list.length === 0) {
+          usageCache = { at: now(), sessions };
+          return { available: true, sessions };
+        }
+        if (seenCursors.has(next)) break; // boucle de curseur : bornee, incomplete
+        seenCursors.add(next);
+        cursor = next;
+      }
+    } catch {
+      return { available: false, sessions: null };
+    }
+    return { available: false, sessions: null };
   }
 
   function ensureAccountDir(username) {
@@ -5637,12 +5896,19 @@ export function createPortal(options = {}) {
     deleteSessionsForAccount(account.username);
   }
 
-  function handleAdminPage(req, res, sess, url) {
+  async function handleAdminPage(req, res, sess, url) {
     const okCode = url.searchParams.get('ok');
     const notice =
       typeof okCode === 'string' && Object.hasOwn(ADMIN_NOTICES, okCode)
         ? ADMIN_NOTICES[okCode]
         : '';
+    const usageResult = await fetchOpencodeUsage();
+    const usage = usageResult.available
+      ? {
+          available: true,
+          summary: summarizeAccountUsage(Object.values(accounts), usageResult.sessions),
+        }
+      : { available: false, summary: null };
     sendHtml(
       res,
       200,
@@ -5651,6 +5917,7 @@ export function createPortal(options = {}) {
         csrf: sess.csrf,
         accounts,
         notice,
+        usage,
       }),
     );
   }
@@ -6126,7 +6393,7 @@ export function createPortal(options = {}) {
       }
       const authed = requireAdminPage(sess, res);
       if (!authed) return;
-      handleAdminPage(req, res, authed, url);
+      await handleAdminPage(req, res, authed, url);
       return;
     }
 

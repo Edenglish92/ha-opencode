@@ -1,0 +1,26 @@
+{
+  "verdict": "PASS",
+  "hash": "56644b5ba30811d67adbffe16c5c6d05bf90098fe831afb6052f32866ba9920a",
+  "session": "ses_d55771040ffehTHtD5hVyndyaB",
+  "agent": "reviewer",
+  "created_at": "2026-12-25T00:12:20Z",
+  "findings": "Après lecture complète du diff (et du delta, identique), aucun défaut réel de logique, cas limite, permission ou contradiction n'a été trouvé avec un chemin d'exécution concret : la pagination par curseur est bornée (`seenCursors` + cap 10 pages), le budget global est respecté avant chaque page et par requête, tout échec ou pagination incomplète retourne `{available:false}` sans cache, et la table reste réservée à `/admin` (même gate `requireAdminPage`, aucun nouvel endpoint). La montée de version 0.23.0 et le pin 2.6.7 sont cohérents sur les trois `config.yaml`, le manifest et les quatre CHANGELOG ; le fichier de risques ne montre pas de régression (le bump de `opencode_vscode_ro/config.yaml` y est explicitement couvert).\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "76774bd34aed7a3931003f927fab03e159e9df04",
+    "docs/adr/0088-atelier-lively-replies.md": "5129e6417c7875521f2ad22fca35b868fc1511b1",
+    "docs/adr/0089-atelier-thread-delete-keeps-opencode-session.md": "ad065ccec2e0f4821cd32606259d3203e98bf2e1",
+    "docs/adr/0090-atelier-admin-usage.md": "2df328d9eb9c2465db37a1bae87133d10b2982fa",
+    "docs/adr/README.md": "70241278aa3c7fcd85ab410b2ca7d840946e9a3f",
+    "integrations/opencode_assist/manifest.json": "d17d29819423d4224d348995eb0b84e8e6520322",
+    "opencode_vscode/CHANGELOG.md": "76774bd34aed7a3931003f927fab03e159e9df04",
+    "opencode_vscode/config.yaml": "1ebc91a3efe76992ff9c08ddb5a2c92c3474bfae",
+    "opencode_vscode/family-portal.mjs": "f16226eb541670f0c9ab33197a84e04345007cc8",
+    "opencode_vscode/run.sh": "ad246b47eb25ca11b15341578cc94947866a979b",
+    "opencode_vscode_famille/CHANGELOG.md": "76774bd34aed7a3931003f927fab03e159e9df04",
+    "opencode_vscode_famille/DOCS.md": "82447e74c939d60f066f2c30c887a7a15ab31982",
+    "opencode_vscode_famille/config.yaml": "5345f8f370e8ef0f5c006799526853e444d0ca24",
+    "opencode_vscode_ro/CHANGELOG.md": "76774bd34aed7a3931003f927fab03e159e9df04",
+    "opencode_vscode_ro/config.yaml": "74bdde7a5e84ec1cb4c6182e1f51246985a2f7d9",
+    "scripts/test-family-portal.mjs": "165372214e719c12e72d79c28cadc0a20d7d16cc"
+  }
+}

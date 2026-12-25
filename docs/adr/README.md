@@ -125,4 +125,4 @@ Four digits, assigned at creation, never reused. No file is deleted.
 | [0087](0087-portal-thread-multi-delete.md) | Family portal: multiple thread selection and batch deletion (amends ADR-0054) | accepted | 2026-12-24 |
 | [0088](0088-atelier-lively-replies.md) | Atelier: lively family replies (rich Markdown, emojis, one-shot arrival animation) with strict plain-text exception (amends ADR-0085, ADR-0086) | accepted | 2026-12-24 |
 | [0089](0089-atelier-thread-delete-keeps-opencode-session.md) | Atelier: hiding a thread keeps its OpenCode session (amends ADR-0054, ADR-0087) | accepted | 2026-12-24 |
-| [0090](0090-atelier-admin-usage.md) | Atelier admin: per-user session and token usage | proposed | 2026-12-24 |
+| [0090](0090-atelier-admin-usage.md) | Atelier admin: per-user session and token usage | accepted | 2026-12-24 |

@@ -1,5 +1,84 @@
 # Changelog
 
+## 0.23.0
+
+- **Atelier admin: per-account session and token usage (ADR-0090, amending
+  ADR-0054 and ADR-0089)**: `/admin` gains a server-rendered
+  `section.admin-usage` « Usage par compte » table (`renderAdminUsageSection`,
+  `family-portal.mjs:1914-1965`, inserted at `:2025`) with one row per
+  account and a global `tfoot` total row: **Compte, Sessions, Entrée, Sortie,
+  Raisonnement, Cache lu, Cache écrit, Total** (`:1960`), space-separated
+  integers (`formatUsageNumber`, `:1910-1912`), escaped text only, no
+  `innerHTML`, no CSP or `app.js`/`app.css` change. The section renders only
+  when `usage` is an object (`:1914-1917`): the admin POST error renders pass
+  no `usage` and show no usage block (no misleading « indisponible » next to
+  « Ce compte existe déjà. »); « Usage OpenCode indisponible (serveur
+  injoignable ou réponse invalide). » (`:1919-1923`) appears only for a real
+  `fetchOpencodeUsage` failure (`{available:false}`). Sessions are the distinct
+  non-empty `opencodeSessionId` values of visible `threads` and
+  `hiddenThreads` (`accountOpencodeSessionIds`, `:610-627`, so hidden threads
+  kept by ADR-0089 still count); an id absent from OpenCode is ignored (0, not
+  counted), unmapped sessions cannot be attributed, an account without a
+  session shows `0`, a disabled account stays listed. Tokens come from the
+  session summary counters `input`, `output`, `reasoning`, `cache.read`,
+  `cache.write` (`parseOpencodeUsageSession`, `:565-580`; negatives /
+  non-numeric / missing → `0`), `Total` is their sum
+  (`opencodeTokensTotal`, `:629-638`), aggregated per account and globally
+  with session-id deduplication (`summarizeAccountUsage`, `:648-676`).
+  **Measured on OpenCode 2.6.6 (2026-12-24, local API)**:
+  `GET /api/session` returns `{data:[…], cursor:{previous,next}}` (50 by
+  default, `limit` accepted, pages chained by `cursor`; measured 1000 + 911 of
+  1911 sessions) with per session
+  `tokens:{input,output,reasoning,cache:{read,write}}`, `cost`, `model`,
+  `time`; `GET /api/session/<id>/message?order=asc&limit=200` returns user
+  messages without tokens and assistant messages with the same token shape
+  (limit max 200), and the sum of assistant message tokens equals the session
+  summary exactly (measured `input=125906, output=4621, reasoning=8707,
+  cache.read=1011200, cache.write=0`), so only the session list is read —
+  never a message body, title or model. `cost` measured `0` everywhere and
+  `model` can mix across sessions, so neither is displayed. **Period**:
+  cumulative since the creation of each attached session (no 24 h/7 d window;
+  it would need paging all messages). Source: one paginated
+  `GET /api/session?limit=200` (max 10 pages = 2000 sessions,
+  `USAGE_PAGE_LIMIT`/`USAGE_MAX_PAGES`, `:60-61`) through `opencodeRequest`
+  (GET only, Basic auth). **Global budget**: `deadline = Date.now() +
+  usageTimeoutMs` (`:2968`) shared by all pages, remaining time checked before
+  each page (`:2973-2974`) and passed as per-request timeout
+  `min(requestTimeoutMs, remaining)` (`:2979`), default `usageTimeoutMs`
+  4000 ms (`:58,2472`), so `/admin` cannot block beyond the budget.
+  Pagination stops only on `!cursor.next` or an empty page (`:2995-2998`),
+  never on a short page (a page under 200 with `cursor.next` still reads the
+  next page); `seenCursors` (`:2969,2999-3001`) and the 10-page cap bound a
+  cursor loop. Any incomplete pagination (error, timeout, invalid payload,
+  cursor loop, global deadline, 10-page cap with next cursor) returns
+  `{available:false}` — no silent partial result, nothing cached;
+  `fetchOpencodeUsage` (`:2954-3007`) keeps only `{id, tokens}` and caches a
+  complete success in one in-memory entry for 60 s (`usageCacheMs`,
+  `:59,2473,2498,2963-2966,2996`). On error `/admin` still answers `200` with
+  « Usage OpenCode indisponible (serveur injoignable ou réponse invalide). »
+  (`:1919-1923`). Admin only: same `/admin` gate (`requireAdminPage`,
+  `:4584`; `handleAdminPage` `:5899-5923`, route await `:6396`), no new route,
+  member `403`; no content, title, session id or secret logged or displayed;
+  no new storage or secret.
+  Tests `scripts/test-family-portal.mjs:14763-15122` (parsing, aggregation
+  visible + hidden + disappeared + no-session, admin-only access, no content
+  leak, OpenCode 500 degradation, 60 s cache/TTL, cursor pagination,
+  admin POST error render without any « indisponible » `:15019-15041`, short
+  page with `cursor.next`, global budget cut and cursor loop bounded
+  `:15043-15122`; fake OpenCode `GET /api/session` at `:207-227`,
+  `sessionList` field at `:102`); suite 127 tests green.
+  `opencode_vscode_famille/DOCS.md` Administration section documents the
+  table, fields, cumulative period, cache and limits with recomputed line
+  references; decision recorded in `docs/adr/0090-atelier-admin-usage.md`
+  (accepted).
+- **OpenCode: the pin moves from 2.6.6 to 2.6.7** in `OC_PIN`
+  (`opencode_vscode/run.sh:25`), following the upstream v2.6.7 release while
+  keeping the single-pin contract (`opencode_version` empty follows the
+  image pin, ADR-0018/0033/0037); no schema or option change.
+- App version bumped to 0.23.0 in the three `config.yaml` files and
+  `integrations/opencode_assist/manifest.json`; the four CHANGELOG copies are
+  identical. ADR: 0090, 0089.
+
 ## 0.22.0
 
 - **Atelier: lively family replies with a strict plain-text exception

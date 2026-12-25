@@ -28,6 +28,14 @@ import {
   DEFAULT_HISTORY_TIMEOUT_MS,
   DEFAULT_HISTORY_REFRESH_MS,
   DEFAULT_WAIT_SLICE_MS,
+  DEFAULT_USAGE_TIMEOUT_MS,
+  DEFAULT_USAGE_CACHE_MS,
+  parseOpencodeUsageSession,
+  extractOpencodeUsageSessions,
+  buildOpencodeUsageMap,
+  accountOpencodeSessionIds,
+  opencodeTokensTotal,
+  summarizeAccountUsage,
 } from '../opencode_vscode/family-portal.mjs';
 
 const ADMIN_PASSWORD = 'admin-portal-password-123456';
@@ -91,6 +99,10 @@ async function startFakeOpencode() {
     sessionTitles: null,
     sessionTitle: null,
     sessionTitleGate: null,
+    sessionList: null,
+    sessionListHandler: null,
+    sessionListGate: null,
+    sessionListDelayMs: 0,
   };
   const server = http.createServer(async (req, res) => {
     res.on('error', () => {});
@@ -190,6 +202,27 @@ async function startFakeOpencode() {
       if (typeof fake.messageData === 'function') data = fake.messageData(messageMatch[1]);
       else if (Array.isArray(fake.messageData)) data = fake.messageData;
       send(200, { data });
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/session') {
+      if (fake.sessionListGate) await fake.sessionListGate;
+      if (fake.sessionListDelayMs > 0) {
+        await new Promise((r) => setTimeout(r, fake.sessionListDelayMs));
+      }
+      if (fake.sessionListHandler) {
+        const outcome = await fake.sessionListHandler(record, url.searchParams, fake);
+        if (outcome) {
+          if (outcome.delay) await new Promise((r) => setTimeout(r, outcome.delay));
+          send(outcome.status ?? 200, outcome.body ?? {});
+          return;
+        }
+      }
+      let payload = { data: [] };
+      if (typeof fake.sessionList === 'function') payload = fake.sessionList(url.searchParams, fake);
+      else if (fake.sessionList !== null && fake.sessionList !== undefined) {
+        payload = fake.sessionList;
+      }
+      send(200, payload);
       return;
     }
     const sessionMatch = url.pathname.match(/^\/api\/session\/([^/]+)$/);
@@ -14718,6 +14751,371 @@ test('discussions 0.22.0 : disable et new-session admin purgent aussi les sessio
     assert.equal(storedTom.hiddenThreads.length, 1);
     assert.equal(storedTom.hiddenThreads[0].opencodeSessionId, null, 'mapping du fil masque vide');
     assert.equal(storedTom.opencodeSessionId, null);
+  } finally {
+    await harness.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 0.23.0 — ADR-0090 : usage par compte (sessions et tokens OpenCode)
+// ---------------------------------------------------------------------------
+
+test('usage 0.23.0 : parsing des tokens de session OpenCode sans contenu', () => {
+  assert.equal(DEFAULT_USAGE_TIMEOUT_MS, 4000);
+  assert.equal(DEFAULT_USAGE_CACHE_MS, 60000);
+  const parsed = parseOpencodeUsageSession({
+    id: 'ses_a',
+    title: 'TITRE SECRET',
+    model: { id: 'modele-x' },
+    content: [{ type: 'text', text: 'CONTENU SECRET' }],
+    cost: 0,
+    tokens: { input: 10, output: 20, reasoning: 5, cache: { read: 100, write: 7 } },
+  });
+  assert.deepEqual(parsed, {
+    id: 'ses_a',
+    tokens: { input: 10, output: 20, reasoning: 5, cacheRead: 100, cacheWrite: 7 },
+  });
+  assert.ok(!('title' in parsed) && !('content' in parsed) && !('model' in parsed));
+  assert.deepEqual(
+    parseOpencodeUsageSession({
+      id: 'ses_b',
+      tokens: { input: -3, output: '12', reasoning: null, cache: { read: 'x', write: 2.9 } },
+    }),
+    { id: 'ses_b', tokens: { input: 0, output: 12, reasoning: 0, cacheRead: 0, cacheWrite: 2 } },
+  );
+  assert.deepEqual(parseOpencodeUsageSession({ id: 'ses_c' }).tokens, {
+    input: 0,
+    output: 0,
+    reasoning: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+  });
+  assert.equal(parseOpencodeUsageSession({}), null);
+  assert.equal(parseOpencodeUsageSession({ id: '' }), null);
+  assert.equal(parseOpencodeUsageSession(null), null);
+  assert.equal(opencodeTokensTotal({ input: 1, output: 2, reasoning: 3, cacheRead: 4, cacheWrite: 5 }), 15);
+  const extracted = extractOpencodeUsageSessions({
+    data: [
+      { id: 'ses_a', tokens: { input: 1 } },
+      { id: '' },
+      null,
+      { id: 'ses_b' },
+    ],
+  });
+  assert.equal(extracted.length, 2);
+  const map = buildOpencodeUsageMap(extracted);
+  assert.ok(map.has('ses_a') && map.has('ses_b'));
+  assert.equal(map.get('ses_a').input, 1);
+  assert.equal(map.get('ses_b').input, 0);
+});
+
+test('usage 0.23.0 : agregation par compte (visible, masque, disparue, sans session)', () => {
+  const accountsList = [
+    {
+      username: 'lea',
+      threads: [
+        { opencodeSessionId: 's1' },
+        { opencodeSessionId: 's1' },
+        { opencodeSessionId: 'gone' },
+        { opencodeSessionId: null },
+      ],
+      hiddenThreads: [{ opencodeSessionId: 's2' }, { opencodeSessionId: null }],
+    },
+    { username: 'tom', threads: [], hiddenThreads: [] },
+    { username: 'zoe', threads: [{ opencodeSessionId: 's3' }], hiddenThreads: [] },
+    { username: 'sansListe' },
+  ];
+  assert.deepEqual(
+    [...accountOpencodeSessionIds(accountsList[0])].sort(),
+    ['gone', 's1', 's2'],
+  );
+  const map = buildOpencodeUsageMap([
+    { id: 's1', tokens: { input: 1, output: 2, reasoning: 3, cacheRead: 4, cacheWrite: 5 } },
+    { id: 's2', tokens: { input: 10, output: 20, reasoning: 30, cacheRead: 40, cacheWrite: 50 } },
+    { id: 's3', tokens: { input: 100, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 } },
+  ]);
+  const summary = summarizeAccountUsage(accountsList, map);
+  assert.deepEqual(summary.accounts.lea, {
+    sessions: 2,
+    tokens: { input: 11, output: 22, reasoning: 33, cacheRead: 44, cacheWrite: 55 },
+    total: 165,
+  });
+  assert.deepEqual(summary.accounts.tom, {
+    sessions: 0,
+    tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
+    total: 0,
+  });
+  assert.equal(summary.accounts.zoe.sessions, 1);
+  assert.equal(summary.accounts.zoe.total, 100);
+  assert.equal(summary.accounts.sansListe.sessions, 0);
+  assert.equal(summary.accounts.sansListe.total, 0);
+  assert.equal(summary.total.sessions, 3);
+  assert.equal(summary.total.total, 265);
+  assert.deepEqual(summary.total.tokens, {
+    input: 111,
+    output: 22,
+    reasoning: 33,
+    cacheRead: 44,
+    cacheWrite: 55,
+  });
+});
+
+test('usage 0.23.0 : /admin affiche sessions et tokens par compte, admin seul, sans contenu', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    assert.equal((await adminCreateMember(admin, 'tom', 'tom-password-12345', 'Tom')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+
+    // Lea : 1 fil visible + 2 fils masques (compte a 3 sessions OpenCode).
+    const t1 = (await createThread(lea)).data.thread;
+    const t2 = (await createThread(lea)).data.thread;
+    const t3 = (await createThread(lea)).data.thread;
+    assert.equal((await deleteThread(lea, t2.id)).status, 200);
+    assert.equal((await deleteThread(lea, t3.id)).status, 200);
+    const storedLea = readAccounts(harness).accounts.lea;
+    const visibleSes = storedLea.threads[0].opencodeSessionId;
+    const hiddenSessions = storedLea.hiddenThreads.map((t) => t.opencodeSessionId);
+    assert.equal(storedLea.threads.length, 1);
+    assert.equal(storedLea.hiddenThreads.length, 2);
+    assert.equal(typeof visibleSes, 'string');
+    assert.ok(hiddenSessions.every((id) => typeof id === 'string' && id));
+    const presentHidden = hiddenSessions[0];
+    const goneSes = hiddenSessions[1];
+
+    harness.fake.sessionList = {
+      data: [
+        {
+          id: visibleSes,
+          title: 'SECRET-TITRE-VISIBLE',
+          content: [{ type: 'text', text: 'SECRET-CONTENU-MESSAGE' }],
+          model: { id: 'secret-modele' },
+          tokens: { input: 1000, output: 200, reasoning: 30, cache: { read: 4000, write: 5 } },
+        },
+        {
+          id: presentHidden,
+          title: 'SECRET-TITRE-MASQUE',
+          tokens: { input: 10, output: 2, reasoning: 3, cache: { read: 4, write: 5 } },
+        },
+      ],
+      cursor: { previous: '', next: '' },
+    };
+    // Le cache (TTL 60 s) a ete rempli par les GET /admin precedents : on
+    // depasse le TTL pour forcer une lecture fraiche de la liste.
+    harness.clock.time += DEFAULT_USAGE_CACHE_MS + 1000;
+    const beforeRequests = harness.fake.requests.length;
+    const page = await admin.get('/admin');
+    assert.equal(page.status, 200);
+    assert.match(page.text, /Usage par compte/);
+    assert.match(page.text, /Sessions OpenCode et tokens consommés/);
+    const rowFor = (username) => {
+      const match = page.text.match(
+        new RegExp(`<tr class="admin-usage-row" data-account="${username}">([\\s\\S]*?)</tr>`),
+      );
+      assert.ok(match, `ligne d'usage pour ${username}`);
+      return [...match[1].matchAll(/<td>(.*?)<\/td>/g)].map((m) => m[1]);
+    };
+    // sessions, entree, sortie, raisonnement, cache lu, cache ecrit, total
+    assert.deepEqual(rowFor('lea'), ['2', '1 010', '202', '33', '4 004', '10', '5 259']);
+    assert.deepEqual(rowFor('tom'), ['0', '0', '0', '0', '0', '0', '0']);
+    assert.deepEqual(rowFor('admin'), ['0', '0', '0', '0', '0', '0', '0']);
+    const totalMatch = page.text.match(
+      /<tr class="admin-usage-total">([\s\S]*?)<\/tr>/,
+    );
+    assert.ok(totalMatch);
+    assert.deepEqual(
+      [...totalMatch[1].matchAll(/<td>(.*?)<\/td>/g)].map((m) => m[1]),
+      ['2', '1 010', '202', '33', '4 004', '10', '5 259'],
+    );
+    // Aucun contenu, titre ou modele de session n'est affiche.
+    for (const forbidden of [
+      'SECRET-TITRE-VISIBLE',
+      'SECRET-TITRE-MASQUE',
+      'SECRET-CONTENU-MESSAGE',
+      'secret-modele',
+      visibleSes,
+      presentHidden,
+      goneSes,
+    ]) {
+      assert.ok(!page.text.includes(forbidden), `ne doit pas fuiter ${forbidden}`);
+    }
+    // Lecture unique et bornee de la liste des sessions, aucune ecriture.
+    const reqs = harness.fake.requests.slice(beforeRequests);
+    const listReqs = reqs.filter((r) => r.method === 'GET' && r.path === '/api/session');
+    assert.equal(listReqs.length, 1);
+    assert.match(listReqs[0].search, /[?&]limit=200(&|$)/);
+    assert.ok(
+      !reqs.some((r) => r.path.includes('/message') || r.method === 'DELETE' || r.method === 'POST'),
+      'aucune lecture de message ni ecriture',
+    );
+
+    // Acces reserve : membre 403, anonyme redirige; /api/admin 401/403.
+    assert.equal((await lea.get('/admin')).status, 403);
+    assert.equal((await makeClient(harness.baseUrl).get('/admin')).status, 303);
+    assert.equal((await makeClient(harness.baseUrl).get('/api/admin')).status, 401);
+    assert.equal((await lea.get('/api/admin')).status, 403);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('usage 0.23.0 : degradation OpenCode, cache TTL, pagination par curseur', async () => {
+  const harness = await startPortal({ portal: { usageCacheMs: 1000 } });
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    const countList = () =>
+      harness.fake.requests.filter((r) => r.method === 'GET' && r.path === '/api/session').length;
+
+    // OpenCode en erreur : la page /admin reste 200 et affiche « indisponible ».
+    harness.fake.sessionListHandler = () => ({ status: 500, body: { error: 'boom' } });
+    const unavailable = await admin.get('/admin');
+    assert.equal(unavailable.status, 200);
+    assert.match(unavailable.text, /Usage OpenCode indisponible/);
+    assert.match(unavailable.text, /Créer un compte membre/);
+    assert.ok(!unavailable.text.includes('boom'));
+    const afterError = countList();
+    assert.equal(afterError, 1, 'echec non mis en cache');
+    await admin.get('/admin');
+    assert.equal(countList(), 2, 'un echec est retente au chargement suivant');
+
+    // Succes : deux pages (200 + curseur), puis cache tant que le TTL court.
+    harness.fake.sessionListHandler = null;
+    harness.fake.sessionList = (params) => {
+      if (params.get('cursor')) {
+        return { data: [{ id: 'extra', tokens: { input: 1 } }], cursor: { next: '' } };
+      }
+      return {
+        data: Array.from({ length: 200 }, (_, i) => ({ id: `p${i}`, tokens: { input: 1 } })),
+        cursor: { next: 'CUR1' },
+      };
+    };
+    const beforeOk = countList();
+    const ok = await admin.get('/admin');
+    assert.equal(ok.status, 200);
+    assert.match(ok.text, /Usage par compte/);
+    const afterOk = countList();
+    assert.equal(afterOk, beforeOk + 2, 'deux pages de 200 + curseur');
+    const pageReqs = harness.fake.requests
+      .filter((r) => r.method === 'GET' && r.path === '/api/session')
+      .slice(beforeOk);
+    assert.equal(pageReqs.length, 2);
+    assert.match(pageReqs[1].search, /cursor=CUR1/);
+    await admin.get('/admin');
+    assert.equal(countList(), afterOk, 'cache memoire : aucun appel supplementaire');
+
+    // TTL expire : nouvel appel.
+    harness.clock.time += 1001;
+    await admin.get('/admin');
+    assert.equal(countList(), afterOk + 2, 'cache expire apres 1000 ms');
+  } finally {
+    await harness.close();
+  }
+});
+
+test('usage 0.23.0 : rendu erreur admin sans faux « indisponible »', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const page = await admin.get('/admin');
+    assert.equal(page.status, 200);
+    assert.match(page.text, /Usage par compte/);
+    const csrf = extractCsrf(page.text);
+    // POST admin en erreur : renderAdminPage sans usage -> aucune section,
+    // aucun diagnostic de panne a cote du message d'erreur.
+    const duplicate = await admin.post('/admin/accounts', {
+      form: { _csrf: csrf, username: 'lea', displayName: 'Lea', password: MEMBER_PASSWORD },
+    });
+    assert.equal(duplicate.status, 400);
+    assert.match(duplicate.text, /Ce compte existe déjà\./);
+    assert.ok(!duplicate.text.includes('Usage OpenCode indisponible'));
+    assert.ok(!duplicate.text.includes('Usage par compte'));
+  } finally {
+    await harness.close();
+  }
+});
+
+test('usage 0.23.0 : page courte avec curseur, budget global, curseur en boucle', async () => {
+  const harness = await startPortal({ portal: { usageTimeoutMs: 200, usageCacheMs: 1000 } });
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    await createThread(lea);
+    const leaSession = readAccounts(harness).accounts.lea.threads[0].opencodeSessionId;
+    const listReqs = () =>
+      harness.fake.requests.filter((r) => r.method === 'GET' && r.path === '/api/session');
+
+    // (a) Page courte (< 200) MAIS cursor.next present : la page suivante est
+    // bien lue (pas d'arret sur la taille de page).
+    harness.fake.sessionList = (params) => {
+      if (!params.get('cursor')) {
+        return {
+          data: [{ id: 'page1-autre', tokens: { input: 99 } }],
+          cursor: { next: 'CUR1' },
+        };
+      }
+      return {
+        data: [{ id: leaSession, tokens: { input: 7, output: 3 } }],
+        cursor: { next: '' },
+      };
+    };
+    harness.clock.time += 1001;
+    const beforeShort = listReqs().length;
+    const shortPage = await admin.get('/admin');
+    assert.equal(shortPage.status, 200);
+    assert.match(shortPage.text, /Usage par compte/);
+    const shortReqs = listReqs().slice(beforeShort);
+    assert.equal(shortReqs.length, 2, 'les deux pages sont lues');
+    assert.equal(shortReqs[0].search.includes('cursor='), false);
+    assert.match(shortReqs[1].search, /cursor=CUR1/);
+    const leaRow = shortPage.text.match(
+      /<tr class="admin-usage-row" data-account="lea">([\s\S]*?)<\/tr>/,
+    );
+    assert.ok(leaRow);
+    assert.deepEqual(
+      [...leaRow[1].matchAll(/<td>(.*?)<\/td>/g)].map((m) => m[1]),
+      ['1', '7', '3', '0', '0', '0', '10'],
+      'tokens de la seconde page agreges',
+    );
+
+    // (b) Curseur en boucle : borne (2 requetes), aucun resultat partiel
+    // silencieux -> « indisponible », pas 10 pages.
+    harness.fake.sessionList = () => ({
+      data: [{ id: 'boucle', tokens: { input: 1 } }],
+      cursor: { next: 'LOOP' },
+    });
+    harness.clock.time += 1001;
+    const beforeLoop = listReqs().length;
+    const loopPage = await admin.get('/admin');
+    assert.equal(loopPage.status, 200);
+    assert.match(loopPage.text, /Usage OpenCode indisponible/);
+    assert.equal(listReqs().length - beforeLoop, 2, 'boucle de curseur bornee');
+
+    // (c) Budget GLOBAL entre les pages : 2 pages a 130 ms, budget 200 ms ->
+    // la 2e page est coupee (timeout = temps restant), total borne et
+    // « indisponible » (pas de resultat partiel).
+    harness.fake.sessionListDelayMs = 130;
+    harness.fake.sessionList = (params) => ({
+      data: [{ id: 'lent', tokens: { input: 1 } }],
+      cursor: { next: params.get('cursor') ? 'C2' : 'C1' },
+    });
+    harness.clock.time += 1001;
+    const beforeBudget = listReqs().length;
+    const startedAt = Date.now();
+    const slowPage = await admin.get('/admin');
+    const elapsed = Date.now() - startedAt;
+    assert.equal(slowPage.status, 200);
+    assert.match(slowPage.text, /Usage OpenCode indisponible/);
+    assert.ok(elapsed < 380, `budget global respecte (${elapsed} ms)`);
+    assert.equal(listReqs().length - beforeBudget, 2, 'deuxieme page tentee puis coupee');
   } finally {
     await harness.close();
   }
