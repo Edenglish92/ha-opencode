@@ -32,6 +32,8 @@ import {
   DEFAULT_USAGE_CACHE_MS,
   DEFAULT_USAGE_SERIES_TIMEOUT_MS,
   DEFAULT_ADMIN_USAGE_TOTAL_MS,
+  MAX_LISTED_FILES,
+  MAX_LIST_ENTRIES_VISITED,
   USAGE_SERIES_DAYS,
   parseOpencodeUsageSession,
   parseOpencodeSessionIndexEntry,
@@ -1946,7 +1948,7 @@ test('galerie par personne : membre limite a son dossier, admin tous les comptes
     assert.ok(page.text.includes('<script src="/static/app.js" defer></script>'));
     assert.ok(!page.text.includes('photo.png'), 'liste rendue par app.js, pas injectee en HTML');
 
-    const expectedNames = Object.keys(files).sort();
+    const expectedNames = [...Object.keys(files), 'subdir/nested.png'].sort();
     const list = await lea.get('/api/me/files');
     assert.equal(list.status, 200);
     assert.equal(list.data.ok, true);
@@ -1967,9 +1969,12 @@ test('galerie par personne : membre limite a son dossier, admin tous les comptes
       '.cache.png',
       'link.png',
       'subdir',
+      'subdir/nested.png.tmp',
     ]) {
       assert.ok(!byName[hidden], `${hidden} ne doit pas etre liste`);
     }
+    assert.ok(byName['subdir/nested.png'], 'fichier en sous-dossier liste en chemin relatif');
+    assert.equal(byName['subdir/nested.png'].size, Buffer.byteLength('nested'));
 
     // Le compte n'est jamais pris depuis la requete cote membre.
     const listQuery = await lea.get('/api/me/files?account=tom');
@@ -2410,7 +2415,9 @@ test('suppression fichiers membre : 401/403/400, lot, absent, symlink, dossier i
       { json: { names: [42] } },
       { json: { names: [null] } },
       { json: { names: ['../photo.png'] } },
-      { json: { names: ['a/b.png'] } },
+      { json: { names: ['a//b.png'] } },
+      { json: { names: ['a/../b.png'] } },
+      { json: { names: ['a/b/c/d/e.png'] } },
       { json: { names: ['a\\b.png'] } },
       { json: { names: ['.cache.png'] } },
       { json: { names: ['bad..png'] } },
@@ -2419,7 +2426,7 @@ test('suppression fichiers membre : 401/403/400, lot, absent, symlink, dossier i
       { json: { names: ['ignore.txt'] } },
       { json: { names: ['photo.png', 'photo.png'] } },
       { json: { names: ['photo.png', '../photo.png'] } },
-      { json: { names: ['photo.png', 'a/b.png'] } },
+      { json: { names: ['photo.png', 'a//b.png'] } },
     ];
     for (const entry of invalidBodies) {
       const res = await postDelete(null, entry);
@@ -2549,6 +2556,32 @@ test('suppression fichiers admin : 401/403/400, lot multi-comptes, absent, symli
     assert.equal(memberRes.status, 403);
     assert.ok(fs.existsSync(path.join(leaDir, 'a.png')));
 
+    // GET /api/admin/files/delete n'est pas intercepte (POST seul) : il
+    // retombe dans /api/admin/files* ; sans compte « delete » c'est 404
+    // « Compte introuvable. », et PUT/DELETE y donnent 405.
+    const getDelete = await admin.get('/api/admin/files/delete');
+    assert.equal(getDelete.status, 404);
+    assert.deepEqual(getDelete.data, { ok: false, error: 'Compte introuvable.' });
+    assert.equal(
+      (await admin.request('/api/admin/files/delete', { method: 'PUT' })).status,
+      405,
+    );
+    assert.equal(
+      (await admin.request('/api/admin/files/delete', { method: 'DELETE' })).status,
+      405,
+    );
+
+    // Un compte membre nomme « delete » : GET /api/admin/files/delete liste
+    // ses fichiers (meme repli que « download »).
+    assert.equal((await adminCreateMember(admin, 'delete', MEMBER_PASSWORD, 'Delete')).status, 303);
+    const deleteDir = path.join(harness.atelierRoot, 'delete');
+    fs.mkdirSync(deleteDir, { recursive: true });
+    fs.writeFileSync(path.join(deleteDir, 'dans-delete.png'), 'D');
+    const getDeleteList = await admin.get('/api/admin/files/delete');
+    assert.equal(getDeleteList.status, 200);
+    assert.equal(getDeleteList.data.account, 'delete');
+    assert.deepEqual(getDeleteList.data.files.map((f) => f.name), ['dans-delete.png']);
+
     // CSRF / Origin invalides : 403.
     assert.equal(
       (await postAdminDelete([{ account: 'lea', name: 'a.png' }], { csrf: 'mauvais' })).status,
@@ -2582,7 +2615,9 @@ test('suppression fichiers admin : 401/403/400, lot multi-comptes, absent, symli
       { json: { items: [{ account: 'inconnu', name: 'a.png' }] } },
       { json: { items: [{ account: '../lea', name: 'a.png' }] } },
       { json: { items: [{ account: 'lea', name: '../a.png' }] } },
-      { json: { items: [{ account: 'lea', name: 'a/b.png' }] } },
+      { json: { items: [{ account: 'lea', name: 'a//b.png' }] } },
+      { json: { items: [{ account: 'lea', name: 'a/b/c/d/e.png' }] } },
+      { json: { items: [{ account: 'lea', name: 'dossier/ignore.txt' }] } },
       { json: { items: [{ account: 'lea', name: 'ignore.txt' }] } },
       { json: { items: [{ account: 'lea', name: '.cache.png' }] } },
       { json: { items: [{ account: 'lea', name: 42 }] } },
@@ -2848,7 +2883,9 @@ test('telechargement selection membre 0.25.0 : ZIP en flux, en-tetes, skipped, e
       { json: { names: [42] } },
       { json: { names: [null] } },
       { json: { names: ['../photo.png'] } },
-      { json: { names: ['a/b.png'] } },
+      { json: { names: ['a//b.png'] } },
+      { json: { names: ['a/../b.png'] } },
+      { json: { names: ['a/b/c/d/e.png'] } },
       { json: { names: ['a\\b.png'] } },
       { json: { names: ['.cache.png'] } },
       { json: { names: ['bad..png'] } },
@@ -3062,7 +3099,9 @@ test('telechargement selection admin 0.25.0 : 403 membre, multi-comptes, skipped
       { json: { items: [{ account: 'inconnu', name: 'a.png' }] } },
       { json: { items: [{ account: '../lea', name: 'a.png' }] } },
       { json: { items: [{ account: 'lea', name: '../a.png' }] } },
-      { json: { items: [{ account: 'lea', name: 'a/b.png' }] } },
+      { json: { items: [{ account: 'lea', name: 'a//b.png' }] } },
+      { json: { items: [{ account: 'lea', name: 'a/b/c/d/e.png' }] } },
+      { json: { items: [{ account: 'lea', name: 'dossier/ignore.txt' }] } },
       { json: { items: [{ account: 'lea', name: 'ignore.txt' }] } },
       { json: { items: [{ account: 'lea', name: '.cache.png' }] } },
       { json: { items: [{ account: 'lea', name: 42 }] } },
@@ -13627,6 +13666,7 @@ function buildAdminFixture() {
     cancel,
     confirm,
     sections,
+    addAccount,
   };
 }
 
@@ -17229,4 +17269,699 @@ test('usage 0.24.0 : graduations Y entieres, croissantes et alignees sur la gril
     assert.equal(lines.length, 5);
     assert.deepEqual(labels.map((label) => label.y), lines.map((line) => line.y1));
   }
+});
+
+// ---------------------------------------------------------------------------
+// 0.26.0 — Fichiers ranges en sous-dossiers par l'agent atelier (chemins
+// relatifs) : listing recursif, URLs par segment, ZIP, suppression, UI.
+// ---------------------------------------------------------------------------
+
+test('atelier 0.26.0 : chemins relatifs — listing recursif, confinement, telechargements, ZIP et suppressions', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    assert.equal((await adminCreateMember(admin, 'tom', 'tom-password-12345', 'Tom')).status, 303);
+
+    const leaDir = path.join(harness.atelierRoot, 'lea');
+    const tomDir = path.join(harness.atelierRoot, 'tom');
+    const outside = path.join(harness.root, 'outside');
+    fs.mkdirSync(leaDir, { recursive: true });
+    fs.mkdirSync(tomDir, { recursive: true });
+    fs.mkdirSync(outside, { recursive: true });
+    const write = (base, rel, data) => {
+      const full = path.join(base, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, data);
+      return full;
+    };
+    const content = {
+      racine: Buffer.from('RACINE'),
+      nid: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]),
+      note: Buffer.from('<p>Note</p>'),
+      profond: Buffer.from('PROFOND'),
+      accent: Buffer.from('ACCENT-NID'),
+      zipA: Buffer.from('ZIP-A'),
+      zipB: Buffer.from('ZIP-B'),
+      upload: Buffer.from('UPLOAD'),
+      secret: Buffer.from('SECRET-OUTSIDE'),
+      tomSecret: Buffer.from('SECRET-TOM'),
+    };
+    write(leaDir, 'racine.png', content.racine);
+    write(leaDir, 'exposes/abeilles/photo-nid.png', content.nid);
+    write(leaDir, 'exposes/abeilles/note.html', content.note);
+    write(leaDir, 'a/b/c/fichier.png', content.profond);
+    write(leaDir, 'dossier été/photo été.png', content.accent);
+    write(leaDir, 'exposes/zip-a.png', content.zipA);
+    write(leaDir, 'exposes/abeilles/zip-b.png', content.zipB);
+    write(leaDir, 'upload-abc123.png', content.upload);
+    write(leaDir, 'exposes/ignore.txt', 'IGNORE');
+    write(leaDir, 'exposes/.cache.png', 'CACHE');
+    write(leaDir, 'exposes/a..b.png', 'DOUBLE-POINT');
+    write(leaDir, '.cache/hidden.png', 'HIDDEN-DIR');
+    write(leaDir, 'a/b/c/d/trop.png', 'TROP-PROFOND');
+    fs.mkdirSync(path.join(leaDir, 'exposes/sous.png'));
+    write(outside, 'secret.png', content.secret);
+    write(tomDir, 'sous/secret.png', content.tomSecret);
+    fs.symlinkSync(path.join(outside, 'secret.png'), path.join(leaDir, 'exposes/lien.png'));
+    fs.symlinkSync(outside, path.join(leaDir, 'lien-dossier'));
+
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const csrf = await pageCsrf(lea);
+
+    const expectedNames = [
+      'a/b/c/fichier.png',
+      'dossier été/photo été.png',
+      'exposes/abeilles/note.html',
+      'exposes/abeilles/photo-nid.png',
+      'exposes/abeilles/zip-b.png',
+      'exposes/zip-a.png',
+      'racine.png',
+      'upload-abc123.png',
+    ];
+    const list = await lea.get('/api/me/files');
+    assert.equal(list.status, 200);
+    assert.deepEqual(list.data.files.map((f) => f.name), expectedNames);
+    const byName = Object.fromEntries(list.data.files.map((f) => [f.name, f]));
+    assert.equal(byName['exposes/abeilles/photo-nid.png'].size, content.nid.length);
+    assert.equal(byName['exposes/abeilles/photo-nid.png'].type, 'image/png');
+    assert.equal(byName['exposes/abeilles/note.html'].type, 'text/html');
+    assert.equal(byName['a/b/c/fichier.png'].size, content.profond.length);
+    assert.equal(byName['dossier été/photo été.png'].type, 'image/png');
+    assert.ok(!Number.isNaN(Date.parse(byName['exposes/abeilles/photo-nid.png'].modified)));
+    for (const absent of [
+      'exposes/ignore.txt',
+      'exposes/.cache.png',
+      'exposes/a..b.png',
+      '.cache/hidden.png',
+      'a/b/c/d/trop.png',
+      'exposes/lien.png',
+      'lien-dossier/secret.png',
+      'exposes/sous.png',
+    ]) {
+      assert.ok(!byName[absent], `${absent} ne doit pas etre liste`);
+    }
+
+    const adminList = await admin.get('/api/admin/files/lea');
+    assert.equal(adminList.status, 200);
+    assert.deepEqual(adminList.data.files.map((f) => f.name), expectedNames);
+
+    // Telechargements et apercus sur chemins relatifs (segments encodes).
+    const nestedPng = await lea.get('/api/me/files/exposes/abeilles/photo-nid.png');
+    assert.equal(nestedPng.status, 200);
+    assert.equal(nestedPng.headers.get('content-type'), 'image/png');
+    assert.deepEqual(nestedPng.bytes, content.nid);
+    const deep = await lea.get('/api/me/files/a/b/c/fichier.png');
+    assert.equal(deep.status, 200);
+    assert.deepEqual(deep.bytes, content.profond);
+    const accentUrl = `/api/me/files/${encodeURIComponent('dossier été')}/${encodeURIComponent('photo été.png')}`;
+    const accent = await lea.get(accentUrl);
+    assert.equal(accent.status, 200);
+    assert.equal(accent.headers.get('content-type'), 'image/png');
+    assert.deepEqual(accent.bytes, content.accent);
+    const adminAccent = await admin.get(
+      `/api/admin/files/lea/${encodeURIComponent('dossier été')}/${encodeURIComponent('photo été.png')}`,
+    );
+    assert.equal(adminAccent.status, 200);
+    assert.deepEqual(adminAccent.bytes, content.accent);
+    const adminDeep = await admin.get('/api/admin/files/lea/a/b/c/fichier.png');
+    assert.equal(adminDeep.status, 200);
+    assert.deepEqual(adminDeep.bytes, content.profond);
+
+    // Refus : traversee, segments encodes, profondeur, cache, extension,
+    // symlinks intermediaire et final, dossier, chemin vide.
+    const refused = [
+      ['/api/me/files/a/b/c/d/trop.png', 400],
+      ['/api/me/files/exposes/%2e%2e%2fracine.png', 400],
+      [`/api/me/files/${encodeURIComponent('../racine.png')}`, 400],
+      ['/api/me/files/exposes%2Fabeilles%2Fphoto-nid.png', 400],
+      [`/api/me/files/${encodeURIComponent('exposes/abeilles/photo-nid.png')}`, 400],
+      ['/api/me/files/.cache/hidden.png', 400],
+      ['/api/me/files/exposes/.cache.png', 400],
+      ['/api/me/files/exposes/a..b.png', 400],
+      ['/api/me/files/exposes/ignore.txt', 400],
+      ['/api/me/files/exposes/', 400],
+      ['/api/me/files/exposes//photo.png', 400],
+      ['/api/me/files/exposes/lien.png', 404],
+      ['/api/me/files/lien-dossier/secret.png', 404],
+      ['/api/me/files/exposes/sous.png', 404],
+    ];
+    for (const [route, status] of refused) {
+      const res = await lea.get(route);
+      assert.equal(res.status, status, `${route} -> ${res.status}`);
+    }
+    for (const [route, status] of [
+      ['/api/admin/files/lea/a%2fb.png', 400],
+      ['/api/admin/files/lea/a/b/c/d/trop.png', 400],
+      ['/api/admin/files/lea/exposes/a..b.png', 400],
+      ['/api/admin/files/lea/lien-dossier/secret.png', 404],
+      ['/api/admin/files/lea/exposes/lien.png', 404],
+    ]) {
+      const res = await admin.get(route);
+      assert.equal(res.status, status, `${route} -> ${res.status}`);
+    }
+
+    // ZIP membre : entrees = chemins relatifs membres ; chemin profond et
+    // accents conserves ; symlink intermediaire ignore et compte.
+    const postDownload = (names) =>
+      lea.post('/api/me/files/download', { json: { names }, csrf });
+    const zipRes = await postDownload([
+      'exposes/zip-a.png',
+      'exposes/abeilles/zip-b.png',
+      'a/b/c/fichier.png',
+      'dossier été/photo été.png',
+    ]);
+    assert.equal(zipRes.status, 200);
+    assert.equal(zipRes.headers.get('x-files-skipped'), '0');
+    const archive = parseZipArchive(zipRes.bytes);
+    assert.equal(archive.count, 4);
+    assert.deepEqual(
+      archive.entries.map((entry) => entry.name),
+      [
+        'exposes/zip-a.png',
+        'exposes/abeilles/zip-b.png',
+        'a/b/c/fichier.png',
+        'dossier été/photo été.png',
+      ],
+    );
+    assertZipEntry(archive.entries[0], 'exposes/zip-a.png', content.zipA);
+    assertZipEntry(archive.entries[1], 'exposes/abeilles/zip-b.png', content.zipB);
+    assertZipEntry(archive.entries[2], 'a/b/c/fichier.png', content.profond);
+    assertZipEntry(archive.entries[3], 'dossier été/photo été.png', content.accent);
+    const zipPartial = await postDownload(['lien-dossier/secret.png', 'exposes/zip-a.png']);
+    assert.equal(zipPartial.status, 200);
+    assert.equal(zipPartial.headers.get('x-files-skipped'), '1');
+    const partialArchive = parseZipArchive(zipPartial.bytes);
+    assert.equal(partialArchive.count, 1);
+    assertZipEntry(partialArchive.entries[0], 'exposes/zip-a.png', content.zipA);
+
+    // ZIP admin : entrees <compte>/<chemin relatif>.
+    const adminZip = await admin.post('/api/admin/files/download', {
+      json: {
+        items: [
+          { account: 'lea', name: 'exposes/zip-a.png' },
+          { account: 'tom', name: 'sous/secret.png' },
+          { account: 'lea', name: 'exposes/abeilles/zip-b.png' },
+        ],
+      },
+      csrf: await pageCsrf(admin),
+    });
+    assert.equal(adminZip.status, 200);
+    assert.equal(adminZip.headers.get('x-files-skipped'), '0');
+    const adminArchive = parseZipArchive(adminZip.bytes);
+    assert.deepEqual(
+      adminArchive.entries.map((entry) => entry.name),
+      ['lea/exposes/zip-a.png', 'tom/sous/secret.png', 'lea/exposes/abeilles/zip-b.png'],
+    );
+    assertZipEntry(adminArchive.entries[0], 'lea/exposes/zip-a.png', content.zipA);
+    assertZipEntry(adminArchive.entries[1], 'tom/sous/secret.png', content.tomSecret);
+    assertZipEntry(adminArchive.entries[2], 'lea/exposes/abeilles/zip-b.png', content.zipB);
+    const adminZipPartial = await admin.post('/api/admin/files/download', {
+      json: {
+        items: [
+          { account: 'lea', name: 'lien-dossier/secret.png' },
+          { account: 'lea', name: 'exposes/zip-a.png' },
+        ],
+      },
+      csrf: await pageCsrf(admin),
+    });
+    assert.equal(adminZipPartial.status, 200);
+    assert.equal(adminZipPartial.headers.get('x-files-skipped'), '1');
+
+    // Suppression membre : chemin relatif supprime, symlinks/dossiers refuses.
+    const postDelete = (names) =>
+      lea.post('/api/me/files/delete', { json: { names }, csrf });
+    const delNested = await postDelete(['exposes/abeilles/note.html']);
+    assert.equal(delNested.status, 200);
+    assert.deepEqual(delNested.data.deleted, ['exposes/abeilles/note.html']);
+    assert.deepEqual(delNested.data.errors, []);
+    assert.ok(!fs.existsSync(path.join(leaDir, 'exposes/abeilles/note.html')));
+    for (const [name, errorText] of [
+      ['exposes/abeilles/absent.png', 'Fichier introuvable.'],
+      ['exposes/sous.png', 'Fichier refuse.'],
+      ['exposes/lien.png', 'Fichier refuse.'],
+      ['lien-dossier/secret.png', 'Fichier refuse.'],
+    ]) {
+      const res = await postDelete([name]);
+      assert.equal(res.status, 200, name);
+      assert.deepEqual(res.data.deleted, [], name);
+      assert.equal(res.data.errors.length, 1, name);
+      assert.equal(res.data.errors[0].name, name);
+      assert.equal(res.data.errors[0].error, errorText, name);
+    }
+    assert.ok(fs.statSync(path.join(leaDir, 'exposes/sous.png')).isDirectory());
+    assert.ok(fs.lstatSync(path.join(leaDir, 'exposes/lien.png')).isSymbolicLink());
+    assert.deepEqual(fs.readFileSync(path.join(outside, 'secret.png')), content.secret);
+
+    // Suppression admin : chemin relatif et refus du symlink intermediaire.
+    const adminCsrf = await pageCsrf(admin);
+    const adminDel = await admin.post('/api/admin/files/delete', {
+      json: { items: [{ account: 'lea', name: 'exposes/abeilles/photo-nid.png' }] },
+      csrf: adminCsrf,
+    });
+    assert.equal(adminDel.status, 200);
+    assert.deepEqual(adminDel.data.deleted, [
+      { account: 'lea', name: 'exposes/abeilles/photo-nid.png' },
+    ]);
+    assert.ok(!fs.existsSync(path.join(leaDir, 'exposes/abeilles/photo-nid.png')));
+    const adminDelSymlink = await admin.post('/api/admin/files/delete', {
+      json: { items: [{ account: 'lea', name: 'lien-dossier/secret.png' }] },
+      csrf: adminCsrf,
+    });
+    assert.equal(adminDelSymlink.status, 200);
+    assert.deepEqual(adminDelSymlink.data.deleted, []);
+    assert.equal(adminDelSymlink.data.errors.length, 1);
+    assert.deepEqual(fs.readFileSync(path.join(outside, 'secret.png')), content.secret);
+
+    // Une suppression imbriquee invalide (traversee) reste un 400 global.
+    const delBad = await postDelete(['exposes/../racine.png']);
+    assert.equal(delBad.status, 400);
+    assert.ok(fs.existsSync(path.join(leaDir, 'racine.png')));
+    const adminDelBad = await admin.post('/api/admin/files/delete', {
+      json: { items: [{ account: 'lea', name: 'a/b/c/d/trop.png' }] },
+      csrf: adminCsrf,
+    });
+    assert.equal(adminDelBad.status, 400);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('atelier 0.26.0 : listing borne (plafonds fichiers/entrees) et aucun fd residuel membre/admin', async () => {
+  assert.equal(MAX_LISTED_FILES, 500);
+  assert.equal(MAX_LIST_ENTRIES_VISITED, 2000);
+  const harness = await startPortal({
+    portal: { maxListedFiles: 6, maxListEntriesVisited: 50 },
+  });
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const leaDir = path.join(harness.atelierRoot, 'lea');
+    fs.mkdirSync(path.join(leaDir, 'a'), { recursive: true });
+    fs.mkdirSync(path.join(leaDir, 'b'), { recursive: true });
+    for (let i = 0; i < 9; i += 1) {
+      const rel = i % 2 === 0 ? `a/f${i}.png` : `b/f${i}.png`;
+      fs.writeFileSync(path.join(leaDir, rel), Buffer.alloc(1024, 65));
+    }
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+
+    const watch = installFdWatch([harness.atelierRoot]);
+    const baseFds = selfFdCount();
+    let memberList;
+    let adminList;
+    const started = Date.now();
+    try {
+      memberList = await lea.get('/api/me/files');
+      adminList = await admin.get('/api/admin/files/lea');
+    } finally {
+      watch.restore();
+    }
+    const elapsed = Date.now() - started;
+    assert.equal(memberList.status, 200);
+    assert.equal(adminList.status, 200);
+    assert.equal(memberList.data.files.length, 6, 'plafond fichiers membre');
+    assert.equal(adminList.data.files.length, 6, 'plafond fichiers admin');
+    const names = memberList.data.files.map((f) => f.name);
+    assert.deepEqual(names, [...names].sort(), 'selection triee par chemin');
+    assert.deepEqual(adminList.data.files.map((f) => f.name), names);
+    // Le listing n'ouvre que des dossiers : racine + compte + 2 sous-dossiers
+    // par appel, aucun fichier (pas d'openAccountFile par entree).
+    assert.ok(
+      watch.opens <= 8,
+      `ouvertures du listing : ${watch.opens} (dossiers seulement, 8 max)`,
+    );
+    assert.equal(
+      watch.activeCount,
+      0,
+      `fd du listing restant ouverts : ${watch.activeTargets().join(',')}`,
+    );
+    assert.equal(selfFdCount(), baseFds, 'descripteurs du processus apres listing');
+    assert.ok(elapsed < 2000, `listing borne trop lent : ${elapsed} ms`);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('atelier 0.26.0 : listing borne par les entrees parcourees', async () => {
+  const harness = await startPortal({
+    portal: { maxListedFiles: 100, maxListEntriesVisited: 3 },
+  });
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const leaDir = path.join(harness.atelierRoot, 'lea');
+    fs.mkdirSync(leaDir, { recursive: true });
+    for (let i = 0; i < 8; i += 1) {
+      fs.writeFileSync(path.join(leaDir, `f${i}.png`), Buffer.alloc(64, 66));
+    }
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    // Instrumente opendirSync/readSync : prouve que l'enumeration s'arrete
+    // apres maxListEntriesVisited lectures (3 sur 8 entrees), sans materialiser
+    // le dossier, et que chaque Dir est ferme (aucun fd residuel).
+    const originalOpendirSync = fs.opendirSync;
+    const dirs = [];
+    fs.opendirSync = function (target, ...args) {
+      const handle = originalOpendirSync.call(fs, target, ...args);
+      const readSync = handle.readSync.bind(handle);
+      const closeSync = handle.closeSync.bind(handle);
+      const record = { target: String(target), reads: 0, closed: false };
+      dirs.push(record);
+      handle.readSync = function (...readArgs) {
+        record.reads += 1;
+        return readSync(...readArgs);
+      };
+      handle.closeSync = function (...closeArgs) {
+        record.closed = true;
+        return closeSync(...closeArgs);
+      };
+      return handle;
+    };
+    const baseFds = selfFdCount();
+    let list;
+    let adminList;
+    try {
+      list = await lea.get('/api/me/files');
+      adminList = await admin.get('/api/admin/files/lea');
+    } finally {
+      fs.opendirSync = originalOpendirSync;
+    }
+    assert.equal(list.status, 200);
+    assert.equal(list.data.files.length, 3, 'plafond d entrees parcourees');
+    assert.equal(adminList.status, 200);
+    assert.equal(adminList.data.files.length, 3, 'plafond d entrees parcourees admin');
+    assert.equal(dirs.length, 2, 'un Dir par listing (membre et admin)');
+    assert.deepEqual(dirs.map((d) => d.reads), [3, 3], 'arret apres 3 lecture(s) sur 8');
+    assert.ok(dirs.every((d) => d.closed), 'chaque Dir est ferme dans finally');
+    assert.equal(selfFdCount(), baseFds, 'aucun descripteur de dossier residuel');
+  } finally {
+    await harness.close();
+  }
+});
+
+test('atelier 0.26.0 : markup admin des chemins relatifs — href par segment et data-name relatif', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const leaDir = path.join(harness.atelierRoot, 'lea');
+    const nested = path.join(leaDir, 'exposes été', 'photo été.png');
+    fs.mkdirSync(path.dirname(nested), { recursive: true });
+    fs.writeFileSync(nested, Buffer.from('PNG'));
+    fs.writeFileSync(path.join(leaDir, 'racine.png'), Buffer.from('RACINE'));
+
+    const page = await admin.get('/admin/files');
+    assert.equal(page.status, 200);
+    const relative = 'exposes été/photo été.png';
+    const href = '/api/admin/files/lea/exposes%20%C3%A9t%C3%A9/photo%20%C3%A9t%C3%A9.png';
+    assert.ok(page.text.includes(`href="${href}"`), 'href admin encode par segment');
+    assert.ok(!page.text.includes('exposes%20%C3%A9t%C3%A9%2Fphoto'), 'pas de %2F dans le href');
+    assert.ok(page.text.includes(`data-name="${relative}"`), 'data-name relatif conserve');
+    assert.ok(
+      page.text.includes(`class="file-name" href="${href}" download="${relative}"`) ||
+        page.text.includes(`<a class="file-name" href="${href}" download="${relative}">${relative}</a>`),
+      'lien admin relatif',
+    );
+    assert.ok(
+      page.text.includes(`alt="Aperçu de ${relative}"`) &&
+        page.text.includes(`title="Aperçu de ${relative}"`),
+      'alt/title admin avec chemin relatif',
+    );
+    assert.ok(
+      page.text.includes(
+        `class="file-select" aria-label="Sélectionner ${relative}" data-account="lea" data-name="${relative}"`,
+      ),
+      'case admin data-name relatif',
+    );
+    assert.ok(
+      page.text.includes(
+        `class="file-delete" aria-label="Supprimer ${relative}" title="Supprimer ${relative}" data-account="lea" data-name="${relative}"`,
+      ),
+      'bouton supprimer admin data-name relatif',
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
+test('atelier 0.26.0 (VM initGallery) : cartes, URLs, visionneuse, ZIP et suppression sur chemins relatifs', async () => {
+  const fixture = buildGalleryFixture();
+  const nestedName = 'dossier/photo été.png';
+  const encodedUrl = '/api/me/files/dossier/photo%20%C3%A9t%C3%A9.png';
+  const rootName = 'racine.png';
+  let listFiles = [
+    { name: nestedName, size: 123, modified: '2026-06-06T00:00:00.000Z', type: 'image/png' },
+    { name: rootName, size: 45, modified: '2026-06-05T00:00:00.000Z', type: 'image/png' },
+  ];
+  const fetchCalls = [];
+  let downloadImpl = null;
+  let deleteImpl = null;
+  const windowMock = { location: { href: '' } };
+  const createdUrls = [];
+  const timeouts = [];
+  const context = vm.createContext({
+    document: fixture.doc,
+    window: windowMock,
+    URL: {
+      createObjectURL(blob) {
+        const url = 'blob:mock-' + (createdUrls.length + 1);
+        createdUrls.push({ url, blob });
+        return url;
+      },
+      revokeObjectURL() {},
+    },
+    setTimeout(fn, ms) {
+      timeouts.push({ fn, ms });
+      return timeouts.length;
+    },
+    fetch(url, options) {
+      fetchCalls.push({ url, options });
+      if (url === '/api/me/files') {
+        return Promise.resolve({
+          status: 200,
+          ok: true,
+          json: () => Promise.resolve({ files: listFiles }),
+        });
+      }
+      if (url === '/api/me/files/download') return downloadImpl(url, options);
+      if (url === '/api/me/files/delete') return deleteImpl(url, options);
+      return Promise.reject(new Error('fetch inattendu: ' + url));
+    },
+    formatSize: (bytes) => (typeof bytes === 'number' ? bytes + ' o' : ''),
+    formatDate: () => 'date',
+    iconFor: () => '📄',
+    isRasterName: (name) => /\.(png|jpe?g|webp|gif)$/i.test(name),
+    isRasterFile: () => false,
+  });
+  vm.runInContext(`${vmAppSource()}\nthis.__gallery = { initGallery };`, context);
+  context.__gallery.initGallery();
+  await flushPromises();
+
+  const card0 = fixture.listEl.children[0];
+  assert.equal(card0.getAttribute('data-name'), nestedName);
+  const head0 = card0.children[0];
+  const link0 = head0.children[1];
+  assert.equal(link0.textContent, nestedName, 'chemin relatif affiche');
+  assert.equal(link0.href, encodedUrl, 'URL encodee par segment');
+  assert.equal(link0.getAttribute('download'), nestedName);
+  const previewLink = card0.children.find((c) => c.className === 'file-preview-link');
+  assert.ok(previewLink, 'apercu present');
+  assert.equal(previewLink.href, encodedUrl);
+  assert.equal(previewLink.children[0].src, encodedUrl);
+  const actions = card0.children.find((c) => c.className === 'file-actions');
+  const download = actions.children[0];
+  assert.equal(download.href, encodedUrl);
+  assert.equal(download.getAttribute('download'), nestedName);
+  const selectBox = (() => {
+    let found = null;
+    (function walk(node) {
+      node.children.forEach((child) => {
+        if (!found && child.className.split(/\s+/).includes('file-select')) found = child;
+        walk(child);
+      });
+    })(card0);
+    return found;
+  })();
+  assert.equal(selectBox.getAttribute('data-name'), nestedName);
+  assert.equal(selectBox.getAttribute('aria-label'), 'Sélectionner ' + nestedName);
+
+  // Visionneuse : titre, image et lien de telechargement sur le chemin relatif.
+  clickNode(link0, { preventDefault() {} });
+  assert.equal(fixture.viewer.hidden, false);
+  assert.equal(fixture.viewerTitle.textContent, nestedName);
+  assert.equal(fixture.viewerDownload.href, encodedUrl);
+  assert.equal(fixture.viewerDownload.getAttribute('download'), nestedName);
+  assert.equal(fixture.viewerBody.children[0].src, encodedUrl);
+  clickNode(fixture.viewerClose);
+
+  // Selection et ZIP : le nom relatif est transmis tel quel dans {names}.
+  selectBox.checked = true;
+  changeNode(selectBox);
+  assert.equal(fixture.selectedCount.textContent, '1 sélectionné');
+  assert.equal(fixture.downloadSelected.disabled, false);
+  downloadImpl = () =>
+    Promise.resolve({
+      status: 200,
+      ok: true,
+      headers: vmHeaders({
+        'Content-Disposition': 'attachment; filename="atelier-fichiers.zip"',
+        'X-Files-Skipped': '0',
+      }),
+      blob: () => Promise.resolve({ marker: 'zip' }),
+    });
+  const beforeDownload = fetchCalls.length;
+  clickNode(fixture.downloadSelected);
+  await flushPromises();
+  const downloadCall = fetchCalls
+    .slice(beforeDownload)
+    .find((call) => call.url === '/api/me/files/download');
+  assert.ok(downloadCall, 'POST ZIP envoye');
+  assert.deepEqual(JSON.parse(downloadCall.options.body), { names: [nestedName] });
+  assert.equal(fixture.actionStatus.textContent, '1 fichier téléchargé.');
+  timeouts.forEach((entry) => entry.fn());
+
+  // Suppression : nom relatif dans le dialogue, le POST et le rechargement.
+  const deleteBtn = (() => {
+    let found = null;
+    (function walk(node) {
+      node.children.forEach((child) => {
+        if (!found && child.className.split(/\s+/).includes('file-delete')) found = child;
+        walk(child);
+      });
+    })(card0);
+    return found;
+  })();
+  assert.equal(deleteBtn.getAttribute('aria-label'), 'Supprimer ' + nestedName);
+  clickNode(deleteBtn);
+  assert.equal(fixture.dialog.hidden, false);
+  assert.ok(fixture.text.textContent.includes(nestedName), 'dialogue avec chemin relatif');
+  deleteImpl = () =>
+    Promise.resolve({
+      status: 200,
+      ok: true,
+      json: () => Promise.resolve({ ok: true, deleted: [nestedName], errors: [] }),
+    });
+  listFiles = listFiles.filter((file) => file.name !== nestedName);
+  const beforeDelete = fetchCalls.length;
+  clickNode(fixture.confirm);
+  await flushPromises();
+  const deleteCall = fetchCalls
+    .slice(beforeDelete)
+    .find((call) => call.url === '/api/me/files/delete');
+  assert.ok(deleteCall, 'POST suppression envoye');
+  assert.deepEqual(JSON.parse(deleteCall.options.body), { names: [nestedName] });
+  assert.equal(fixture.dialog.hidden, true);
+  assert.equal(fixture.actionStatus.textContent, '1 fichier supprimé.');
+  assert.equal(fixture.listEl.children.length, 1);
+  assert.equal(fixture.listEl.children[0].getAttribute('data-name'), rootName);
+  assert.equal(
+    fetchCalls.filter((call) => call.url === '/api/me/files').length,
+    2,
+    'galerie rechargee',
+  );
+});
+
+test('atelier 0.26.0 (VM initAdminFiles) : selection, ZIP et suppression admin avec chemins relatifs', async () => {
+  const fixture = buildAdminFixture();
+  const nestedName = 'dossier/photo été.png';
+  fixture.addAccount('nina', [
+    { name: nestedName, size: 123, modified: '2026-01-05T00:00:00.000Z' },
+  ]);
+  const fetchCalls = [];
+  let downloadImpl = null;
+  let deleteImpl = null;
+  const windowMock = { location: { href: '' } };
+  const createdUrls = [];
+  const timeouts = [];
+  const context = vm.createContext({
+    document: fixture.doc,
+    window: windowMock,
+    URL: {
+      createObjectURL(blob) {
+        const url = 'blob:mock-' + (createdUrls.length + 1);
+        createdUrls.push({ url, blob });
+        return url;
+      },
+      revokeObjectURL() {},
+    },
+    setTimeout(fn, ms) {
+      timeouts.push({ fn, ms });
+      return timeouts.length;
+    },
+    fetch(url, options) {
+      fetchCalls.push({ url, options });
+      if (url === '/api/admin/files/download') return downloadImpl(url, options);
+      if (url === '/api/admin/files/delete') return deleteImpl(url, options);
+      return Promise.reject(new Error('fetch inattendu: ' + url));
+    },
+    formatSize: (bytes) => (typeof bytes === 'number' ? bytes + ' o' : ''),
+    formatDate: () => 'date',
+    iconFor: () => '📄',
+    isRasterName: () => false,
+    isRasterFile: () => false,
+  });
+  vm.runInContext(`${vmAppSource()}\nthis.__admin = { initAdminFiles };`, context);
+  context.__admin.initAdminFiles();
+  await flushPromises();
+
+  const item = fixture.sections.nina.items[nestedName];
+  assert.ok(item, 'carte admin du chemin relatif');
+  assert.equal(item.li.getAttribute('data-name'), nestedName);
+  item.box.checked = true;
+  changeNode(item.box);
+  assert.equal(fixture.selectedCount.textContent, '1 sélectionné');
+  assert.equal(fixture.downloadSelected.disabled, false);
+
+  downloadImpl = () =>
+    Promise.resolve({
+      status: 200,
+      ok: true,
+      headers: vmHeaders({
+        'Content-Disposition': 'attachment; filename="atelier-fichiers-comptes.zip"',
+        'X-Files-Skipped': '0',
+      }),
+      blob: () => Promise.resolve({ marker: 'zip' }),
+    });
+  clickNode(fixture.downloadSelected);
+  await flushPromises();
+  const downloadCall = fetchCalls.find((call) => call.url === '/api/admin/files/download');
+  assert.ok(downloadCall, 'POST ZIP admin envoye');
+  assert.deepEqual(JSON.parse(downloadCall.options.body), {
+    items: [{ account: 'nina', name: nestedName }],
+  });
+  assert.equal(fixture.actionStatus.textContent, '1 fichier téléchargé.');
+  timeouts.forEach((entry) => entry.fn());
+
+  clickNode(item.del);
+  assert.equal(fixture.dialog.hidden, false);
+  assert.ok(
+    fixture.text.textContent.includes('nina/' + nestedName),
+    'dialogue admin avec compte et chemin relatif',
+  );
+  deleteImpl = () =>
+    Promise.resolve({
+      status: 200,
+      ok: true,
+      json: () =>
+        Promise.resolve({
+          ok: true,
+          deleted: [{ account: 'nina', name: nestedName }],
+          errors: [],
+        }),
+    });
+  clickNode(fixture.confirm);
+  await flushPromises();
+  const deleteCall = fetchCalls.find((call) => call.url === '/api/admin/files/delete');
+  assert.ok(deleteCall, 'POST suppression admin envoye');
+  assert.deepEqual(JSON.parse(deleteCall.options.body), {
+    items: [{ account: 'nina', name: nestedName }],
+  });
+  assert.equal(fixture.sections.nina.items[nestedName].li.parentNode, null);
+  assert.equal(fixture.actionStatus.textContent, '1 fichier supprimé.');
 });

@@ -1,5 +1,111 @@
 # Changelog
 
+## 0.26.0
+
+- **Atelier: organisation of files and folders inside the account directory
+  (ADR-0094, amending ADR-0049 and ADR-0093)**: new wrapper
+  `/etc/atelier-files.sh` (no argument, cwd a direct real
+  `/data/atelier/<compte>` sub-directory, request
+  `./.atelier-files-request.json` regular non-symlink ≤ 65 536 bytes, `jq`
+  validation before Node, `jq` refusal left in place, validated request moved
+  and consumed before Node, a Node execution refusal also consuming it
+  (`opencode_vscode/atelier-files.sh:10-14,164-178`), `[atelier-files]` errors
+  on stderr, `umask 077`, fixed `PATH`,
+  purged environment, `HOME=/data/home`; `opencode_vscode/atelier-files.sh:1-181`)
+  with Node implementation `opencode_vscode/atelier-files.mjs:1-503`. Four
+  single-operation schemas (unknown fields refused, one operation per
+  request): `mkdir` (creates parents, fails if the final target exists as file,
+  folder or symlink), `move` (regular file or real folder, destination parent
+  must exist, destination checked by `lstat` then `renameSync` (race window
+  assumed without `RENAME_NOREPLACE`: the portal does write and delete in this
+  folder (`upload-*` attachments, deletions), but no concurrent writer can
+  create a valid destination, `upload-*` names being refused as destination),
+  extension preserved case-insensitively, folder not
+  into itself/descendant, source = destination refused), `delete` (one regular
+  file, never folder/symlink/hidden/`upload-*`), `rmdir` (one empty folder,
+  never recursive, never the account root/symlink/hidden/`upload-*`). Paths:
+  relative, 1–4 segments, each `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`, ≤ 240
+  chars, no hidden segment, no segment containing `..`, no final `upload-*`;
+  validated by `jq` (`atelier-files.sh:65-84`) and re-validated by Node
+  (`atelier-files.mjs:82-105`). Containment: session root opened with
+  `O_DIRECTORY|O_NOFOLLOW` and verified through `/proc/self/fd`
+  (`atelier-files.mjs:207-221`), each intermediate folder opened by descriptor
+  (`:228-278`), final operations on `/proc/self/fd/<parentfd>/<base>`
+  (`:303-463`), every descriptor closed in `finally`; symlinks at intermediate
+  or final components are refused (`:228-463`). stdout prints one absolute
+  path; `--validate` parity mode (`:465-490`). `atelier` agent
+  (`opencode_vscode/config/atelier-agent.json:2,187,191`): one new literal
+  shell allow `/etc/atelier-files.sh` (four total, no wildcard, `steps` stays
+  45), description updated and new prompt section « Ranger, déplacer,
+  supprimer » (protocol identical to the other wrappers, exact schemas and
+  examples, 4-segment/240-char/naming rules (no segment containing `..`),
+  destination parent created with `mkdir`, destination checked by `lstat`
+  before `renameSync` (window assumed without `RENAME_NOREPLACE`: the portal
+  writes and deletes in this folder, but no concurrent writer can create a
+  valid destination, `upload-*` names being refused as destination),
+  preserved extension, no `upload-*`/hidden names, no recursive deletion,
+  move/delete
+  only on explicit request or to fix files created in the same exchange,
+  `jq` refusal left in place and a Node execution refusal consuming the
+  request, announce deletions, `glob`/`read` first, finish with relative
+  paths). `Dockerfile` copies both files into `/etc`
+  (`opencode_vscode/Dockerfile:174-175`), checks the `.mjs` with
+  `node --check` (`:181`) and makes the `.sh` executable (`:190`); new test
+  `scripts/test-atelier-files.sh` (fake-node wrapper cases, `jq`↔Node parity
+  and real Node operations/confinement) runs in Lint
+  (`.github/workflows/lint.yml:159-162`).
+- **Family portal: nested files listed and served on relative paths (amends
+  ADR-0093)**: `isValidPathSegment`/`isValidFilePath` (1–4 segments, each
+  segment following the existing name rules, allowed final extension, 240
+  chars max; `opencode_vscode/family-portal.mjs:94-95,3683-3713`) without
+  changing `isValidFileName` for flat uploads. `openAccountParentDir` walks
+  intermediate folders by descriptor (`O_DIRECTORY|O_NOFOLLOW`, `fstat`,
+  `readlink`; `:3811-3868`), `openAccountFile` opens the final component with
+  `O_NOFOLLOW` (`:3870-3905`), `deleteAccountFile` uses `lstat`+`unlink` on
+  `/proc/self/fd/<parent>/<base>` (`:3907-3944`); `listAccountFiles` recurses
+  up to 4 segments, skips symlinks, hidden/invalid names and disallowed
+  extensions, opens each directory by descriptor and enumerates it in bounded
+  fashion with `opendirSync` + a `readSync` loop entry by entry (no
+  `readdirSync` materialising the folder, `Dir` closed in `finally`), inspects
+  each entry by a single `lstat` through `/proc/self/fd/<dirfd>/<name>` (no
+  `openAccountFile` per file) and returns sorted `{name, size, modified, type}`
+  relative names, capped at `MAX_LISTED_FILES = 500` collected files and
+  `MAX_LIST_ENTRIES_VISITED = 2000` visited entries with immediate stop before
+  reading another entry (files beyond a cap stay on disk, served by relative
+  path; `:94-99,2986-2991,4055-4123`). Member and admin delete routes are POST-only: `GET
+  /api/admin/files/delete` falls back to `/api/admin/files*` (account named
+  `delete` or 404), other methods 405 (`:7251-7273`), and
+  `/api/me/files/delete` has no file-name collision (`:7379-7386,
+  7397-7404`). Routes:
+  `decodeFilePath` splits before decoding, decodes each segment and rejects
+  decoded `/`, `\` and NUL (`:4438-4456`); `GET /api/me/files/<chemin>` uses
+  it (`:4458-4476`); `GET /api/admin/files/<compte>[/<chemin>]` splits the
+  account before decoding (`:4492-4530`). Deletion batches and selection ZIPs
+  accept relative paths (`validateDeleteNames` `:4534-4556`,
+  `validateAdminDeleteItems` `:4582-4618`, member/admin ZIP handlers
+  `:4696-4730`, entries `<chemin>` and `<compte>/<chemin>`); existing
+  `/api/me/files/download` and admin `POST /api/admin/files/download` remain
+  routed first (`:7258-7261`, `:7388-7395`). Markup and client encode each
+  path segment (`encodeFilePath` `:2025-2033`, admin link `:2124`;
+  `opencode_vscode/family-portal/app.js:532-542,549,1173`), `data-name` and
+  displayed names keep the escaped relative path; filters, sorting, counters,
+  dialogs, deletion, ZIP and viewer unchanged on relative names, no
+  `innerHTML`, CSP unchanged. `markdown.js` is untouched: inline Markdown
+  images stay limited to root `/api/me/files/<nom>` (documented in the agent
+  prompt). Tests `scripts/test-family-portal.mjs`: recursive listing and
+  hidden/symlink/depth/`..` refusals, nested member/admin download and encoded
+  URLs, nested selection ZIPs, nested deletion and refusals, admin markup
+  hrefs/data-name, POST-only admin delete route fallback, lowered listing caps
+  with member/admin fd-leak checks and `opendirSync`/`readSync` counting proving
+  stop mid-enumeration, gallery VM (cards, viewer, selection, ZIP, deletion)
+  and admin VM (selection, ZIP, deletion); 147 tests green.
+- `opencode_vscode/DOCS.md` and `opencode_vscode_famille/DOCS.md` document
+  the wrapper, folder organisation and the gallery on relative paths; ADR-0094
+  added to `docs/adr/README.md`.
+- App version bumped to 0.26.0 in the three `config.yaml` files and
+  `integrations/opencode_assist/manifest.json`; the four CHANGELOG copies are
+  identical. ADR: 0094.
+
 ## 0.25.0
 
 - **Family portal: download the selected files as a ZIP archive (ADR-0093,

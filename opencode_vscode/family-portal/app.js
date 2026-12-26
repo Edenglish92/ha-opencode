@@ -529,12 +529,24 @@
     return header + '\n' + names;
   }
 
+  // URL d'un fichier relatif (chemin `dossier/fichier.ext`) : chaque segment
+  // est encode separement, les `/` restent des separateurs.
+  function filePathUrl(filesUrl, name) {
+    var encoded = String(name)
+      .split('/')
+      .map(function (segment) {
+        return encodeURIComponent(segment);
+      })
+      .join('/');
+    return filesUrl + '/' + encoded;
+  }
+
   function renderGallery(files, filesUrl, listEl, onOpen) {
     listEl.replaceChildren();
     files.forEach(function (file, index) {
       if (!file || typeof file.name !== 'string') return;
       var name = file.name;
-      var url = filesUrl + '/' + encodeURIComponent(name);
+      var url = filePathUrl(filesUrl, name);
       var selected = Boolean(galleryHooks && galleryHooks.isSelected && galleryHooks.isSelected(name));
 
       function openFromCard(event, trigger) {
@@ -1158,7 +1170,7 @@
       var file = visibleFiles[index];
       var name = file && typeof file.name === 'string' ? file.name : '';
       viewerOpenName = name;
-      var url = filesUrl + '/' + encodeURIComponent(name);
+      var url = filePathUrl(filesUrl, name);
       var kind = viewerKind(file);
       var seq = (viewerSeq += 1);
       if (viewerTitle) {

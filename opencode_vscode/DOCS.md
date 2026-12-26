@@ -96,7 +96,7 @@ configuration also carries the root key `username: "opencode"`
 The `opencode_assist` component sends `Accept: application/json` on its calls
 (`integrations/opencode_assist/api.py:166-173`,
 `integrations/opencode_assist/config_flow.py:48-53`), as does the family portal
-on its outgoing OpenCode requests (`opencode_vscode/family-portal.mjs:2685`);
+on its outgoing OpenCode requests (`opencode_vscode/family-portal.mjs:3417`);
 both are OpenCode 2.6.x requirements (ADR-0051). The family portal UI itself
 (documented in [opencode_vscode_famille/DOCS.md](../opencode_vscode_famille/DOCS.md))
 ships the 0.14.2 accessibility/layout polish (44 px mobile targets, `theme.js`
@@ -153,8 +153,23 @@ two POST routes (`POST /api/me/files/download`, `POST /api/admin/files/download`
 that stream a stored ZIP of the selection (100 MiB cap, one ZIP at a time per
 account, `X-Files-Skipped` header on the stream and on the 404/413 refusals,
 no descriptor kept between entries, no new dependency;
-`opencode_vscode/family-portal.mjs:3992-4201,4472-4506`,
-`opencode_vscode/family-portal/app.js:779-900`, ADR-0093).
+`opencode_vscode/family-portal.mjs:4196-4405,4696-4730`,
+`opencode_vscode/family-portal/app.js:791-912`, ADR-0093). The 0.26.0
+addition lists and serves files placed in account subfolders as relative paths
+(`dossier/sous-dossier/fichier.ext`, up to 4 segments, no symlink, hidden
+name, segment containing `..` or disallowed extension;
+`family-portal.mjs:94-95,3683-3713,4032-4148`, listing capped at
+`MAX_LISTED_FILES = 500` collected files and
+`MAX_LIST_ENTRIES_VISITED = 2000` visited entries with one `lstat` per entry
+and no `openAccountFile` per file, `:98-99,2986-2991,4055-4123`):
+downloads and admin links decode/encode each path segment (`decodeFilePath`
+`:4438-4456`, `openAccountParentDir` `:3811-3868`, `openAccountFile`
+`:3870-3905`, `deleteAccountFile` `:3907-3944`, `encodeFilePath` `:2025-2033`,
+`app.js:532-542`) and member/admin selection ZIPs and deletions accept the
+same relative paths (`family-portal.mjs:4534-4618,4696-4730`); only `POST`
+hits `/api/admin/files/delete` (`:7251-7273`, `GET` falls back to
+`/api/admin/files*`) and `/api/me/files/delete` has no file-name collision
+(`:7379-7386`); ADR-0094.
 
 ## Hardening
 
@@ -594,6 +609,43 @@ safety net for a **missing** option: the Supervisor normally writes every
 path. The standard profile ships the four write agents at `true`; the
 read-only profile and the family profile ship them at `false` (the family
 profile also disables `memory_writer`).
+
+### Atelier files wrapper
+
+The family `atelier` agent organises its files under the account session
+directory through `/etc/atelier-files.sh` (literal shell allow,
+`opencode_vscode/config/atelier-agent.json:187`; ADR-0094), implemented by
+`/etc/atelier-files.mjs`; the image copies both into `/etc`
+(`opencode_vscode/Dockerfile:174-175`), checks the `.mjs` with `node --check`
+(`:181`) and makes the `.sh` executable (`:190`). The wrapper takes no
+argument, requires the real cwd to be a direct `/data/atelier/<compte>`
+subdirectory, reads a regular non-symlink `./.atelier-files-request.json` of
+at most 65 536 bytes,
+validates it with `jq` before Node and consumes it before the Node call: a
+`jq` refusal leaves the request in place, while once validated a Node
+execution refusal (existing target, non-empty folder, symlink, extension…)
+also consumes it (`opencode_vscode/atelier-files.sh:10-14,111-150,164-178`).
+Accepted single-operation schemas (unknown fields refused):
+`mkdir`, `move`, `delete`, `rmdir` with relative paths of 1–4 segments, each
+`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`, ≤ 240 characters, no hidden segment, no
+segment containing `..` and no final `upload-*` (`atelier-files.sh:65-84`,
+`atelier-files.mjs:82-105`).
+Node opens the session root and each intermediate folder by descriptor with
+`O_DIRECTORY|O_NOFOLLOW` and `/proc/self/fd` verification, acts on the final
+component only through `/proc/self/fd/<parentfd>/<base>` and closes all
+descriptors in `finally` (`atelier-files.mjs:207-463`): `mkdir` creates
+missing parents and refuses an existing final target; `move` checks the
+destination by `lstat` then renames with `renameSync` (race window assumed
+without `RENAME_NOREPLACE`: the portal does write and delete in this folder
+(`upload-*` attachments, deletions), but no concurrent writer can create a
+valid destination, `upload-*` names being refused as destination) and refuses
+an existing destination at that check, symlink, source =
+destination, a folder moved into itself/descendant and an extension change
+(case-insensitive); `delete` removes one regular file only; `rmdir` removes
+one empty folder only, never recursively, never the account root, a symlink,
+hidden name or `upload-*` (`:303-463`). stdout returns the absolute
+affected path; errors carry the `[atelier-files]` prefix (`:465-490`,
+`atelier-files.sh:111-115,179-181`).
 
 ## Security
 

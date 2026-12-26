@@ -91,6 +91,12 @@ const MAX_PASSWORD_CHARS = 256;
 const MAX_DISPLAY_NAME_CHARS = 64;
 const MAX_MESSAGE_CHARS = 4000;
 const MAX_FILE_NAME_CHARS = 120;
+const MAX_FILE_SEGMENTS = 4;
+const MAX_FILE_PATH_CHARS = 240;
+// Plafonds du listing recursif de la galerie (ADR-0094) : au-dela, le listing
+// s'arrete (les fichiers non listes restent sur disque et servis par chemin).
+export const MAX_LISTED_FILES = 500;
+export const MAX_LIST_ENTRIES_VISITED = 2000;
 const MAX_FORM_BYTES = 8 * 1024;
 const MAX_API_BYTES = 64 * 1024;
 const PRE_MFA_TTL_MS = 10 * 60 * 1000;
@@ -2016,6 +2022,16 @@ function contentDisposition(disposition, name) {
   )}`;
 }
 
+// Encode un chemin relatif segment par segment : les `/` restent separators,
+// chaque segment est encode (espaces, accents). Utilise pour les URLs de
+// telechargement/apercu des cartes admin (le client fait de meme).
+function encodeFilePath(name) {
+  return String(name)
+    .split('/')
+    .map((segment) => encodeURIComponent(segment))
+    .join('/');
+}
+
 // --- Archive ZIP en flux (methode store, sans dependance) ------------------
 
 const ZIP_LOCAL_SIG = 0x04034b50;
@@ -2105,7 +2121,7 @@ function renderAdminFilesPage({ account, csrf, groups }) {
       const rows = files.length
         ? files
             .map((file) => {
-              const href = `/api/admin/files/${encodeURIComponent(item.username)}/${encodeURIComponent(file.name)}`;
+              const href = `/api/admin/files/${encodeURIComponent(item.username)}/${encodeFilePath(file.name)}`;
               const name = escapeHtml(file.name);
               const preview = rasterImageType(file.name)
                 ? `<img class="file-preview" src="${escapeHtml(href)}" alt="Aperçu de ${escapeHtml(
@@ -2967,6 +2983,12 @@ export function createPortal(options = {}) {
   );
   const adminUsageTotalMs = isPositiveInt(options.adminUsageTotalMs, DEFAULT_ADMIN_USAGE_TOTAL_MS);
   const uploadBodyTimeoutMs = isPositiveInt(options.uploadBodyTimeoutMs, UPLOAD_BODY_TIMEOUT_MS);
+  // Plafonds du listing recursif (options reservees aux tests).
+  const maxListedFiles = isPositiveInt(options.maxListedFiles, MAX_LISTED_FILES);
+  const maxListEntriesVisited = isPositiveInt(
+    options.maxListEntriesVisited,
+    MAX_LIST_ENTRIES_VISITED,
+  );
   const qrencodeCommand =
     typeof options.qrencodeCommand === 'string' && options.qrencodeCommand
       ? options.qrencodeCommand
@@ -3658,14 +3680,36 @@ export function createPortal(options = {}) {
     return dirReal;
   }
 
+  // Un segment de chemin : memes regles qu'un nom de fichier sans le test
+  // d'extension. Refuse vide, cache, `..`, separateurs, controles et tout ce
+  // qui sortirait du dossier courant.
+  function isValidPathSegment(segment) {
+    if (typeof segment !== 'string' || segment.length === 0) return false;
+    if (charCount(segment) > MAX_FILE_NAME_CHARS) return false;
+    if (segment.startsWith('.') || segment.includes('..')) return false;
+    if (segment.includes('/') || segment.includes('\\')) return false;
+    if (/[\u0000-\u001f\u007f-\u009f]/.test(segment)) return false;
+    if (path.basename(segment) !== segment) return false;
+    return true;
+  }
+
   function isValidFileName(name) {
-    if (typeof name !== 'string' || name.length === 0) return false;
-    if (charCount(name) > MAX_FILE_NAME_CHARS) return false;
-    if (name.startsWith('.') || name.includes('..')) return false;
-    if (name.includes('/') || name.includes('\\')) return false;
-    if (/[\u0000-\u001f\u007f-\u009f]/.test(name)) return false;
-    if (path.basename(name) !== name) return false;
+    if (!isValidPathSegment(name)) return false;
     return ALLOWED_FILE_EXTS.has(path.extname(name).toLowerCase());
+  }
+
+  // Chemin relatif d'un fichier de la galerie : 1 a 4 segments (au plus 3
+  // niveau de dossiers puis le fichier), chaque segment conforme aux regles
+  // d'un nom de fichier, extension finale autorisee, longueur bornee.
+  function isValidFilePath(name) {
+    if (typeof name !== 'string' || name.length === 0) return false;
+    if (charCount(name) > MAX_FILE_PATH_CHARS) return false;
+    const segments = name.split('/');
+    if (segments.length < 1 || segments.length > MAX_FILE_SEGMENTS) return false;
+    for (const segment of segments) {
+      if (!isValidPathSegment(segment)) return false;
+    }
+    return ALLOWED_FILE_EXTS.has(path.extname(segments[segments.length - 1]).toLowerCase());
   }
 
   // Resolution en lecture : le dossier du compte est un vrai dossier sous la
@@ -3753,20 +3797,97 @@ export function createPortal(options = {}) {
     }
   }
 
-  function openAccountFile(username, name) {
-    if (!isValidFileName(name)) return { ok: false, status: 400 };
+  function closeFdsQuiet(fds) {
+    while (fds.length > 0) {
+      const fd = fds.pop();
+      try {
+        fs.closeSync(fd);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  // Ouvre le dossier parent d'un chemin relatif : dossier du compte par
+  // descripteur (openAccountDirFd), puis chaque dossier intermediaire via
+  // /proc/self/fd/<parent>/<segment> avec O_DIRECTORY|O_NOFOLLOW, verification
+  // fstat et readlink. Retourne le fd parent, son chemin et le composant final ;
+  // tous les descripteurs ouverts sont dans `fds` et fermes par l'appelant.
+  function openAccountParentDir(username, segments) {
     const dir = openAccountDirFd(username);
-    if (!dir.ok) return dir;
+    if (!dir.ok) return { ok: false, status: dir.status, reason: 'account' };
+    const fds = [dir.fd];
+    const dirFlags =
+      fs.constants.O_RDONLY |
+      (fs.constants.O_DIRECTORY || 0) |
+      (fs.constants.O_NOFOLLOW || 0) |
+      (fs.constants.O_NONBLOCK || 0);
+    const parents = segments.slice(0, -1);
+    let currentPath = dir.path;
+    let currentFd = dir.fd;
+    try {
+      for (const segment of parents) {
+        const target = `/proc/self/fd/${currentFd}/${segment}`;
+        let fd;
+        try {
+          fd = fs.openSync(target, dirFlags);
+        } catch (err) {
+          closeFdsQuiet(fds);
+          const missing = Boolean(err && err.code === 'ENOENT');
+          return { ok: false, status: 404, reason: missing ? 'missing' : 'refused' };
+        }
+        fds.push(fd);
+        let stats;
+        let openedPath;
+        try {
+          stats = fs.fstatSync(fd);
+          openedPath = fs.readlinkSync(`/proc/self/fd/${fd}`);
+        } catch {
+          closeFdsQuiet(fds);
+          return { ok: false, status: 404, reason: 'refused' };
+        }
+        const expectedPath = path.join(currentPath, segment);
+        if (!stats.isDirectory() || openedPath !== expectedPath) {
+          closeFdsQuiet(fds);
+          return { ok: false, status: 404, reason: 'refused' };
+        }
+        currentFd = fd;
+        currentPath = expectedPath;
+      }
+      return {
+        ok: true,
+        parentFd: currentFd,
+        parentPath: currentPath,
+        base: segments[segments.length - 1],
+        fds,
+      };
+    } catch {
+      closeFdsQuiet(fds);
+      return { ok: false, status: 404, reason: 'refused' };
+    }
+  }
+
+  function openAccountFile(username, name) {
+    if (!isValidFilePath(name)) return { ok: false, status: 400 };
+    const segments = name.split('/');
+    const parent = openAccountParentDir(username, segments);
+    if (!parent.ok) return { ok: false, status: parent.status };
     const flags =
       fs.constants.O_RDONLY |
       (fs.constants.O_NOFOLLOW || 0) |
       (fs.constants.O_NONBLOCK || 0);
     let fd = null;
     try {
-      fd = fs.openSync(`/proc/self/fd/${dir.fd}/${name}`, flags);
+      fd = fs.openSync(`/proc/self/fd/${parent.parentFd}/${parent.base}`, flags);
       const stats = fs.fstatSync(fd);
       if (!stats.isFile()) throw new Error('non-fichier');
-      const opened = { ok: true, fd, stats, name, path: path.join(dir.path, name) };
+      const opened = {
+        ok: true,
+        fd,
+        stats,
+        name,
+        path: path.join(parent.parentPath, parent.base),
+      };
       fd = null;
       return opened;
     } catch {
@@ -3779,24 +3900,28 @@ export function createPortal(options = {}) {
       }
       return { ok: false, status: 404 };
     } finally {
-      try {
-        fs.closeSync(dir.fd);
-      } catch {
-        /* ignore */
-      }
+      closeFdsQuiet(parent.fds);
     }
   }
 
   // Supprime un fichier regulier du dossier du compte, jamais hors de ce
-  // dossier : le dossier est ouvert par descripteur (openAccountDirFd), le
-  // fichier est inspecte avec lstat (sans suivre un symlink final) puis
-  // supprime via /proc/self/fd/<dirfd>/<name> (le composant final n'est pas
-  // suivi par unlink). Repertoire, symlink ou autre type : refuse.
+  // dossier : le dossier parent est ouvert par descripteur (dossier du compte
+  // puis dossiers intermediaires, O_DIRECTORY|O_NOFOLLOW), le fichier est
+  // inspecte avec lstat (sans suivre un symlink final) puis supprime via
+  // /proc/self/fd/<parentfd>/<base> (le composant final n'est pas suivi par
+  // unlink). Repertoire, symlink ou autre type : refuse.
   function deleteAccountFile(username, name) {
-    if (!isValidFileName(name)) return { ok: false, error: 'Nom de fichier invalide.' };
-    const dir = openAccountDirFd(username);
-    if (!dir.ok) return { ok: false, error: 'Dossier du compte introuvable.' };
-    const target = `/proc/self/fd/${dir.fd}/${name}`;
+    if (!isValidFilePath(name)) return { ok: false, error: 'Nom de fichier invalide.' };
+    const segments = name.split('/');
+    const parent = openAccountParentDir(username, segments);
+    if (!parent.ok) {
+      if (parent.reason === 'account') {
+        return { ok: false, error: 'Dossier du compte introuvable.' };
+      }
+      if (parent.reason === 'missing') return { ok: false, error: 'Fichier introuvable.' };
+      return { ok: false, error: 'Fichier refuse.' };
+    }
+    const target = `/proc/self/fd/${parent.parentFd}/${parent.base}`;
     try {
       let stats;
       try {
@@ -3814,11 +3939,7 @@ export function createPortal(options = {}) {
       }
       return { ok: true };
     } finally {
-      try {
-        fs.closeSync(dir.fd);
-      } catch {
-        /* ignore */
-      }
+      closeFdsQuiet(parent.fds);
     }
   }
 
@@ -3908,35 +4029,118 @@ export function createPortal(options = {}) {
     throw new Error('nom de piece jointe indisponible');
   }
 
+  // Liste recursive bornee (4 segments max, donc 3 niveaux de dossiers) :
+  // chaque dossier est ouvert par descripteur (O_DIRECTORY|O_NOFOLLOW), puis
+  // enumere de facon bornee avec opendirSync sur /proc/self/fd/<dirfd> et une
+  // boucle readSync entree par entree (aucun readdirSync : le dossier n'est
+  // jamais materialise en memoire avant le controle du plafond), le Dir etant
+  // ferme dans un finally. Chaque entree est inspectee par un seul lstat via
+  // /proc/self/fd/<dirfd>/<nom> (sans suivre de lien : symlinks ignores), les
+  // noms invalides/caches et extensions refusees sont ignores. Plafonds :
+  // maxListedFiles fichiers renvoyes (500 par defaut) et
+  // maxListEntriesVisited entrees parcourees (2000 par defaut) ; l'arret est
+  // immediat au plafond (aucune lecture d'entree au-dela), les fichiers non
+  // listes restent sur disque et servis par leur chemin. Les noms renvoyes
+  // sont des chemins relatifs `dossier/sous-dossier/fichier.ext`, tries par
+  // chemin sur la selection collectee.
   function listAccountFiles(username) {
-    const dirReal = resolveAccountDirRead(username);
-    if (!dirReal) return [];
-    let entries;
-    try {
-      entries = fs.readdirSync(dirReal, { withFileTypes: true });
-    } catch {
-      return [];
-    }
+    const dir = openAccountDirFd(username);
+    if (!dir.ok) return [];
+    const dirFlags =
+      fs.constants.O_RDONLY |
+      (fs.constants.O_DIRECTORY || 0) |
+      (fs.constants.O_NOFOLLOW || 0) |
+      (fs.constants.O_NONBLOCK || 0);
     const out = [];
-    for (const entry of entries) {
-      const name = entry.name;
-      if (entry.isSymbolicLink() || !entry.isFile()) continue;
-      if (!isValidFileName(name)) continue;
-      const opened = openAccountFile(username, name);
-      if (!opened.ok) continue;
+    let visited = 0;
+    let stopped = false;
+    const walk = (dirFd, dirPath, prefix) => {
+      if (stopped) return;
+      let handle = null;
       try {
-        out.push({
-          name,
-          size: opened.stats.size,
-          modified: opened.stats.mtime.toISOString(),
-          type: logicalFileType(name),
-        });
-      } finally {
-        try {
-          fs.closeSync(opened.fd);
-        } catch {
-          /* ignore */
+        handle = fs.opendirSync(`/proc/self/fd/${dirFd}`);
+        for (;;) {
+          if (stopped) return;
+          if (visited >= maxListEntriesVisited) {
+            stopped = true;
+            return;
+          }
+          let entry;
+          try {
+            entry = handle.readSync();
+          } catch {
+            return;
+          }
+          if (entry === null) return;
+          visited += 1;
+          const name = entry.name;
+          if (!isValidPathSegment(name)) continue;
+          const segments = [...prefix, name];
+          if (segments.length > MAX_FILE_SEGMENTS) continue;
+          const target = `/proc/self/fd/${dirFd}/${name}`;
+          let stats;
+          try {
+            stats = fs.lstatSync(target);
+          } catch {
+            continue;
+          }
+          if (stats.isSymbolicLink()) continue;
+          if (stats.isDirectory()) {
+            if (segments.length >= MAX_FILE_SEGMENTS) continue;
+            let subFd = null;
+            try {
+              subFd = fs.openSync(target, dirFlags);
+              if (!fs.fstatSync(subFd).isDirectory()) continue;
+              const openedPath = fs.readlinkSync(`/proc/self/fd/${subFd}`);
+              const expected = path.join(dirPath, name);
+              if (openedPath !== expected) continue;
+              walk(subFd, expected, segments);
+            } catch {
+              /* dossier refuse ou illisible : ignore */
+            } finally {
+              if (subFd !== null) {
+                try {
+                  fs.closeSync(subFd);
+                } catch {
+                  /* ignore */
+                }
+              }
+            }
+            continue;
+          }
+          if (!stats.isFile()) continue;
+          const rel = segments.join('/');
+          if (!isValidFilePath(rel)) continue;
+          out.push({
+            name: rel,
+            size: stats.size,
+            modified: stats.mtime.toISOString(),
+            type: logicalFileType(rel),
+          });
+          if (out.length >= maxListedFiles) {
+            stopped = true;
+            return;
+          }
         }
+      } catch {
+        /* dossier refuse ou illisible : ignore */
+      } finally {
+        if (handle !== null) {
+          try {
+            handle.closeSync();
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+    };
+    try {
+      walk(dir.fd, dir.path, []);
+    } finally {
+      try {
+        fs.closeSync(dir.fd);
+      } catch {
+        /* ignore */
       }
     }
     out.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
@@ -4231,11 +4435,31 @@ export function createPortal(options = {}) {
     }
   }
 
+  // Decode un chemin relatif dans l'URL : decoupage sur `/` AVANT decodage,
+  // chaque segment decode separement (un `%2F` decode en `/` est refuse), puis
+  // validation du chemin complet. Retourne null si invalide.
+  function decodeFilePath(rawPath) {
+    if (typeof rawPath !== 'string' || rawPath.length === 0) return null;
+    const rawSegments = rawPath.split('/');
+    if (rawSegments.length < 1 || rawSegments.length > MAX_FILE_SEGMENTS) return null;
+    const segments = [];
+    for (const rawSegment of rawSegments) {
+      if (rawSegment.length === 0) return null;
+      const decoded = decodePathSegment(rawSegment);
+      if (decoded === null || decoded.length === 0) return null;
+      if (decoded.includes('/') || decoded.includes('\\')) return null;
+      if (decoded.includes('\u0000')) return null;
+      segments.push(decoded);
+    }
+    const joined = segments.join('/');
+    return isValidFilePath(joined) ? joined : null;
+  }
+
   function handleMeFileDownload(req, res, sess, pathname) {
     const authed = requireAuthApi(sess, res);
     if (!authed) return;
     const raw = pathname.slice('/api/me/files/'.length);
-    const name = decodePathSegment(raw);
+    const name = decodeFilePath(raw);
     if (name === null) {
       sendJson(res, 400, { ok: false, error: 'Nom de fichier invalide.' });
       return;
@@ -4267,12 +4491,11 @@ export function createPortal(options = {}) {
 
   function handleAdminFilesApi(req, res, sess, pathname) {
     const rest = pathname.slice('/api/admin/files/'.length);
-    const parts = rest.split('/');
-    if (parts.length < 1 || parts.length > 2) {
-      sendJson(res, 400, { ok: false, error: 'Chemin invalide.' });
-      return;
-    }
-    const username = decodePathSegment(parts[0]);
+    // Decoupage avant decodage : premier segment = compte, suite = chemin
+    // relatif du fichier (1 a 4 segments, chaque segment decode separement).
+    const slash = rest.indexOf('/');
+    const rawAccount = slash === -1 ? rest : rest.slice(0, slash);
+    const username = decodePathSegment(rawAccount);
     if (username === null || !isValidUsername(username)) {
       sendJson(res, 404, { ok: false, error: 'Compte introuvable.' });
       return;
@@ -4281,7 +4504,7 @@ export function createPortal(options = {}) {
       sendJson(res, 404, { ok: false, error: 'Compte introuvable.' });
       return;
     }
-    if (parts.length === 1) {
+    if (slash === -1) {
       sendJson(res, 200, {
         ok: true,
         account: username,
@@ -4289,7 +4512,8 @@ export function createPortal(options = {}) {
       });
       return;
     }
-    const name = decodePathSegment(parts[1]);
+    const rawPath = rest.slice(slash + 1);
+    const name = decodeFilePath(rawPath);
     if (name === null) {
       sendJson(res, 400, { ok: false, error: 'Nom de fichier invalide.' });
       return;
@@ -4320,7 +4544,7 @@ export function createPortal(options = {}) {
     }
     const seen = new Set();
     for (const name of names) {
-      if (typeof name !== 'string' || !isValidFileName(name)) {
+      if (typeof name !== 'string' || !isValidFilePath(name)) {
         return { ok: false, error: 'Nom de fichier invalide.' };
       }
       if (seen.has(name)) {
@@ -4380,7 +4604,7 @@ export function createPortal(options = {}) {
       ) {
         return { ok: false, error: 'Compte introuvable.' };
       }
-      if (typeof name !== 'string' || !isValidFileName(name)) {
+      if (typeof name !== 'string' || !isValidFilePath(name)) {
         return { ok: false, error: 'Nom de fichier invalide.' };
       }
       const key = `${account}\u0000${name}`;
@@ -7024,16 +7248,13 @@ export function createPortal(options = {}) {
         sendJson(res, 403, { ok: false, error: 'Accès refusé.' });
         return;
       }
-      if (pathname === '/api/admin/files/delete') {
-        if (method !== 'POST') {
-          sendJson(res, 405, { ok: false, error: 'Méthode non autorisée.' });
-          return;
-        }
+      // Seuls POST sont interceptes ici : GET /api/admin/files/delete et
+      // /api/admin/files/download retombent dans /api/admin/files* (compte
+      // nomme « delete » ou « download »), PUT/DELETE y donnent 405.
+      if (pathname === '/api/admin/files/delete' && method === 'POST') {
         await handleAdminFilesDelete(req, res, sess, ip);
         return;
       }
-      // Seul POST est intercepte ici : GET /api/admin/files/download reste
-      // traite par /api/admin/files* (compte nomme « download »).
       if (pathname === '/api/admin/files/download' && method === 'POST') {
         await handleAdminFilesDownload(req, res, sess);
         return;
