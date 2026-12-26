@@ -464,6 +464,168 @@
     return shown + (shown > 1 ? ' fichiers.' : ' fichier.');
   }
 
+  function folderParent(path) {
+    var value = typeof path === 'string' ? path : '';
+    var index = value.lastIndexOf('/');
+    return index === -1 ? '' : value.slice(0, index);
+  }
+
+  function folderName(path) {
+    var value = typeof path === 'string' ? path : '';
+    var index = value.lastIndexOf('/');
+    return index === -1 ? value : value.slice(index + 1);
+  }
+
+  function fileFolder(name) {
+    return folderParent(typeof name === 'string' ? name : '');
+  }
+
+  function folderChildren(folders, parent) {
+    var list = Array.isArray(folders) ? folders : [];
+    var wanted = typeof parent === 'string' ? parent : '';
+    var out = [];
+    for (var i = 0; i < list.length; i += 1) {
+      var path = list[i];
+      if (typeof path !== 'string' || path.length === 0) continue;
+      if (folderParent(path) !== wanted) continue;
+      out.push(path);
+    }
+    out.sort(function (a, b) {
+      var cmp = compareGalleryNames({ name: folderName(a) }, { name: folderName(b) });
+      if (cmp !== 0) return cmp;
+      return a < b ? -1 : a > b ? 1 : 0;
+    });
+    return out;
+  }
+
+  function filesInFolder(files, folder) {
+    var list = Array.isArray(files) ? files : [];
+    var wanted = typeof folder === 'string' ? folder : '';
+    return list.filter(function (file) {
+      return file && typeof file.name === 'string' && fileFolder(file.name) === wanted;
+    });
+  }
+
+  function folderFileCount(files, folder) {
+    var list = Array.isArray(files) ? files : [];
+    var prefix = (typeof folder === 'string' ? folder : '') + '/';
+    var count = 0;
+    for (var i = 0; i < list.length; i += 1) {
+      var file = list[i];
+      if (file && typeof file.name === 'string' && file.name.indexOf(prefix) === 0) count += 1;
+    }
+    return count;
+  }
+
+  function folderCountText(count) {
+    return count + (count > 1 ? ' fichiers' : ' fichier');
+  }
+
+  function renderFolderList(container, folders, files, currentPath, opts) {
+    if (!container) return;
+    if (typeof container.replaceChildren === 'function') container.replaceChildren();
+    else container.children = [];
+    var options = opts || {};
+    var children = folderChildren(folders, currentPath);
+    for (var i = 0; i < children.length; i += 1) {
+      var path = children[i];
+      var item = document.createElement('li');
+      item.className = 'folder';
+      item.setAttribute('data-path', path);
+      if (options.account) item.setAttribute('data-account', options.account);
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'folder-open';
+      button.setAttribute('data-path', path);
+      if (options.account) button.setAttribute('data-account', options.account);
+      button.setAttribute('aria-label', 'Ouvrir le dossier ' + path);
+      var icon = document.createElement('span');
+      icon.className = 'folder-icon';
+      icon.setAttribute('aria-hidden', 'true');
+      icon.textContent = '📁';
+      var nameEl = document.createElement('span');
+      nameEl.className = 'folder-name';
+      nameEl.textContent = folderName(path);
+      var countEl = document.createElement('span');
+      countEl.className = 'folder-count';
+      countEl.textContent = folderCountText(folderFileCount(files, path));
+      button.appendChild(icon);
+      button.appendChild(nameEl);
+      button.appendChild(countEl);
+      (function (target) {
+        function open(event) {
+          if (event && typeof event.preventDefault === 'function') event.preventDefault();
+          if (typeof options.onOpen === 'function') options.onOpen(target);
+        }
+        button.addEventListener('click', open);
+        button.addEventListener('keydown', function (event) {
+          var key = event && event.key;
+          if (key === 'Enter' || key === ' ' || key === 'Spacebar') open(event);
+        });
+      })(path);
+      item.appendChild(button);
+      container.appendChild(item);
+    }
+  }
+
+  function renderFolderBreadcrumb(navEl, currentPath, account, onOpen) {
+    if (!navEl) return;
+    if (typeof navEl.replaceChildren === 'function') navEl.replaceChildren();
+    else navEl.children = [];
+    if (!currentPath) {
+      navEl.hidden = true;
+      return;
+    }
+    navEl.hidden = false;
+    var list = document.createElement('ol');
+    list.className = 'folder-breadcrumb-list';
+    function makeButton(label, target) {
+      var item = document.createElement('li');
+      item.className = 'folder-crumb-item';
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'folder-crumb';
+      button.setAttribute('data-path', target);
+      if (account) button.setAttribute('data-account', account);
+      button.textContent = label;
+      button.addEventListener('click', function (event) {
+        if (event && typeof event.preventDefault === 'function') event.preventDefault();
+        if (typeof onOpen === 'function') onOpen(target);
+      });
+      item.appendChild(button);
+      return item;
+    }
+    function makeSeparator() {
+      var item = document.createElement('li');
+      item.className = 'folder-crumb-sep';
+      item.setAttribute('aria-hidden', 'true');
+      item.textContent = '›';
+      return item;
+    }
+    function makeCurrent(label) {
+      var item = document.createElement('li');
+      item.className = 'folder-crumb-item';
+      var span = document.createElement('span');
+      span.className = 'folder-crumb-current';
+      span.setAttribute('aria-current', 'page');
+      span.textContent = label;
+      item.appendChild(span);
+      return item;
+    }
+    list.appendChild(makeButton('Tous les fichiers', ''));
+    var segments = currentPath.split('/').filter(function (segment) {
+      return segment.length > 0;
+    });
+    var prefix = [];
+    for (var i = 0; i < segments.length; i += 1) {
+      prefix.push(segments[i]);
+      list.appendChild(makeSeparator());
+      if (i === segments.length - 1) list.appendChild(makeCurrent(segments[i]));
+      else list.appendChild(makeButton(segments[i], prefix.join('/')));
+    }
+    navEl.appendChild(list);
+  }
+
   var galleryHooks = null;
 
   function hasClass(node, cls) {
@@ -967,7 +1129,11 @@
     var viewerClose = document.getElementById('viewer-close');
     var viewerBackdrop = document.getElementById('viewer-backdrop');
     var filesUrl = gallery.getAttribute('data-files-url') || '/api/me/files';
+    var foldersEl = document.getElementById('gallery-folders');
+    var breadcrumbEl = document.getElementById('gallery-breadcrumb');
     var allFiles = [];
+    var allFolders = [];
+    var currentPath = '';
     var visibleFiles = [];
     var loaded = false;
     var viewerIndex = -1;
@@ -1370,17 +1536,38 @@
       }
     }
 
+    function openGalleryFolder(path) {
+      var target = typeof path === 'string' ? path : '';
+      if (target !== '' && allFolders.indexOf(target) === -1) target = '';
+      currentPath = target;
+      renderCurrent();
+    }
+
     function renderCurrent() {
       if (!loaded) return;
       selectedFiles.clear();
       var type = typeEl && typeEl.value ? typeEl.value : 'all';
       var sort = sortEl && sortEl.value ? sortEl.value : 'recent';
-      var visible = sortGalleryFiles(filterGalleryFiles(allFiles, type), sort);
+      if (currentPath !== '' && allFolders.indexOf(currentPath) === -1) currentPath = '';
+      var currentFolders = folderChildren(allFolders, currentPath);
+      var currentFiles = filesInFolder(allFiles, currentPath);
+      renderFolderList(foldersEl, allFolders, allFiles, currentPath, {
+        onOpen: openGalleryFolder,
+      });
+      renderFolderBreadcrumb(breadcrumbEl, currentPath, null, openGalleryFolder);
+      var visible = sortGalleryFiles(filterGalleryFiles(currentFiles, type), sort);
       visibleFiles = visible;
       renderGallery(visible, filesUrl, listEl, openViewerAt);
       if (statusEl) {
         var filtered = type !== 'all';
-        statusEl.textContent = galleryStatusText(allFiles.length, visible.length, filtered);
+        if (currentFolders.length === 0 && visible.length === 0) {
+          statusEl.textContent =
+            currentFiles.length === 0
+              ? 'Aucun fichier listé dans ce dossier.'
+              : galleryStatusText(currentFiles.length, 0, true);
+        } else {
+          statusEl.textContent = galleryStatusText(currentFiles.length, visible.length, filtered);
+        }
       }
       updateSelectionUI();
     }
@@ -1403,6 +1590,7 @@
         .then(function (data) {
           if (seq !== loadSeq) return;
           allFiles = data && Array.isArray(data.files) ? data.files : [];
+          allFolders = data && Array.isArray(data.folders) ? data.folders : [];
           loaded = true;
           renderCurrent();
           if (viewerOpen) {
@@ -1601,6 +1789,7 @@
     var selected = new Set();
     var deleteSingle = null;
     var downloading = false;
+    var currentPaths = Object.create(null);
 
     function keyFor(account, name) {
       return account + '\u0000' + name;
@@ -1612,6 +1801,39 @@
 
     function sections() {
       return collectByClass(root, 'admin-files-account');
+    }
+
+    function sectionAccount(section) {
+      return section && section.getAttribute ? section.getAttribute('data-account') || '' : '';
+    }
+
+    function accountPath(account) {
+      return Object.prototype.hasOwnProperty.call(currentPaths, account)
+        ? currentPaths[account]
+        : '';
+    }
+
+    function sectionFolderNodes(section) {
+      var lists = collectByClass(section, 'folders');
+      var ul = lists.length ? lists[0] : null;
+      var nodes = [];
+      if (!ul) return { ul: null, nodes: nodes };
+      var children = ul.children || [];
+      for (var i = 0; i < children.length; i += 1) {
+        var li = children[i];
+        if (!hasClass(li, 'folder')) continue;
+        var path = li.getAttribute ? li.getAttribute('data-path') : '';
+        if (typeof path !== 'string' || path.length === 0) continue;
+        var buttons = collectByClass(li, 'folder-open');
+        var counts = collectByClass(li, 'folder-count');
+        nodes.push({
+          li: li,
+          path: path,
+          button: buttons.length ? buttons[0] : null,
+          countEl: counts.length ? counts[0] : null,
+        });
+      }
+      return { ul: ul, nodes: nodes };
     }
 
     function sectionItems(section) {
@@ -1639,6 +1861,81 @@
       return { ul: ul, items: items };
     }
 
+    function sectionCurrentItems(section) {
+      var account = sectionAccount(section);
+      var path = accountPath(account);
+      var all = sectionItems(section).items;
+      var out = [];
+      for (var i = 0; i < all.length; i += 1) {
+        if (fileFolder(all[i].name) === path) out.push(all[i]);
+      }
+      return out;
+    }
+
+    function currentItems() {
+      var out = [];
+      var secs = sections();
+      for (var i = 0; i < secs.length; i += 1) {
+        var items = sectionCurrentItems(secs[i]);
+        for (var j = 0; j < items.length; j += 1) out.push(items[j]);
+      }
+      return out;
+    }
+
+    function currentVisibleForSection(section) {
+      return sortGalleryFiles(
+        filterGalleryFiles(sectionCurrentItems(section), currentType()),
+        currentSort(),
+      );
+    }
+
+    function setAccountFolder(account, path) {
+      var target = typeof path === 'string' ? path : '';
+      var exists = false;
+      if (target !== '') {
+        var secs = sections();
+        for (var i = 0; i < secs.length; i += 1) {
+          if (sectionAccount(secs[i]) !== account) continue;
+          var folders = sectionFolderNodes(secs[i]).nodes;
+          for (var j = 0; j < folders.length; j += 1) {
+            if (folders[j].path === target) {
+              exists = true;
+              break;
+            }
+          }
+          break;
+        }
+      }
+      if (!exists) target = '';
+      currentPaths[account] = target;
+      selected.forEach(function (key) {
+        if (key.indexOf(account + '\u0000') === 0) selected.delete(key);
+      });
+      applyView();
+    }
+
+    function bindAdminFolderButton(button, account, path) {
+      if (!button || button.fpFolderBound) return;
+      button.fpFolderBound = true;
+      function open(event) {
+        if (event && typeof event.preventDefault === 'function') event.preventDefault();
+        setAccountFolder(account, path);
+      }
+      button.addEventListener('click', open);
+      button.addEventListener('keydown', function (event) {
+        var key = event && event.key;
+        if (key === 'Enter' || key === ' ' || key === 'Spacebar') open(event);
+      });
+    }
+
+    function updateAdminBreadcrumb(section, account, path) {
+      var navs = collectByClass(section, 'folder-breadcrumb');
+      if (!navs.length) return;
+      renderFolderBreadcrumb(navs[0], path, account, function (target) {
+        setAccountFolder(account, target);
+      });
+    }
+
     function currentType() {
       return typeEl && typeEl.value ? typeEl.value : 'all';
     }
@@ -1658,7 +1955,7 @@
     }
 
     function visibleItems() {
-      return sortGalleryFiles(filterGalleryFiles(allItems(), currentType()), currentSort());
+      return sortGalleryFiles(filterGalleryFiles(currentItems(), currentType()), currentSort());
     }
 
     function updateSelection() {
@@ -1701,9 +1998,38 @@
       var totalShown = 0;
       for (var i = 0; i < secs.length; i += 1) {
         var sec = secs[i];
+        var account = sectionAccount(sec);
+        var path = accountPath(account);
+        var folderData = sectionFolderNodes(sec);
+        if (path !== '') {
+          var pathExists = false;
+          for (var p = 0; p < folderData.nodes.length; p += 1) {
+            if (folderData.nodes[p].path === path) {
+              pathExists = true;
+              break;
+            }
+          }
+          if (!pathExists) {
+            currentPaths[account] = '';
+            path = '';
+          }
+        }
         var data = sectionItems(sec);
-        totalAll += data.items.length;
-        var visible = sortGalleryFiles(filterGalleryFiles(data.items, type), sort);
+        var currentFolders = [];
+        for (var f = 0; f < folderData.nodes.length; f += 1) {
+          var node = folderData.nodes[f];
+          var direct = folderParent(node.path) === path;
+          node.li.hidden = !direct;
+          if (direct) currentFolders.push(node.path);
+          if (node.countEl) {
+            node.countEl.textContent = folderCountText(
+              folderFileCount(data.items, node.path),
+            );
+          }
+        }
+        updateAdminBreadcrumb(sec, account, path);
+        totalAll += sectionCurrentItems(sec).length;
+        var visible = sortGalleryFiles(filterGalleryFiles(sectionCurrentItems(sec), type), sort);
         var visibleSet = new Set();
         for (var v = 0; v < visible.length; v += 1) {
           visibleSet.add(visible[v].el);
@@ -1724,8 +2050,9 @@
           if (kind === 'empty') emptyNone = emptyNodes[e];
           else if (kind === 'filtered') emptyFiltered = emptyNodes[e];
         }
-        if (data.items.length === 0) {
-          if (emptyNone) emptyNone.hidden = false;
+        var currentCount = sectionCurrentItems(sec).length;
+        if (currentCount === 0) {
+          if (emptyNone) emptyNone.hidden = currentFolders.length > 0;
           if (emptyFiltered) emptyFiltered.hidden = true;
         } else {
           if (emptyNone) emptyNone.hidden = true;
@@ -1755,10 +2082,7 @@
           var account = secs[s].getAttribute ? secs[s].getAttribute('data-account') : '';
           if (account !== single.account) continue;
           var data = sectionItems(secs[s]);
-          var visible = sortGalleryFiles(
-            filterGalleryFiles(data.items, currentType()),
-            currentSort(),
-          );
+          var visible = currentVisibleForSection(secs[s]);
           for (var i = 0; i < visible.length; i += 1) {
             if (visible[i].name === single.name) {
               single.index = i;
@@ -1780,10 +2104,7 @@
           var account = secs[s].getAttribute ? secs[s].getAttribute('data-account') : '';
           if (account !== single.account) continue;
           var data = sectionItems(secs[s]);
-          var visible = sortGalleryFiles(
-            filterGalleryFiles(data.items, currentType()),
-            currentSort(),
-          );
+          var visible = currentVisibleForSection(secs[s]);
           var index = typeof single.index === 'number' ? single.index : -1;
           var chosen = null;
           if (visible.length > 0) {
@@ -2000,6 +2321,18 @@
     }
     var initial = allItems();
     for (var i = 0; i < initial.length; i += 1) bindItem(initial[i]);
+    var initialSections = sections();
+    for (var si = 0; si < initialSections.length; si += 1) {
+      var section = initialSections[si];
+      var account = sectionAccount(section);
+      if (account && !Object.prototype.hasOwnProperty.call(currentPaths, account)) {
+        currentPaths[account] = '';
+      }
+      var folderNodes = sectionFolderNodes(section).nodes;
+      for (var fi = 0; fi < folderNodes.length; fi += 1) {
+        bindAdminFolderButton(folderNodes[fi].button, account, folderNodes[fi].path);
+      }
+    }
     applyView();
   }
 
@@ -2090,7 +2423,7 @@
     var MAX_MESSAGE_CHARS = 4000;
     var MAX_TOASTS = 3;
     var TOAST_DURATION_MS = 4200;
-    var AWAITING_MAX_MS = 660000;
+    var AWAITING_MAX_MS = 960000;
     var SUGGESTIONS = [
       'Rédige un message clair pour la famille',
       'Explique-moi une chose simplement',

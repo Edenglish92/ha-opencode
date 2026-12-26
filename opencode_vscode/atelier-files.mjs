@@ -6,8 +6,9 @@
  *   node /etc/atelier-files.mjs <demande.json> <type> <dossier-session>
  *
  * La demande a deja ete validee par le wrapper et deplacee dans le dossier de
- * session ; ce script la revalide puis execute une seule operation dans la
- * racine de session reelle :
+ * session ; ce script la revalide puis execute une operation simple ou un lot
+ * `batch` (1 a 50 operations simples, executees dans l'ordre, toutes tentees)
+ * dans la racine de session reelle :
  *   - mkdir  : cree un dossier (et les parents manquants), refuse si la cible
  *              existe deja (fichier, dossier ou lien) ;
  *   - move   : deplace ou renomme un fichier regulier ou un dossier reel ;
@@ -22,7 +23,12 @@
  *   - delete : supprime un fichier regulier (jamais dossier, lien, cache ou
  *              upload-*) ;
  *   - rmdir  : supprime un dossier vide uniquement (jamais recursif), jamais
- *              la racine, un lien, un nom cache ou upload-*.
+ *              la racine, un lien, un nom cache ou upload-* ;
+ *   - batch  : {"type":"batch","ops":[ ... ]} liste de 1 a 50 operations
+ *              mkdir/move/delete/rmdir (pas de batch imbrique, champs inconnus
+ *              refuses) ; chaque operation est validee avant toute execution,
+ *              puis executee dans l'ordre, une erreur d'execution n'arretant
+ *              pas les suivantes.
  *
  * Chemins : relatifs, 1 a 4 segments, separateur `/`, chaque segment
  * ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$, 240 caracteres au plus, aucun segment
@@ -37,15 +43,20 @@
  * fermes dans un finally. Aucune sortie de la racine n'est possible, meme par
  * un lien symbolique ou une course.
  *
- * Sortie : chemin absolu de la cible affectee (creee, destination ou
- * supprimee) sur stdout, une ligne ; erreurs sur stderr avec le prefixe
- * [atelier-files], code 1.
+ * Sortie : une operation simple imprime le chemin absolu de la cible affectee
+ * (creee, destination ou supprimee) sur stdout, une ligne. Un batch imprime
+ * une ligne par operation (`OK <n> <chemin absolu>` ou `ERR <n> <message>`,
+ * n = index 1-based dans ops), puis `BATCH: <ok> ok, <erreurs> erreur(s)` ;
+ * code de sortie 0 si toutes les operations reussissent, 1 sinon. Erreurs sur
+ * stderr avec le prefixe [atelier-files], code 1.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const TYPES = ['mkdir', 'move', 'delete', 'rmdir'];
+const TYPES = ['mkdir', 'move', 'delete', 'rmdir', 'batch'];
+const SIMPLE_TYPES = ['mkdir', 'move', 'delete', 'rmdir'];
+const MAX_BATCH_OPS = 50;
 const MAX_REQUEST_BYTES = 65536;
 const MAX_PATH_CHARS = 240;
 const MAX_SEGMENTS = 4;
@@ -104,21 +115,46 @@ function checkPath(value, label) {
   return segments;
 }
 
+function validateSimpleOperation(req, label = '') {
+  const prefix = label ? `${label} : ` : '';
+  if (!isObject(req)) fail(`${prefix}${label ? '' : 'demande : '}objet attendu`);
+  if (!has(req, 'type')) fail(`${label ? `${label} : ` : ''}type : champ requis`);
+  if (typeof req.type !== 'string') fail(`${prefix}type : texte attendu`);
+  if (req.type === 'batch') fail(`${prefix}batch imbrique interdit`);
+  if (!SIMPLE_TYPES.includes(req.type)) fail(`${prefix}type inconnu: ${req.type}`);
+  const fieldsLabel = label || req.type;
+  if (req.type === 'move') {
+    checkKeys(req, ['type', 'from', 'to'], fieldsLabel);
+    return {
+      type: 'move',
+      from: checkPath(req.from, label ? `${label}.from` : 'from'),
+      to: checkPath(req.to, label ? `${label}.to` : 'to'),
+    };
+  }
+  checkKeys(req, ['type', 'path'], fieldsLabel);
+  return {
+    type: req.type,
+    path: checkPath(req.path, label ? `${label}.path` : 'path'),
+  };
+}
+
 function validateRequest(req) {
-  if (!isObject(req)) fail('demande : objet JSON attendu');
+  if (!isObject(req)) fail('demande : objet attendu');
   if (!has(req, 'type')) fail('type : champ requis');
   if (typeof req.type !== 'string') fail('type : texte attendu');
   if (!TYPES.includes(req.type)) fail(`type inconnu: ${req.type}`);
-  if (req.type === 'move') {
-    checkKeys(req, ['type', 'from', 'to'], 'move');
-    return {
-      type: 'move',
-      from: checkPath(req.from, 'from'),
-      to: checkPath(req.to, 'to'),
-    };
+  if (req.type === 'batch') {
+    checkKeys(req, ['type', 'ops'], 'batch');
+    if (!Array.isArray(req.ops)) fail('batch.ops : liste attendue');
+    if (req.ops.length < 1 || req.ops.length > MAX_BATCH_OPS) {
+      fail(`batch.ops : 1 a ${MAX_BATCH_OPS} operations attendues`);
+    }
+    const ops = req.ops.map((operation, index) =>
+      validateSimpleOperation(operation, `batch.ops[${index + 1}]`),
+    );
+    return { type: 'batch', ops };
   }
-  checkKeys(req, ['type', 'path'], req.type);
-  return { type: req.type, path: checkPath(req.path, 'path') };
+  return validateSimpleOperation(req);
 }
 
 async function resolveRoot(arg) {
@@ -194,6 +230,16 @@ function closeQuiet(fd) {
 
 function closeAll(fds) {
   while (fds.length > 0) closeQuiet(fds.pop());
+}
+
+// Compte les descripteurs ouverts du processus Node (verification interne des
+// lots batch : aucun descripteur ne doit rester ouvert entre les operations).
+function countOpenFds() {
+  try {
+    return fs.readdirSync('/proc/self/fd').length;
+  } catch {
+    return null;
+  }
 }
 
 function isErrno(err, code) {
@@ -462,6 +508,60 @@ function opRmdir(rootReal, rootFd, segments) {
   }
 }
 
+function runOperation(rootReal, rootFd, operation) {
+  if (operation.type === 'mkdir') return opMkdir(rootReal, rootFd, operation.path);
+  if (operation.type === 'move') return opMove(rootReal, rootFd, operation.from, operation.to);
+  if (operation.type === 'delete') return opDelete(rootReal, rootFd, operation.path);
+  if (operation.type === 'rmdir') return opRmdir(rootReal, rootFd, operation.path);
+  fail(`type inconnu: ${operation.type}`);
+  return null;
+}
+
+function executeRequest(rootReal, rootFd, request) {
+  if (request.type === 'batch') {
+    const lines = [];
+    let ok = 0;
+    let errors = 0;
+    const fdsBefore = countOpenFds();
+    const ensureNoFdGrowth = (step) => {
+      if (fdsBefore === null) return;
+      const after = countOpenFds();
+      if (after !== null && after > fdsBefore) {
+        fail(`batch : fuite de descripteurs (${after} > ${fdsBefore}) ${step}`);
+      }
+    };
+    request.ops.forEach((operation, index) => {
+      const number = index + 1;
+      let target = null;
+      let operationError = null;
+      try {
+        target = runOperation(rootReal, rootFd, operation);
+      } catch (err) {
+        operationError = err;
+      }
+      ensureNoFdGrowth(`apres l'operation ${number}`);
+      if (operationError !== null) {
+        errors += 1;
+        const message =
+          operationError instanceof AtelierFilesError
+            ? operationError.message
+            : (operationError && operationError.message) || String(operationError);
+        lines.push(`ERR ${number} ${message}`);
+      } else {
+        ok += 1;
+        lines.push(`OK ${number} ${target}`);
+      }
+    });
+    ensureNoFdGrowth('a la fin du lot');
+    lines.push(`BATCH: ${ok} ok, ${errors} erreur(s)`);
+    process.stdout.write(`${lines.join('\n')}\n`);
+    if (errors > 0) process.exitCode = 1;
+    return;
+  }
+  const result = runOperation(rootReal, rootFd, request);
+  process.stdout.write(`${result}\n`);
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   if (argv[0] === '--validate') {
@@ -478,12 +578,7 @@ async function main() {
   const req = await loadRequest(jsonPath, expectedType, rootReal);
   const rootFd = openRootFd(rootReal);
   try {
-    let result;
-    if (req.type === 'mkdir') result = opMkdir(rootReal, rootFd, req.path);
-    else if (req.type === 'move') result = opMove(rootReal, rootFd, req.from, req.to);
-    else if (req.type === 'delete') result = opDelete(rootReal, rootFd, req.path);
-    else result = opRmdir(rootReal, rootFd, req.path);
-    process.stdout.write(`${result}\n`);
+    executeRequest(rootReal, rootFd, req);
   } finally {
     closeQuiet(rootFd);
   }

@@ -205,6 +205,8 @@ refuse_request "chemin antislash" '{"type":"mkdir","path":"a\\b"}'
 refuse_request "segment cache" '{"type":"mkdir","path":".cache"}'
 refuse_request "segment cache intermediaire" '{"type":"mkdir","path":"a/.cache/b"}'
 refuse_request "segment espace" '{"type":"mkdir","path":"a b"}'
+refuse_request "segment saut de ligne" \
+  "$(jq -nc '{type:"mkdir",path:("abc" + "\n")}')"
 refuse_request "segment non ascii" '{"type":"mkdir","path":"é.png"}'
 refuse_request "segment debut tiret" '{"type":"mkdir","path":"-bad"}'
 refuse_request "segment 65 caracteres" "$(jq -nc '{type:"mkdir",path:("a"*65)}')"
@@ -214,6 +216,19 @@ refuse_request "cible upload-*" '{"type":"delete","path":"upload-0123456789abcde
 refuse_request "mkdir upload-*" '{"type":"rmdir","path":"upload-dir"}'
 refuse_request "move source upload-*" '{"type":"move","from":"upload-x.png","to":"x.png"}'
 refuse_request "move cible upload-*" '{"type":"move","from":"x.png","to":"exposes/upload-x.png"}'
+refuse_request "batch ops vide" '{"type":"batch","ops":[]}'
+refuse_request "batch ops non liste" '{"type":"batch","ops":"mkdir"}'
+refuse_request "batch 51 operations" \
+  "$(jq -nc '{type:"batch",ops:[range(51)|{type:"mkdir",path:("d"+tostring)}]}')"
+refuse_request "batch champ inconnu" '{"type":"batch","ops":[{"type":"mkdir","path":"a"}],"x":1}'
+refuse_request "batch op non objet" '{"type":"batch","ops":["mkdir"]}'
+refuse_request "batch op sans type" '{"type":"batch","ops":[{"path":"a"}]}'
+refuse_request "batch op type inconnu" '{"type":"batch","ops":[{"type":"rename","path":"a"}]}'
+refuse_request "batch op champ inconnu" '{"type":"batch","ops":[{"type":"mkdir","path":"a","extra":1}]}'
+refuse_request "batch imbrique" \
+  '{"type":"batch","ops":[{"type":"batch","ops":[{"type":"mkdir","path":"a"}]}]}'
+refuse_request "batch une op invalide" \
+  '{"type":"batch","ops":[{"type":"mkdir","path":"ok"},{"type":"delete","path":"../evasion.png"}]}'
 rm -f "$session/.atelier-files-request.json"
 
 # (c) cas valides : arguments fixes, demande consommee, stdout relaye.
@@ -222,6 +237,7 @@ valid_case "move valide" move '{"type":"move","from":"presentation.pptx","to":"e
 valid_case "move 4 segments" move '{"type":"move","from":"a","to":"b/c/d/e.png"}'
 valid_case "delete valide" delete '{"type":"delete","path":"exposes/vieux-brouillon.png"}'
 valid_case "rmdir valide" rmdir '{"type":"rmdir","path":"exposes/vide"}'
+valid_case "batch valide" batch '{"type":"batch","ops":[{"type":"mkdir","path":"exposes"},{"type":"move","from":"a.png","to":"exposes/a.png"}]}'
 
 # (d) environnement herite vide et HOME fige.
 write_req '{"type":"mkdir","path":"propre"}'
@@ -297,12 +313,33 @@ if [ -n "$real_node" ]; then
   parity_case "move valide" accept '{"type":"move","from":"a.png","to":"b/a.png"}'
   parity_case "delete valide" accept '{"type":"delete","path":"a.png"}'
   parity_case "rmdir valide" accept '{"type":"rmdir","path":"exposes/vide"}'
+  parity_case "batch valide" accept \
+    '{"type":"batch","ops":[{"type":"mkdir","path":"exposes"},{"type":"move","from":"a.png","to":"exposes/a.png"}]}'
+  parity_case "batch 50 operations" accept \
+    "$(jq -nc '{type:"batch",ops:[range(50)|{type:"mkdir",path:("d"+tostring)}]}')"
+  parity_case "batch vide" refuse '{"type":"batch","ops":[]}'
+  parity_case "batch ops non liste" refuse '{"type":"batch","ops":{"type":"mkdir"}}'
+  parity_case "batch 51 operations" refuse \
+    "$(jq -nc '{type:"batch",ops:[range(51)|{type:"mkdir",path:("d"+tostring)}]}')"
+  parity_case "batch champ inconnu" refuse '{"type":"batch","ops":[{"type":"mkdir","path":"a"}],"x":1}'
+  parity_case "batch op non objet" refuse '{"type":"batch","ops":["a"]}'
+  parity_case "batch op champ inconnu" refuse '{"type":"batch","ops":[{"type":"mkdir","path":"a","x":1}]}'
+  parity_case "batch imbrique" refuse \
+    '{"type":"batch","ops":[{"type":"batch","ops":[{"type":"mkdir","path":"a"}]}]}'
+  parity_case "batch une op invalide" refuse \
+    '{"type":"batch","ops":[{"type":"mkdir","path":"ok"},{"type":"delete","path":"../evasion.png"}]}'
+  parity_case "batch upload cible" refuse \
+    '{"type":"batch","ops":[{"type":"move","from":"a.png","to":"upload-x.png"}]}'
   parity_case "type inconnu" refuse '{"type":"rename","path":"a"}'
   parity_case "champ inconnu" refuse '{"type":"mkdir","path":"a","x":1}'
   parity_case "path absolu" refuse '{"type":"delete","path":"/a.png"}'
   parity_case "traversee" refuse '{"type":"delete","path":"../a.png"}'
   parity_case "segment double point" refuse '{"type":"delete","path":"a..b.png"}'
   parity_case "cache" refuse '{"type":"delete","path":"a/.cache.png"}'
+  parity_case "segment saut de ligne" refuse \
+    "$(jq -nc '{type:"mkdir",path:("abc" + "\n")}')"
+  parity_case "batch segment saut de ligne" refuse \
+    "$(jq -nc '{type:"batch",ops:[{type:"mkdir",path:("abc" + "\n")}]}')"
   parity_case "5 segments" refuse '{"type":"mkdir","path":"a/b/c/d/e"}'
   parity_case "segment vide" refuse '{"type":"mkdir","path":"a//b"}'
   parity_case "segment invalide" refuse '{"type":"mkdir","path":"a b"}'
@@ -455,6 +492,104 @@ if [ -n "$real_node" ]; then
   [ -d "$real_session" ] || err "rm real racine : session supprimee"
   real_fail "rm real sous-lien" '{"type":"rmdir","path":"linkout/sous"}'
 
+  # Lot batch (ADR-0096) : ordre respecte, lignes OK et bilan, code 0.
+  # Chaque batch verifie en interne /proc/self/fd (fuite => erreur explicite).
+  batch_session="$root/Cleo"
+  mkdir -p "$batch_session/vide" "$batch_session/garde"
+  batch_real="$(realpath -e "$batch_session")"
+  printf 'F1' > "$batch_session/f1.png"
+  printf 'A-SUPPRIMER' > "$batch_session/a-supprimer.png"
+  printf 'F2' > "$batch_session/f2.png"
+  printf 'GARDE' > "$batch_session/garde/garde.png"
+  printf 'UPLOAD' > "$batch_session/upload-keep.png"
+  ln -s "$outside" "$batch_session/lien-dossier"
+  expected_batch="$(cat <<EOF
+OK 1 $batch_real/exposes
+OK 2 $batch_real/exposes/sous
+OK 3 $batch_real/exposes/f1.png
+OK 4 $batch_real/a-supprimer.png
+OK 5 $batch_real/vide
+BATCH: 5 ok, 0 erreur(s)
+EOF
+)"
+  printf '%s' '{"type":"batch","ops":[{"type":"mkdir","path":"exposes"},{"type":"mkdir","path":"exposes/sous"},{"type":"move","from":"f1.png","to":"exposes/f1.png"},{"type":"delete","path":"a-supprimer.png"},{"type":"rmdir","path":"vide"}]}' \
+    > "$batch_session/.atelier-files-request.json"
+  rc=0
+  ( cd "$batch_session" && "$wrapper_real" ) > "$tmpdir/batch.out" 2> "$tmpdir/batch.err" || rc=$?
+  [ "$rc" -eq 0 ] || err "batch succes : code $rc : $(cat "$tmpdir/batch.err")"
+  if grep -q 'fuite de descripteurs' "$tmpdir/batch.err"; then
+    err "batch succes : fuite de descripteurs signalee : $(cat "$tmpdir/batch.err")"
+  fi
+  [ "$(cat "$tmpdir/batch.out")" = "$expected_batch" ] \
+    || err "batch succes : stdout inattendu : $(cat "$tmpdir/batch.out")"
+  [ -f "$batch_session/exposes/f1.png" ] || err "batch succes : f1 non deplace"
+  [ -d "$batch_session/exposes/sous" ] || err "batch succes : sous non cree"
+  [ ! -e "$batch_session/a-supprimer.png" ] || err "batch succes : a-supprimer toujours present"
+  [ ! -e "$batch_session/vide" ] || err "batch succes : vide toujours present"
+  [ ! -e "$batch_session/.atelier-files-request.json" ] || err "batch succes : demande non consommee"
+  if compgen -G "$batch_session/.atelier-files-request.*.json" >/dev/null; then
+    err "batch succes : temporaire de demande restant"
+  fi
+
+  # Lot partiel : une erreur n'arrete pas les operations suivantes, code 1,
+  # stdout complet conserve malgre l'erreur wrapper sur stderr.
+  printf '%s' '{"type":"batch","ops":[{"type":"move","from":"absent.png","to":"x.png"},{"type":"mkdir","path":"apres"},{"type":"move","from":"f2.png","to":"apres/f2.png"},{"type":"delete","path":"garde"},{"type":"delete","path":"apres/f2.png"},{"type":"rmdir","path":"apres"}]}' \
+    > "$batch_session/.atelier-files-request.json"
+  rc=0
+  ( cd "$batch_session" && "$wrapper_real" ) > "$tmpdir/batch.out" 2> "$tmpdir/batch.err" || rc=$?
+  [ "$rc" -eq 1 ] || err "batch partiel : code $rc (attendu 1)"
+  grep -q '^\[atelier-files\] erreur:' "$tmpdir/batch.err" \
+    || err "batch partiel : message d'erreur wrapper absent : $(cat "$tmpdir/batch.err")"
+  grep -Fqx "OK 2 $batch_real/apres" "$tmpdir/batch.out" \
+    || err "batch partiel : OK 2 absent : $(cat "$tmpdir/batch.out")"
+  grep -Fqx "OK 3 $batch_real/apres/f2.png" "$tmpdir/batch.out" \
+    || err "batch partiel : OK 3 absent : $(cat "$tmpdir/batch.out")"
+  grep -Fqx "OK 5 $batch_real/apres/f2.png" "$tmpdir/batch.out" \
+    || err "batch partiel : OK 5 absent : $(cat "$tmpdir/batch.out")"
+  grep -Fqx "OK 6 $batch_real/apres" "$tmpdir/batch.out" \
+    || err "batch partiel : OK 6 absent : $(cat "$tmpdir/batch.out")"
+  grep -q '^ERR 1 ' "$tmpdir/batch.out" \
+    || err "batch partiel : ERR 1 absent : $(cat "$tmpdir/batch.out")"
+  grep -q '^ERR 4 ' "$tmpdir/batch.out" \
+    || err "batch partiel : ERR 4 absent : $(cat "$tmpdir/batch.out")"
+  [ "$(tail -n 1 "$tmpdir/batch.out")" = "BATCH: 4 ok, 2 erreur(s)" ] \
+    || err "batch partiel : bilan inattendu : $(tail -n 1 "$tmpdir/batch.out")"
+  [ -d "$batch_session/garde" ] || err "batch partiel : dossier garde altere"
+  [ -f "$batch_session/garde/garde.png" ] || err "batch partiel : contenu garde altere"
+  [ ! -e "$batch_session/apres" ] || err "batch partiel : dossier apres restant"
+  [ ! -e "$batch_session/f2.png" ] || err "batch partiel : f2 restant"
+  [ ! -e "$batch_session/.atelier-files-request.json" ] || err "batch partiel : demande non consommee"
+
+  # Confinement dans un lot : lien symbolique refuse par operation (les
+  # suivantes tournent), rien hors racine.
+  printf '%s' '{"type":"batch","ops":[{"type":"mkdir","path":"lien-dossier/evasion"},{"type":"mkdir","path":"ok-dossier"}]}' \
+    > "$batch_session/.atelier-files-request.json"
+  rc=0
+  ( cd "$batch_session" && "$wrapper_real" ) > "$tmpdir/batch.out" 2> "$tmpdir/batch.err" || rc=$?
+  [ "$rc" -eq 1 ] || err "batch lien : code $rc (attendu 1)"
+  grep -q '^ERR 1 ' "$tmpdir/batch.out" \
+    || err "batch lien : ERR 1 absent : $(cat "$tmpdir/batch.out")"
+  grep -Fqx "OK 2 $batch_real/ok-dossier" "$tmpdir/batch.out" \
+    || err "batch lien : OK 2 absent : $(cat "$tmpdir/batch.out")"
+  [ -d "$batch_session/ok-dossier" ] || err "batch lien : ok-dossier absent"
+  [ ! -e "$outside/evasion" ] || err "batch lien : evasion creee hors racine"
+
+  # Une seule operation invalide (traversee ou upload-*) refuse tout le lot,
+  # sans rien executer, demande laissee en place.
+  for bad in \
+    '{"type":"batch","ops":[{"type":"mkdir","path":"ne-doit-pas"},{"type":"delete","path":"../evasion.png"}]}' \
+    '{"type":"batch","ops":[{"type":"mkdir","path":"ne-doit-pas"},{"type":"delete","path":"upload-keep.png"}]}'; do
+    printf '%s' "$bad" > "$batch_session/.atelier-files-request.json"
+    rc=0
+    ( cd "$batch_session" && "$wrapper_real" ) > "$tmpdir/batch.out" 2> "$tmpdir/batch.err" || rc=$?
+    [ "$rc" -eq 1 ] || err "batch invalide : code $rc (attendu 1)"
+    [ ! -e "$batch_session/ne-doit-pas" ] || err "batch invalide : operation executee"
+    [ -f "$batch_session/upload-keep.png" ] || err "batch invalide : upload altere"
+    [ -f "$batch_session/.atelier-files-request.json" ] \
+      || err "batch invalide : demande consommee"
+  done
+  rm -f "$batch_session/.atelier-files-request.json"
+
   # Confinement : aucune creation hors racine depuis les tests precedents.
   outside_entries="$(find "$outside" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort | tr '\n' ',')"
   [ "$outside_entries" = "secret.png," ] \
@@ -467,4 +602,4 @@ fi
 if [ "$fail" -ne 0 ]; then
   exit 1
 fi
-echo "atelier-files: arguments, cwd confine, schema jq, demande, environnement, node/script absents, confinement et operations mkdir/move/delete/rmdir verifies"
+echo "atelier-files: arguments, cwd confine, schema jq, demande, environnement, node/script absents, confinement, operations mkdir/move/delete/rmdir et batch verifies"

@@ -1,0 +1,32 @@
+{
+  "verdict": "PASS",
+  "hash": "2cd42b99f3a8e18e8fe0445db0be51e49dbd9552f2baf6408cc7eb2d0dca6e9a",
+  "session": "ses_d4bbb7abdffeijxc8Q7Xsx4KKF",
+  "agent": "reviewer",
+  "created_at": "2026-12-26T21:37:57Z",
+  "findings": "- `opencode_vscode/config/atelier-agent.json:191` — à corriger.\n  Affirmé : l'exemple `batch` enchaîne `mkdir exposes` puis `move` vers `exposes/abeilles/presentation.pptx`.\n  Vrai : `mkdir` ne crée que `exposes`, le parent `exposes/abeilles` manque ; l'opération 2 échoue (`ERR 2`, exit 1) alors que le prompt impose un parent de destination existant.\n\n- `docs/adr/0096-portal-folders-and-atelier-batch.md:244` (et `:246`) — mineur.\n  Affirmé : le rollback restaure `0.26.0` dans les versions, CHANGELOGs et DOCS.\n  Vrai : la version précédente du diff est `0.27.0` (`config.yaml`/manifest) ; le rollback indiqué pointe vers la mauvaise version.\n\n- `opencode_vscode_famille/DOCS.md:2004` — mineur.\n  Affirmé : `isValidFilePath`/`listAccountFiles` sont référencés à `family-portal.mjs:3683-3713,4032-4148`.\n  Vrai : après le delta ces fonctions sont à `:3784-3811` et `:4147-4257` ; la référence est devenue fausse et renvoie à un autre code.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "484e0369d2b6c4430b27f064263b221f6cdcc532",
+    "docs/adr/0096-portal-folders-and-atelier-batch.md": "f08241ade039248c0c7052a48fdd63255511e2b6",
+    "docs/adr/README.md": "7163c54d6d7573ead53a3dff8e81232f416c973f",
+    "integrations/opencode_assist/manifest.json": "740a1706d07e20d360c9059844bfc3d60e4691ff",
+    "opencode_vscode/CHANGELOG.md": "484e0369d2b6c4430b27f064263b221f6cdcc532",
+    "opencode_vscode/DOCS.md": "a7b0ef155aa830de84351ed735c7f7c8832145ce",
+    "opencode_vscode/atelier-files.mjs": "42e702ba4f5a69a8163f4ecdfcdec67e2dd8a2cf",
+    "opencode_vscode/atelier-files.sh": "6440ae87407df7092d9830831143ba2f5ff0dfe2",
+    "opencode_vscode/config.yaml": "2d57670b6e172a69e6f812a13d3bad91789f0e3f",
+    "opencode_vscode/config/atelier-agent.json": "0b0ad9d411345a132689cc8d80d49f20dab39fbe",
+    "opencode_vscode/family-portal.mjs": "e58fffc1da822904e2c461e5127282eed6d5a747",
+    "opencode_vscode/family-portal/app.css": "320b08352b0e7098045061ad45d0854c4820807b",
+    "opencode_vscode/family-portal/app.js": "1bbfb13f01c4b5c2ae8a993961bdce0c67da7bd6",
+    "opencode_vscode_famille/CHANGELOG.md": "484e0369d2b6c4430b27f064263b221f6cdcc532",
+    "opencode_vscode_famille/DOCS.md": "2e66487e29b889c618b8a8c2f23c64720e76b6fc",
+    "opencode_vscode_famille/README.md": "7ece5a84f5c7bbd7a000b59eeaf6021bedff7baf",
+    "opencode_vscode_famille/config.yaml": "f7262cfbc79e7235fc2b6c535089bde29f70abf6",
+    "opencode_vscode_ro/CHANGELOG.md": "484e0369d2b6c4430b27f064263b221f6cdcc532",
+    "opencode_vscode_ro/config.yaml": "9b0ffeccc193c1fc050dd85ba22b27246fbfe271",
+    "scripts/check-writer-agents.sh": "ab67d89e05c22c7aae2836fbe0432d104989baa2",
+    "scripts/test-atelier-files.sh": "8886352f615ac9fccb43ba506347a2e8d5494953",
+    "scripts/test-family-portal.mjs": "8cc36ff5c532c86f6bc463791035eb84af904590"
+  }
+}
