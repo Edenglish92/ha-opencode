@@ -31,8 +31,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
 const DEFAULT_PORT = 4097;
-// Delai par defaut d'un tour (creation vision + previews peut depasser 3 min).
-export const DEFAULT_TASK_TIMEOUT_MS = 600000;
+// Delai par defaut d'un tour (creation vision + previews + jusqu'a 90 etapes
+// de l'agent atelier avec lots : marge 15 min, ADR-0096).
+export const DEFAULT_TASK_TIMEOUT_MS = 900000;
 // Hydratation de l'historique : delai court et memoire par fil.
 export const DEFAULT_HISTORY_TIMEOUT_MS = 4000;
 export const DEFAULT_HISTORY_REFRESH_MS = 10000;
@@ -98,10 +99,12 @@ const MAX_MESSAGE_CHARS = 4000;
 const MAX_FILE_NAME_CHARS = 120;
 const MAX_FILE_SEGMENTS = 4;
 const MAX_FILE_PATH_CHARS = 240;
-// Plafonds du listing recursif de la galerie (ADR-0094) : au-dela, le listing
-// s'arrete (les fichiers non listes restent sur disque et servis par chemin).
+// Plafonds du listing recursif de la galerie (ADR-0094, ADR-0096) : au-dela,
+// le listing s'arrete (les fichiers non listes restent sur disque et servis par
+// chemin ; un dossier non liste reste present sur disque).
 export const MAX_LISTED_FILES = 500;
 export const MAX_LIST_ENTRIES_VISITED = 2000;
+export const MAX_LISTED_FOLDERS = 200;
 const MAX_FORM_BYTES = 8 * 1024;
 const MAX_API_BYTES = 64 * 1024;
 const PRE_MFA_TTL_MS = 10 * 60 * 1000;
@@ -1883,7 +1886,61 @@ function renderAppPage({
   });
 }
 
-function renderFilesPage({ account, csrf }) {
+// --- Dossiers de la galerie (ADR-0096) ------------------------------------
+
+function folderParentPath(rel) {
+  const index = rel.lastIndexOf('/');
+  return index === -1 ? '' : rel.slice(0, index);
+}
+
+function folderBaseName(rel) {
+  const index = rel.lastIndexOf('/');
+  return index === -1 ? rel : rel.slice(index + 1);
+}
+
+function directFolderChildren(folders, parent) {
+  return folders
+    .filter((rel) => folderParentPath(rel) === parent)
+    .sort((a, b) => {
+      const nameA = folderBaseName(a);
+      const nameB = folderBaseName(b);
+      return nameA < nameB ? -1 : nameA > nameB ? 1 : a < b ? -1 : a > b ? 1 : 0;
+    });
+}
+
+// Compteur recursif d'un dossier, calcule depuis les seuls fichiers listes.
+function countListedFilesUnder(files, folder) {
+  const prefix = `${folder}/`;
+  let count = 0;
+  for (const file of files) {
+    if (file && typeof file.name === 'string' && file.name.startsWith(prefix)) count += 1;
+  }
+  return count;
+}
+
+function folderCountLabel(count) {
+  return `${count} ${count > 1 ? 'fichiers' : 'fichier'}`;
+}
+
+function renderFolderItem(folder, files, account, hidden = false) {
+  const accountAttr = account ? ` data-account="${escapeHtml(account)}"` : '';
+  const pathAttr = escapeHtml(folder);
+  const count = folderCountLabel(countListedFilesUnder(files, folder));
+  const hiddenAttr = hidden ? ' hidden' : '';
+  return `<li class="folder"${accountAttr} data-path="${pathAttr}"${hiddenAttr}><button type="button" class="folder-open"${accountAttr} data-path="${pathAttr}" aria-label="Ouvrir le dossier ${pathAttr}"><span class="folder-icon" aria-hidden="true">📁</span><span class="folder-name">${escapeHtml(
+    folderBaseName(folder),
+  )}</span><span class="folder-count">${escapeHtml(count)}</span></button></li>`;
+}
+
+function renderBreadcrumbNav(attrs, id = '') {
+  const idAttr = id ? ` id="${escapeHtml(id)}"` : '';
+  return `<nav${idAttr} class="folder-breadcrumb" aria-label="Fil d'Ariane"${attrs} hidden></nav>`;
+}
+
+function renderFilesPage({ account, csrf, files = [], folders = [] }) {
+  const rootFolders = directFolderChildren(folders, '')
+    .map((folder) => renderFolderItem(folder, files, null))
+    .join('');
   return layout({
     title: 'Galerie',
     csrf,
@@ -1921,6 +1978,8 @@ function renderFilesPage({ account, csrf }) {
 <span id="gallery-action-status" class="status" role="status"></span>
 </div>
 <section id="gallery" class="gallery" data-files-url="/api/me/files" data-download-url="/api/me/files/download">
+${renderBreadcrumbNav('', 'gallery-breadcrumb')}
+<ul id="gallery-folders" class="folders">${rootFolders}</ul>
 <p id="gallery-status" class="status" role="status">Chargement…</p>
 <p id="gallery-error" class="error" role="alert"></p>
 <ul id="gallery-list" class="files"></ul>
@@ -2121,7 +2180,7 @@ function writeZipChunk(res, chunk) {
 
 function renderAdminFilesPage({ account, csrf, groups }) {
   const sections = groups
-    .map(({ item, files }) => {
+    .map(({ item, files, folders = [] }) => {
       const accountId = escapeHtml(item.username);
       const rows = files.length
         ? files
@@ -2133,9 +2192,10 @@ function renderAdminFilesPage({ account, csrf, groups }) {
                     file.name,
                   )}" title="Aperçu de ${escapeHtml(file.name)}" loading="lazy">`
                 : '';
+              const hiddenAttr = file.name.includes('/') ? ' hidden' : '';
               return `<li class="file" data-account="${accountId}" data-name="${name}" data-size="${escapeHtml(
                 String(file.size),
-              )}" data-modified="${escapeHtml(file.modified)}"><div class="file-head"><span class="file-icon" aria-hidden="true">${escapeHtml(
+              )}" data-modified="${escapeHtml(file.modified)}"${hiddenAttr}><div class="file-head"><span class="file-icon" aria-hidden="true">${escapeHtml(
                 fileIconGlyph(file.name),
               )}</span><a class="file-name" href="${escapeHtml(href)}" download="${name}">${name}</a></div><label class="file-select-label"><input type="checkbox" class="file-select" aria-label="Sélectionner ${name}" data-account="${accountId}" data-name="${name}"></label><div class="file-meta">${escapeHtml(
                 formatFileSize(file.size),
@@ -2148,10 +2208,15 @@ function renderAdminFilesPage({ account, csrf, groups }) {
             })
             .join('')
         : '';
+      const folderRows = folders
+        .map((folder) => renderFolderItem(folder, files, item.username, folderParentPath(folder) !== ''))
+        .join('');
       const emptyClass = files.length ? ' hidden' : '';
       return `<section class="card admin-files-account" data-account="${accountId}"><h2>${escapeHtml(
         item.displayName || item.username,
-      )} <span class="muted">(${accountId})</span></h2><ul class="files" data-account="${accountId}">${rows}<li class="muted admin-files-empty" data-empty="empty"${emptyClass}>Aucun fichier.</li></ul><p class="muted admin-files-empty" data-empty="filtered" hidden>Aucun fichier pour ce filtre.</p></section>`;
+      )} <span class="muted">(${accountId})</span></h2>${renderBreadcrumbNav(
+        ` data-account="${accountId}"`,
+      )}<ul class="folders" data-account="${accountId}">${folderRows}</ul><ul class="files" data-account="${accountId}">${rows}<li class="muted admin-files-empty" data-empty="empty"${emptyClass}>Aucun fichier listé dans ce dossier.</li></ul><p class="muted admin-files-empty" data-empty="filtered" hidden>Aucun fichier pour ce filtre.</p></section>`;
     })
     .join('\n');
   return layout({
@@ -2990,6 +3055,7 @@ export function createPortal(options = {}) {
   const uploadBodyTimeoutMs = isPositiveInt(options.uploadBodyTimeoutMs, UPLOAD_BODY_TIMEOUT_MS);
   // Plafonds du listing recursif (options reservees aux tests).
   const maxListedFiles = isPositiveInt(options.maxListedFiles, MAX_LISTED_FILES);
+  const maxListedFolders = isPositiveInt(options.maxListedFolders, MAX_LISTED_FOLDERS);
   const maxListEntriesVisited = isPositiveInt(
     options.maxListEntriesVisited,
     MAX_LIST_ENTRIES_VISITED,
@@ -4069,21 +4135,25 @@ export function createPortal(options = {}) {
   // ferme dans un finally. Chaque entree est inspectee par un seul lstat via
   // /proc/self/fd/<dirfd>/<nom> (sans suivre de lien : symlinks ignores), les
   // noms invalides/caches et extensions refusees sont ignores. Plafonds :
-  // maxListedFiles fichiers renvoyes (500 par defaut) et
-  // maxListEntriesVisited entrees parcourees (2000 par defaut) ; l'arret est
-  // immediat au plafond (aucune lecture d'entree au-dela), les fichiers non
-  // listes restent sur disque et servis par leur chemin. Les noms renvoyes
-  // sont des chemins relatifs `dossier/sous-dossier/fichier.ext`, tries par
-  // chemin sur la selection collectee.
+  // maxListedFiles fichiers renvoyes (500 par defaut), maxListedFolders
+  // dossiers listes (200 par defaut) et maxListEntriesVisited entrees
+  // parcourues (2000 par defaut) ; l'arret est immediat au plafond (aucune
+  // lecture d'entree au-dela), les fichiers non listes restent sur disque et
+  // servis par leur chemin. Les fichiers renvoyes sont des chemins relatifs
+  // `dossier/sous-dossier/fichier.ext`, tries par chemin ; les dossiers
+  // renvoyes sont les chemins relatifs de tous les dossiers reels rencontres
+  // (y compris vides, 1 a 4 segments ; un dossier de 4 segments est liste
+  // mais non parcouru), tries par chemin.
   function listAccountFiles(username) {
     const dir = openAccountDirFd(username);
-    if (!dir.ok) return [];
+    if (!dir.ok) return { files: [], folders: [] };
     const dirFlags =
       fs.constants.O_RDONLY |
       (fs.constants.O_DIRECTORY || 0) |
       (fs.constants.O_NOFOLLOW || 0) |
       (fs.constants.O_NONBLOCK || 0);
     const out = [];
+    const folders = [];
     let visited = 0;
     let stopped = false;
     const walk = (dirFd, dirPath, prefix) => {
@@ -4118,7 +4188,6 @@ export function createPortal(options = {}) {
           }
           if (stats.isSymbolicLink()) continue;
           if (stats.isDirectory()) {
-            if (segments.length >= MAX_FILE_SEGMENTS) continue;
             let subFd = null;
             try {
               subFd = fs.openSync(target, dirFlags);
@@ -4126,7 +4195,14 @@ export function createPortal(options = {}) {
               const openedPath = fs.readlinkSync(`/proc/self/fd/${subFd}`);
               const expected = path.join(dirPath, name);
               if (openedPath !== expected) continue;
-              walk(subFd, expected, segments);
+              folders.push(segments.join('/'));
+              if (folders.length >= maxListedFolders) {
+                stopped = true;
+                return;
+              }
+              if (segments.length < MAX_FILE_SEGMENTS) {
+                walk(subFd, expected, segments);
+              }
             } catch {
               /* dossier refuse ou illisible : ignore */
             } finally {
@@ -4176,7 +4252,8 @@ export function createPortal(options = {}) {
       }
     }
     out.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-    return out;
+    folders.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    return { files: out, folders };
   }
 
   // Telechargement en flux (jamais de lecture complete en memoire) depuis le
@@ -4439,12 +4516,15 @@ export function createPortal(options = {}) {
   function handleFilesPageGet(req, res, sess) {
     const authed = requireAuthPage(sess, res);
     if (!authed) return;
+    const listing = listAccountFiles(authed.account.username);
     sendHtml(
       res,
       200,
       renderFilesPage({
         account: authed.account,
         csrf: authed.csrf,
+        files: listing.files,
+        folders: listing.folders,
       }),
     );
   }
@@ -4452,10 +4532,12 @@ export function createPortal(options = {}) {
   function handleMeFilesList(req, res, sess) {
     const authed = requireAuthApi(sess, res);
     if (!authed) return;
+    const listing = listAccountFiles(authed.account.username);
     sendJson(res, 200, {
       ok: true,
       account: authed.account.username,
-      files: listAccountFiles(authed.account.username),
+      files: listing.files,
+      folders: listing.folders,
     });
   }
 
@@ -4509,7 +4591,10 @@ export function createPortal(options = {}) {
 
   function handleAdminFilesPage(req, res, sess) {
     const list = Object.values(accounts).sort((a, b) => a.username.localeCompare(b.username));
-    const groups = list.map((item) => ({ item, files: listAccountFiles(item.username) }));
+    const groups = list.map((item) => {
+      const listing = listAccountFiles(item.username);
+      return { item, files: listing.files, folders: listing.folders };
+    });
     sendHtml(
       res,
       200,
@@ -4537,10 +4622,12 @@ export function createPortal(options = {}) {
       return;
     }
     if (slash === -1) {
+      const listing = listAccountFiles(username);
       sendJson(res, 200, {
         ok: true,
         account: username,
-        files: listAccountFiles(username),
+        files: listing.files,
+        folders: listing.folders,
       });
       return;
     }

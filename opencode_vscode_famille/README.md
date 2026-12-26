@@ -16,7 +16,7 @@ portal on port `4097` (browser access HTTPS only, through the Cloudflare route).
   threads (up to 20), each with its own OpenCode session (created immediately by
   `POST /api/me/threads`, or on the first prompt for a legacy/default thread
   without one) with agent `atelier` and directory `/data/atelier/<compte>`
-  imposed by the portal; one active turn per account (10 min budget, `/wait`
+  imposed by the portal; one active turn per account (15 min budget, `/wait`
   sliced under undici's 300 s `headersTimeout`, a timeout keeps the session and
   resumes by reloading OpenCode history), thread history reloaded from OpenCode
   when a thread is reopened or on demand from the header « Rafraîchir » button
@@ -57,16 +57,24 @@ portal on port `4097` (browser access HTTPS only, through the Cloudflare route).
   (`opencode_vscode/family-portal.mjs:128-138,1169-1242,1312-1400,2406-2414,2540-2568,2819-2954,5246-5253,5371-5378`,
   `opencode_vscode/family-portal/app.js:190-366,368-465,532-1807,3478-3481`,
   `opencode_vscode/family-portal/app.css:1655-1908`, ADR-0067, ADR-0068,
-  ADR-0069).
-- **Creation and filtered web** — the agent calls only two argument-free
-  wrappers: `/etc/atelier-create.sh` (laid-out PPTX, charts, images, structured
-  HTML and local PNG previews) and `/etc/atelier-web.sh` (HTTPS fetch and search
-  through Cloudflare for Families DNS, SafeSearch forced), with a 45-step budget
-  and a « Budget d'étapes (impératif) » prompt section (2 web calls max, exact
-  request file names, no identical retry, always finish with text)
-  (`opencode_vscode/config/atelier-agent.json:4,184-189`,
-  `opencode_vscode/atelier-create.sh:359-374`, `opencode_vscode/atelier-web.sh:117-132`,
-  `opencode_vscode/atelier-web.mjs:45,754`).
+  ADR-0069). Folders are navigable since 0.28.0 (breadcrumb, current
+  sub-folders shown above the current files, `MAX_LISTED_FOLDERS = 200` at
+  `opencode_vscode/family-portal.mjs:107`; ADR-0096).
+- **Creation, images, filtered web and file organisation** — the agent calls
+  only four argument-free wrappers: `/etc/atelier-create.sh` (laid-out PPTX,
+  charts, images, structured HTML and local PNG previews),
+  `/etc/atelier-image.sh` (generated images, on explicit request only),
+  `/etc/atelier-web.sh` (HTTPS fetch and search through Cloudflare for
+  Families DNS, SafeSearch forced) and `/etc/atelier-files.sh` (file
+  organisation, one operation or a `batch` of 1 to 50)
+  (`opencode_vscode/config/atelier-agent.json:184-187`,
+  `scripts/check-writer-agents.sh:1525-1528`). The agent has a 90-step budget
+  (`opencode_vscode/config/atelier-agent.json:4`) and a 15-minute turn
+  (`opencode_vscode/family-portal.mjs:36`), with a « Budget d'étapes
+  (impératif) » prompt section (at most 4 web calls per reply, exact request
+  file names, no identical retry, always finish with text;
+  `opencode_vscode/config/atelier-agent.json:191`,
+  `scripts/check-writer-agents.sh:1390`).
 - **Chat interface, live activity status and design styles** — `/app` is a
   mobile-first chat interface (sidebar on desktop, drawer on mobile) with
   Markdown replies rendered in DOM by the local parser (`markdown.js`, no

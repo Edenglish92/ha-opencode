@@ -33,6 +33,7 @@ import {
   DEFAULT_USAGE_SERIES_TIMEOUT_MS,
   DEFAULT_ADMIN_USAGE_TOTAL_MS,
   MAX_LISTED_FILES,
+  MAX_LISTED_FOLDERS,
   MAX_LIST_ENTRIES_VISITED,
   USAGE_SERIES_DAYS,
   USAGE_SERIES_CONCURRENCY,
@@ -5810,8 +5811,8 @@ test('discussions : hydratation bornee par historyTimeoutMs et historyUnavailabl
   }
 });
 
-test('discussions : delais par defaut 600000 ms et hydratation 4000/10000 ms', async () => {
-  assert.equal(DEFAULT_TASK_TIMEOUT_MS, 600000);
+test('discussions : delais par defaut 900000 ms et hydratation 4000/10000 ms', async () => {
+  assert.equal(DEFAULT_TASK_TIMEOUT_MS, 900000);
   assert.equal(DEFAULT_HISTORY_TIMEOUT_MS, 4000);
   assert.equal(DEFAULT_HISTORY_REFRESH_MS, 10000);
 });
@@ -6933,7 +6934,7 @@ test('UI phase 1 : correctifs de revue (horodatage direct, rendu robuste, focus,
   assert.ok(!appSource.includes('maxSeenMessages'));
   assert.ok(!appSource.includes('awaitingBaseAssistantCount'));
   assert.ok(!appSource.includes('countAssistantMessages'));
-  assert.match(appSource, /var AWAITING_MAX_MS = 660000;/);
+  assert.match(appSource, /var AWAITING_MAX_MS = 960000;/);
   assert.match(appSource, /pendingSent = \{\s*text: sentText,\s*stamp: sentStamp,/);
   assert.match(appSource, /if \(stamp\) \{\s*var timeEl = document\.createElement\('time'\);/);
   const renderStart = appSource.indexOf('function renderMessages(');
@@ -10967,8 +10968,8 @@ test('Galerie 0.14.4 : controles serveur presents dans /app/files et câblage JS
     assert.match(appSource, /document\.getElementById\('gallery-sort'\)/);
     assert.match(appSource, /typeEl\.addEventListener\('change', renderCurrent\)/);
     assert.match(appSource, /sortEl\.addEventListener\('change', renderCurrent\)/);
-    assert.match(appSource, /sortGalleryFiles\(filterGalleryFiles\(allFiles, type\), sort\)/);
-    assert.match(appSource, /galleryStatusText\(allFiles\.length, visible\.length, filtered\)/);
+    assert.match(appSource, /sortGalleryFiles\(filterGalleryFiles\(currentFiles, type\), sort\)/);
+    assert.match(appSource, /galleryStatusText\(currentFiles\.length, visible\.length, filtered\)/);
     assert.match(appSource, /var loaded = false;/);
     assert.match(appSource, /function renderCurrent\(\) \{\s*if \(!loaded\) return;/);
     assert.match(appSource, /loaded = true;\s*renderCurrent\(\);/);
@@ -12923,6 +12924,8 @@ function buildGalleryFixture() {
     },
     parent: main,
   });
+  const breadcrumbEl = dom.el('nav', { id: 'gallery-breadcrumb', className: 'folder-breadcrumb', hidden: true, parent: gallery });
+  const foldersEl = dom.el('ul', { id: 'gallery-folders', className: 'folders', parent: gallery });
   const statusEl = dom.el('p', { id: 'gallery-status', className: 'status', text: 'Chargement…', parent: gallery });
   const errorEl = dom.el('p', { id: 'gallery-error', className: 'error', parent: gallery });
   const listEl = dom.el('ul', { id: 'gallery-list', className: 'files', parent: gallery });
@@ -12971,6 +12974,8 @@ function buildGalleryFixture() {
     bar,
     main,
     gallery,
+    breadcrumbEl,
+    foldersEl,
     statusEl,
     errorEl,
     listEl,
@@ -13170,7 +13175,7 @@ test('Admin 0.14.6 : markup controles, data-*, cases/boutons et app.js dans /adm
         'class="file-delete" aria-label="Supprimer photo.png" title="Supprimer photo.png" data-account="lea" data-name="photo.png"',
       ),
     );
-    assert.ok(page.text.includes('class="muted admin-files-empty" data-empty="empty" hidden>Aucun fichier.</li>'));
+    assert.ok(page.text.includes('class="muted admin-files-empty" data-empty="empty" hidden>Aucun fichier listé dans ce dossier.</li>'));
     assert.ok(
       page.text.includes('class="muted admin-files-empty" data-empty="filtered" hidden>Aucun fichier pour ce filtre.</p>'),
     );
@@ -13525,7 +13530,7 @@ test('Galerie 0.14.6 (VM initGallery) : selection, modale, suppression, recharge
   assert.equal(fixture.doc.activeElement, fixture.selectAll, 'repli focus sur Tout selectionner');
 });
 
-function buildAdminFixture() {
+function buildAdminFixture(withDefaults = true) {
   const dom = createVmDom();
   const bar = dom.el('header', { className: 'bar', parent: dom.body });
   const main = dom.el('main', { parent: dom.body });
@@ -13569,12 +13574,54 @@ function buildAdminFixture() {
   const confirm = dom.el('button', { id: 'admin-files-delete-confirm', className: 'danger', parent: dialog });
 
   const sections = {};
-  function addAccount(account, files) {
+  function addAccount(account, files, folders = []) {
     const section = dom.el('section', {
       className: 'card admin-files-account',
       attrs: { 'data-account': account },
       parent: root,
     });
+    const breadcrumb = dom.el('nav', {
+      className: 'folder-breadcrumb',
+      attrs: { 'data-account': account },
+      parent: section,
+    });
+    breadcrumb.hidden = true;
+    const foldersUl = dom.el('ul', {
+      className: 'folders',
+      attrs: { 'data-account': account },
+      parent: section,
+    });
+    const folderItems = {};
+    for (const folder of folders) {
+      const direct = !folder.includes('/');
+      const li = dom.el('li', {
+        className: 'folder',
+        attrs: { 'data-account': account, 'data-path': folder },
+        parent: foldersUl,
+      });
+      if (!direct) li.hidden = true;
+      const btn = dom.el('button', {
+        className: 'folder-open',
+        attrs: {
+          'aria-label': 'Ouvrir le dossier ' + folder,
+          'data-account': account,
+          'data-path': folder,
+        },
+        parent: li,
+      });
+      const nameEl = dom.el('span', {
+        className: 'folder-name',
+        text: folder.split('/').pop(),
+        parent: btn,
+      });
+      const countEl = dom.el('span', {
+        className: 'folder-count',
+        parent: btn,
+      });
+      const count = files.filter((f) => f.name.startsWith(folder + '/')).length;
+      countEl.textContent = count + (count > 1 ? ' fichiers' : ' fichier');
+      folderItems[folder] = { li, btn, nameEl, countEl };
+    }
     const ul = dom.el('ul', {
       className: 'files',
       attrs: { 'data-account': account },
@@ -13623,7 +13670,7 @@ function buildAdminFixture() {
     const emptyNone = dom.el('li', {
       className: 'muted admin-files-empty',
       attrs: { 'data-empty': 'empty' },
-      text: 'Aucun fichier.',
+      text: 'Aucun fichier listé dans ce dossier.',
       parent: ul,
     });
     emptyNone.hidden = files.length > 0;
@@ -13634,19 +13681,21 @@ function buildAdminFixture() {
       parent: section,
     });
     emptyFiltered.hidden = true;
-    sections[account] = { section, ul, items, emptyNone, emptyFiltered };
+    sections[account] = { section, ul, items, emptyNone, emptyFiltered, breadcrumb, foldersUl, folderItems };
   }
 
-  addAccount('lea', [
-    { name: 'a.png', size: 100, modified: '2026-01-03T00:00:00.000Z' },
-    { name: 'b.html', size: 200, modified: '2026-01-02T00:00:00.000Z' },
-    { name: 'c.pptx', size: 300, modified: '2026-01-01T00:00:00.000Z' },
-  ]);
-  addAccount('tom', [
-    { name: 'd.png', size: 50, modified: '2026-01-04T00:00:00.000Z' },
-    { name: 'e.html', size: 150, modified: '2026-01-05T00:00:00.000Z' },
-  ]);
-  addAccount('zoe', []);
+  if (withDefaults) {
+    addAccount('lea', [
+      { name: 'a.png', size: 100, modified: '2026-01-03T00:00:00.000Z' },
+      { name: 'b.html', size: 200, modified: '2026-01-02T00:00:00.000Z' },
+      { name: 'c.pptx', size: 300, modified: '2026-01-01T00:00:00.000Z' },
+    ]);
+    addAccount('tom', [
+      { name: 'd.png', size: 50, modified: '2026-01-04T00:00:00.000Z' },
+      { name: 'e.html', size: 150, modified: '2026-01-05T03:00:00.000Z' },
+    ]);
+    addAccount('zoe', []);
+  }
 
   return {
     ...dom,
@@ -18244,6 +18293,7 @@ test('atelier 0.26.0 (VM initGallery) : cartes, URLs, visionneuse, ZIP et suppre
     { name: nestedName, size: 123, modified: '2026-06-06T00:00:00.000Z', type: 'image/png' },
     { name: rootName, size: 45, modified: '2026-06-05T00:00:00.000Z', type: 'image/png' },
   ];
+  const listFolders = ['dossier'];
   const fetchCalls = [];
   let downloadImpl = null;
   let deleteImpl = null;
@@ -18271,7 +18321,7 @@ test('atelier 0.26.0 (VM initGallery) : cartes, URLs, visionneuse, ZIP et suppre
         return Promise.resolve({
           status: 200,
           ok: true,
-          json: () => Promise.resolve({ files: listFiles }),
+          json: () => Promise.resolve({ files: listFiles, folders: listFolders }),
         });
       }
       if (url === '/api/me/files/download') return downloadImpl(url, options);
@@ -18287,6 +18337,35 @@ test('atelier 0.26.0 (VM initGallery) : cartes, URLs, visionneuse, ZIP et suppre
   vm.runInContext(`${vmAppSource()}\nthis.__gallery = { initGallery };`, context);
   context.__gallery.initGallery();
   await flushPromises();
+
+  // Racine : dossier visible avec compteur recursif, fichier racine seul.
+  assert.equal(fixture.breadcrumbEl.hidden, true);
+  assert.equal(fixture.listEl.children.length, 1);
+  assert.equal(fixture.listEl.children[0].getAttribute('data-name'), rootName);
+  assert.equal(fixture.foldersEl.children.length, 1);
+  const folderLi = fixture.foldersEl.children[0];
+  assert.equal(folderLi.className, 'folder');
+  assert.equal(folderLi.getAttribute('data-path'), 'dossier');
+  const folderBtn = folderLi.children[0];
+  assert.equal(folderBtn.className, 'folder-open');
+  assert.equal(folderBtn.getAttribute('aria-label'), 'Ouvrir le dossier dossier');
+  const folderNameEl = folderBtn.children.find((c) => c.className === 'folder-name');
+  const folderCountEl = folderBtn.children.find((c) => c.className === 'folder-count');
+  assert.equal(folderNameEl.textContent, 'dossier');
+  assert.equal(folderCountEl.textContent, '1 fichier');
+
+  // Entree clavier (Entree) : navigation dans le dossier, fil d'Ariane.
+  const enterEvent = { key: 'Enter', preventDefault() {} };
+  (folderBtn.listeners.keydown || []).forEach((fn) => fn(enterEvent));
+  assert.equal(fixture.breadcrumbEl.hidden, false);
+  assert.equal(fixture.foldersEl.children.length, 0);
+  const crumbList = fixture.breadcrumbEl.children[0];
+  assert.equal(crumbList.children.length, 3);
+  assert.equal(crumbList.children[0].children[0].textContent, 'Tous les fichiers');
+  assert.equal(crumbList.children[1].getAttribute('aria-hidden'), 'true');
+  assert.equal(crumbList.children[2].children[0].textContent, 'dossier');
+  assert.equal(crumbList.children[2].children[0].getAttribute('aria-current'), 'page');
+  assert.equal(fixture.listEl.children.length, 1);
 
   const card0 = fixture.listEl.children[0];
   assert.equal(card0.getAttribute('data-name'), nestedName);
@@ -18383,21 +18462,35 @@ test('atelier 0.26.0 (VM initGallery) : cartes, URLs, visionneuse, ZIP et suppre
   assert.deepEqual(JSON.parse(deleteCall.options.body), { names: [nestedName] });
   assert.equal(fixture.dialog.hidden, true);
   assert.equal(fixture.actionStatus.textContent, '1 fichier supprimé.');
-  assert.equal(fixture.listEl.children.length, 1);
-  assert.equal(fixture.listEl.children[0].getAttribute('data-name'), rootName);
+  // Toujours dans le dossier courant apres suppression (vide ici).
+  assert.equal(fixture.listEl.children.length, 0);
+  assert.equal(fixture.statusEl.textContent, 'Aucun fichier listé dans ce dossier.');
   assert.equal(
     fetchCalls.filter((call) => call.url === '/api/me/files').length,
     2,
     'galerie rechargee',
   );
+  // Retour racine par le fil d'Ariane : dossier toujours visible, compteur 0.
+  const rootCrumb = fixture.breadcrumbEl.children[0].children[0].children[0];
+  clickNode(rootCrumb);
+  assert.equal(fixture.breadcrumbEl.hidden, true);
+  assert.equal(fixture.listEl.children.length, 1);
+  assert.equal(fixture.listEl.children[0].getAttribute('data-name'), rootName);
+  assert.equal(fixture.foldersEl.children.length, 1);
+  const rootFolderCount = fixture.foldersEl.children[0].children[0].children.find(
+    (c) => c.className === 'folder-count',
+  );
+  assert.equal(rootFolderCount.textContent, '0 fichier');
 });
 
 test('atelier 0.26.0 (VM initAdminFiles) : selection, ZIP et suppression admin avec chemins relatifs', async () => {
   const fixture = buildAdminFixture();
   const nestedName = 'dossier/photo été.png';
-  fixture.addAccount('nina', [
-    { name: nestedName, size: 123, modified: '2026-01-05T00:00:00.000Z' },
-  ]);
+  fixture.addAccount(
+    'nina',
+    [{ name: nestedName, size: 123, modified: '2026-01-05T00:00:00.000Z' }],
+    ['dossier'],
+  );
   const fetchCalls = [];
   let downloadImpl = null;
   let deleteImpl = null;
@@ -18434,6 +18527,17 @@ test('atelier 0.26.0 (VM initAdminFiles) : selection, ZIP et suppression admin a
   vm.runInContext(`${vmAppSource()}\nthis.__admin = { initAdminFiles };`, context);
   context.__admin.initAdminFiles();
   await flushPromises();
+
+  // Racine : le dossier est visible, le fichier imbrique ne l'est pas.
+  const ninaSection = fixture.sections.nina;
+  assert.equal(ninaSection.folderItems.dossier.li.hidden, false);
+  assert.equal(ninaSection.breadcrumb.hidden, true);
+  assert.equal(ninaSection.items[nestedName].li.hidden, true);
+  assert.equal(ninaSection.folderItems.dossier.countEl.textContent, '1 fichier');
+  clickNode(ninaSection.folderItems.dossier.btn);
+  assert.equal(ninaSection.breadcrumb.hidden, false);
+  assert.equal(ninaSection.folderItems.dossier.li.hidden, true);
+  assert.equal(ninaSection.items[nestedName].li.hidden, false);
 
   const item = fixture.sections.nina.items[nestedName];
   assert.ok(item, 'carte admin du chemin relatif');
@@ -18489,4 +18593,677 @@ test('atelier 0.26.0 (VM initAdminFiles) : selection, ZIP et suppression admin a
   });
   assert.equal(fixture.sections.nina.items[nestedName].li.parentNode, null);
   assert.equal(fixture.actionStatus.textContent, '1 fichier supprimé.');
+  assert.equal(ninaSection.breadcrumb.hidden, false, 'reste dans le dossier courant');
+});
+
+// ---------------------------------------------------------------------------
+// 0.28.0 — Dossiers navigables (galerie + admin) et batch atelier (ADR-0096).
+// ---------------------------------------------------------------------------
+
+test('atelier 0.28.0 : dossiers listes (vides, profondeur 4, caches/liens exclus) exposes API et pages', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const leaDir = path.join(harness.atelierRoot, 'lea');
+    const outside = path.join(harness.tmpRoot || harness.root, 'outside');
+    fs.mkdirSync(leaDir, { recursive: true });
+    fs.mkdirSync(outside, { recursive: true });
+    const write = (base, rel, data) => {
+      const full = path.join(base, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, data);
+      return full;
+    };
+    write(leaDir, 'racine.png', 'RACINE');
+    write(leaDir, 'a/b/c/fichier.png', 'PROFOND');
+    write(leaDir, 'a/b/c/d/interdit.png', 'TROP-PROFOND');
+    fs.mkdirSync(path.join(leaDir, 'a/b/c/d/e'), { recursive: true });
+    fs.mkdirSync(path.join(leaDir, 'vide'), { recursive: true });
+    write(leaDir, 'exposes/abeilles/photo-nid.png', 'NID');
+    fs.mkdirSync(path.join(leaDir, 'exposes/vide'), { recursive: true });
+    const hostile = 'hostile <b>&"x"';
+    write(leaDir, `${hostile}/evil.png`, 'EVIL');
+    write(leaDir, '.cache/cache.png', 'CACHE');
+    write(leaDir, 'exposes/.cache.png', 'CACHE');
+    write(leaDir, 'exposes/a..b.png', 'POINTS');
+    write(outside, 'secret.png', 'SECRET');
+    fs.symlinkSync(outside, path.join(leaDir, 'exposes/lien-dossier'));
+    fs.symlinkSync(path.join(outside, 'secret.png'), path.join(leaDir, 'exposes/lien.png'));
+
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+
+    const expectedFolders = [
+      'a',
+      'a/b',
+      'a/b/c',
+      'a/b/c/d',
+      'exposes',
+      'exposes/abeilles',
+      'exposes/vide',
+      hostile,
+      'vide',
+    ].sort();
+    const expectedNames = [
+      'a/b/c/fichier.png',
+      'exposes/abeilles/photo-nid.png',
+      `${hostile}/evil.png`,
+      'racine.png',
+    ].sort();
+
+    const list = await lea.get('/api/me/files');
+    assert.equal(list.status, 200);
+    assert.deepEqual(list.data.files.map((f) => f.name), expectedNames);
+    assert.deepEqual(list.data.folders, expectedFolders);
+    assert.ok(list.data.folders.includes('vide'), 'dossier vide liste');
+    assert.ok(list.data.folders.includes('exposes/vide'), 'sous-dossier vide liste');
+    assert.ok(list.data.folders.includes('a/b/c/d'), 'dossier profondeur 4 liste');
+    assert.ok(!list.data.folders.includes('a/b/c/d/e'), 'profondeur 5 ignoree');
+    const listedNames = list.data.files.map((f) => f.name);
+    assert.ok(!listedNames.includes('a/b/c/d/interdit.png'), 'dossier profondeur 4 non parcouru');
+    assert.ok(!list.data.folders.includes('.cache'));
+    assert.ok(!list.data.folders.includes('exposes/lien-dossier'));
+    assert.ok(!list.data.folders.some((f) => f.includes('lien')));
+    assert.ok(!listedNames.some((n) => n.includes('.cache') || n.includes('a..b') || n.includes('lien')));
+
+    const adminList = await admin.get('/api/admin/files/lea');
+    assert.equal(adminList.status, 200);
+    assert.equal(adminList.data.account, 'lea');
+    assert.deepEqual(adminList.data.files.map((f) => f.name), expectedNames);
+    assert.deepEqual(adminList.data.folders, expectedFolders);
+
+    const adminPage = await admin.get('/admin/files');
+    assert.equal(adminPage.status, 200);
+    assert.match(adminPage.text, /<section class="card admin-files-account" data-account="lea">/);
+    assert.ok(adminPage.text.includes('id="gallery-breadcrumb"') === false);
+    assert.match(adminPage.text, /class="folder-breadcrumb"[^>]*data-account="lea"/);
+    assert.ok(
+      adminPage.text.includes(
+        `<li class="folder" data-account="lea" data-path="${hostile.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}"`,
+      ),
+      'dossier hostile echappe dans les attributs admin',
+    );
+    assert.ok(
+      adminPage.text.includes(
+        `aria-label="Ouvrir le dossier ${hostile.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}"`,
+      ),
+      'aria-label dossier echappe',
+    );
+    assert.ok(adminPage.text.includes('data-account="lea" data-path="vide"'), 'dossier vide admin present');
+    assert.ok(adminPage.text.includes('data-account="lea" data-path="a/b/c/d" hidden'), 'dossier profond masque a la racine');
+    assert.ok(!adminPage.text.includes('Dossier vide'), 'libelle Dossier vide retire');
+    assert.ok(
+      adminPage.text.includes(
+        '<span class="folder-name">d</span><span class="folder-count">0 fichier</span>',
+      ),
+      'dossier profondeur 4 non parcouru : compteur 0 fichier non trompeur',
+    );
+    const rootFileLi = /<li class="file"[^>]*data-name="racine\.png"[^>]*>/.exec(adminPage.text);
+    assert.ok(rootFileLi && !/\bhidden\b/.test(rootFileLi[0]), 'fichier racine admin non masque');
+    const nestedFileLi = /<li class="file"[^>]*data-name="exposes\/abeilles\/photo-nid\.png"[^>]*>/.exec(
+      adminPage.text,
+    );
+    assert.ok(
+      nestedFileLi && /\bhidden\b/.test(nestedFileLi[0]),
+      'fichier imbrique admin masque initialement (vue racine)',
+    );
+    assert.ok(!adminPage.text.includes(`<span class="folder-name">${hostile}</span>`), 'nom hostile non brut');
+
+    const galleryPage = await lea.get('/app/files');
+    assert.equal(galleryPage.status, 200);
+    assert.ok(galleryPage.text.includes('id="gallery-folders" class="folders"'));
+    assert.ok(galleryPage.text.includes('id="gallery-breadcrumb" class="folder-breadcrumb"'));
+    assert.ok(galleryPage.text.includes('class="folder-open" data-path="vide"'));
+    assert.ok(galleryPage.text.includes('data-path="vide"'));
+    assert.ok(!galleryPage.text.includes('Dossier vide'), 'libelle Dossier vide absent de la galerie');
+    assert.ok(
+      galleryPage.text.includes('<span class="folder-count">0 fichier</span>'),
+      'compteur dossier vide serveur',
+    );
+    assert.ok(
+      galleryPage.text.includes(`data-path="${hostile.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}"`),
+      'dossier hostile echappe dans la galerie',
+    );
+    assert.ok(!galleryPage.text.includes(`<span class="folder-name">${hostile}</span>`), 'nom hostile galerie non brut');
+  } finally {
+    await harness.close();
+  }
+});
+
+test('atelier 0.28.0 : plafond maxListedFolders (200 par defaut) borne le listing', async () => {
+  assert.equal(MAX_LISTED_FOLDERS, 200);
+  // Chaine de dossiers a un seul enfant par niveau : l'ordre de lecture de
+  // readdir ne change pas le resultat, les listes attendues sont donc exactes.
+  // - plafond 4 (> 3 dossiers) : aucun arret, tous les fichiers sont rendus,
+  //   y compris g.png voisin d un sous-dossier et les fichiers de d3 (4 segments) ;
+  // - plafond 3 (atteint sur d3) : d3 est liste mais non parcouru, ses fichiers
+  //   sont exclus et rien au-dela n apparait.
+  const scenarios = [
+    {
+      maxListedFolders: 4,
+      tree: ['d1/d2/d3', 'd1/d2/g.png', 'd1/d2/d3/f2.png', 'd1/d2/d3/f3.png'],
+      folders: ['d1', 'd1/d2', 'd1/d2/d3'],
+      files: ['d1/d2/d3/f2.png', 'd1/d2/d3/f3.png', 'd1/d2/g.png'],
+      label: 'sous le plafond : aucun fichier perdu',
+    },
+    {
+      maxListedFolders: 3,
+      tree: ['d1/d2/d3', 'd1/d2/d3/f2.png', 'd1/d2/d3/f3.png'],
+      folders: ['d1', 'd1/d2', 'd1/d2/d3'],
+      files: [],
+      label: 'au plafond : d3 liste mais non parcouru, ses fichiers exclus',
+    },
+  ];
+  for (const scenario of scenarios) {
+    const harness = await startPortal({
+      portal: { maxListedFolders: scenario.maxListedFolders },
+    });
+    try {
+      const admin = makeClient(harness.baseUrl);
+      await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+      assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+      const leaDir = path.join(harness.atelierRoot, 'lea');
+      fs.mkdirSync(leaDir, { recursive: true });
+      for (const rel of scenario.tree) {
+        const full = path.join(leaDir, rel);
+        if (rel.endsWith('.png')) fs.writeFileSync(full, 'x');
+        else fs.mkdirSync(full, { recursive: true });
+      }
+      const lea = makeClient(harness.baseUrl);
+      await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+      const baseFds = selfFdCount();
+      const list = await lea.get('/api/me/files');
+      const adminList = await admin.get('/api/admin/files/lea');
+      assert.equal(list.status, 200);
+      assert.equal(adminList.status, 200);
+      assert.deepEqual(list.data.folders, scenario.folders, `dossiers membre exacts (${scenario.label})`);
+      assert.deepEqual(
+        adminList.data.folders,
+        scenario.folders,
+        `dossiers admin exacts (${scenario.label})`,
+      );
+      assert.deepEqual(
+        list.data.files.map((f) => f.name),
+        scenario.files,
+        `fichiers membre exacts (${scenario.label})`,
+      );
+      assert.deepEqual(
+        adminList.data.files.map((f) => f.name),
+        scenario.files,
+        `fichiers admin exacts (${scenario.label})`,
+      );
+      assert.equal(selfFdCount(), baseFds, 'aucun fd residuel apres plafond dossiers');
+    } finally {
+      await harness.close();
+    }
+  }
+});
+
+test('atelier 0.28.0 (VM initGallery) : dossiers, fil d\'Ariane, vue courante, selection, ZIP, viewer, retour racine et echappement', async () => {
+  const fixture = buildGalleryFixture();
+  const hostile = 'hostile <img src=x onerror=1>';
+  let folders = ['a', 'a/b', 'exposes', 'exposes/abeilles', hostile, 'vide'];
+  let files = [
+    { name: 'a/img.png', size: 10, modified: '2026-01-02T00:00:00.000Z', type: 'image/png' },
+    { name: 'a/doc.pptx', size: 20, modified: '2026-01-03T00:00:00.000Z', type: 'presentation' },
+    { name: 'a/b/profond.html', size: 30, modified: '2026-01-01T00:00:00.000Z', type: 'text/html' },
+    { name: 'exposes/abeilles/fleur.png', size: 40, modified: '2026-01-04T00:00:00.000Z', type: 'image/png' },
+    { name: `${hostile}/evil.png`, size: 50, modified: '2026-01-05T00:00:00.000Z', type: 'image/png' },
+    { name: 'racine.png', size: 60, modified: '2026-01-06T00:00:00.000Z', type: 'image/png' },
+    { name: 'notes.html', size: 70, modified: '2026-01-07T00:00:00.000Z', type: 'text/html' },
+  ];
+  const fetchCalls = [];
+  let downloadImpl = null;
+  let deleteImpl = null;
+  const windowMock = { location: { href: '' } };
+  const createdUrls = [];
+  const timeouts = [];
+  const context = vm.createContext({
+    document: fixture.doc,
+    window: windowMock,
+    URL: {
+      createObjectURL(blob) {
+        const url = 'blob:mock-' + (createdUrls.length + 1);
+        createdUrls.push({ url, blob });
+        return url;
+      },
+      revokeObjectURL() {},
+    },
+    setTimeout(fn, ms) {
+      timeouts.push({ fn, ms });
+      return timeouts.length;
+    },
+    fetch(url, options) {
+      fetchCalls.push({ url, options });
+      if (url === '/api/me/files') {
+        return Promise.resolve({
+          status: 200,
+          ok: true,
+          json: () => Promise.resolve({ files: files.slice(), folders: folders.slice() }),
+        });
+      }
+      if (url === '/api/me/files/download') return downloadImpl(url, options);
+      if (url === '/api/me/files/delete') return deleteImpl(url, options);
+      return Promise.reject(new Error('fetch inattendu: ' + url));
+    },
+    formatSize: (bytes) => (typeof bytes === 'number' ? bytes + ' o' : ''),
+    formatDate: () => 'date',
+    iconFor: () => '📄',
+    isRasterName: (name) => /\.(png|jpe?g|webp|gif)$/i.test(name),
+    isRasterFile: () => false,
+  });
+  vm.runInContext(`${vmAppSource()}\nthis.__gallery = { initGallery };`, context);
+  context.__gallery.initGallery();
+  await flushPromises();
+
+  function findClass(root, cls) {
+    let found = null;
+    (function walk(node) {
+      const children = node.children || [];
+      for (const child of children) {
+        if (!found && String(child.className || '').split(/\s+/).includes(cls)) found = child;
+        walk(child);
+      }
+    })(root);
+    return found;
+  }
+  function folderLi(path) {
+    return fixture.foldersEl.children.find((li) => li.getAttribute('data-path') === path) || null;
+  }
+  function folderCount(path) {
+    const li = folderLi(path);
+    assert.ok(li, `dossier ${path} affiche`);
+    return findClass(li, 'folder-count').textContent;
+  }
+  function card(name) {
+    return fixture.listEl.children.find((c) => c.getAttribute('data-name') === name) || null;
+  }
+  function openFolder(path) {
+    clickNode(folderLi(path).children[0]);
+  }
+
+  // Racine : dossiers directs visibles avec compteurs recursifs, y compris vide,
+  // noms via textContent (aucun balisage injecte).
+  assert.equal(fixture.breadcrumbEl.hidden, true);
+  assert.deepEqual(
+    fixture.foldersEl.children.map((li) => li.getAttribute('data-path')),
+    ['a', 'exposes', hostile, 'vide'],
+  );
+  assert.equal(folderCount('a'), '3 fichiers');
+  assert.equal(folderCount('exposes'), '1 fichier');
+  assert.equal(folderCount('vide'), '0 fichier');
+  assert.equal(folderCount(hostile), '1 fichier');
+  const hostileName = findClass(folderLi(hostile).children[0], 'folder-name');
+  assert.equal(hostileName.textContent, hostile);
+  assert.equal(hostileName.children.length, 0, 'nom hostile non interprete comme balise');
+  assert.equal(hostileName.tagName, 'SPAN');
+  assert.equal(fixture.listEl.children.length, 2);
+  assert.equal(fixture.statusEl.textContent, '2 fichiers.');
+
+  // Clavier : Entree puis Espace sur .folder-open ouvrent les dossiers.
+  let keyPrevented = false;
+  const exposesBtn = folderLi('exposes').children[0];
+  (exposesBtn.listeners.keydown || []).forEach((fn) =>
+    fn({
+      key: 'Enter',
+      preventDefault() {
+        keyPrevented = true;
+      },
+    }),
+  );
+  assert.equal(keyPrevented, true);
+  assert.equal(fixture.breadcrumbEl.hidden, false);
+  assert.deepEqual(
+    fixture.foldersEl.children.map((li) => li.getAttribute('data-path')),
+    ['exposes/abeilles'],
+  );
+  keyPrevented = false;
+  const abeillesBtn = folderLi('exposes/abeilles').children[0];
+  (abeillesBtn.listeners.keydown || []).forEach((fn) =>
+    fn({
+      key: ' ',
+      preventDefault() {
+        keyPrevented = true;
+      },
+    }),
+  );
+  assert.equal(keyPrevented, true);
+  assert.deepEqual(
+    fixture.listEl.children.map((c) => c.getAttribute('data-name')),
+    ['exposes/abeilles/fleur.png'],
+  );
+  assert.equal(fixture.statusEl.textContent, '1 fichier.');
+  clickNode(fixture.breadcrumbEl.children[0].children[0].children[0]);
+  assert.equal(fixture.breadcrumbEl.hidden, true);
+
+  // Selection racine puis changement de dossier : selection videe.
+  const rootBox = findClass(card('notes.html'), 'file-select');
+  rootBox.checked = true;
+  changeNode(rootBox);
+  assert.equal(fixture.selectedCount.textContent, '1 sélectionné');
+  openFolder('a');
+  assert.equal(fixture.selectedCount.textContent, '0 sélectionné');
+  assert.equal(fixture.downloadSelected.disabled, true);
+  assert.equal(fixture.breadcrumbEl.hidden, false);
+  assert.deepEqual(
+    fixture.foldersEl.children.map((li) => li.getAttribute('data-path')),
+    ['a/b'],
+  );
+  assert.equal(folderCount('a/b'), '1 fichier');
+  assert.deepEqual(
+    fixture.listEl.children.map((c) => c.getAttribute('data-name')),
+    ['a/doc.pptx', 'a/img.png'],
+  );
+
+  // Type/Tri s'appliquent a la vue courante ; dossiers restent visibles.
+  fixture.typeEl.value = 'presentation';
+  changeNode(fixture.typeEl);
+  assert.equal(fixture.foldersEl.children.length, 1, 'dossier toujours visible sous filtre');
+  assert.deepEqual(
+    fixture.listEl.children.map((c) => c.getAttribute('data-name')),
+    ['a/doc.pptx'],
+  );
+  assert.equal(fixture.statusEl.textContent, '1 fichier affiché sur 2.');
+  fixture.typeEl.value = 'all';
+  changeNode(fixture.typeEl);
+  fixture.sortEl.value = 'name-asc';
+  changeNode(fixture.sortEl);
+  assert.deepEqual(
+    fixture.listEl.children.map((c) => c.getAttribute('data-name')),
+    ['a/doc.pptx', 'a/img.png'],
+  );
+  // Tout selectionner = fichiers visibles du dossier courant uniquement.
+  fixture.selectAll.checked = true;
+  changeNode(fixture.selectAll);
+  assert.equal(fixture.selectedCount.textContent, '2 sélectionnés');
+  assert.ok(!fixture.selectedCount.textContent.includes('3'));
+
+  // Viewer borne aux fichiers de la vue courante.
+  clickNode(card('a/doc.pptx').children[0].children[1], { preventDefault() {} });
+  assert.equal(fixture.viewer.hidden, false);
+  assert.equal(fixture.viewerPosition.textContent, '1 sur 2');
+  assert.equal(fixture.viewerNext.disabled, false);
+  clickNode(fixture.viewerNext);
+  assert.equal(fixture.viewerTitle.textContent, 'a/img.png');
+  assert.equal(fixture.viewerPosition.textContent, '2 sur 2');
+  assert.equal(fixture.viewerNext.disabled, true);
+  assert.equal(fixture.viewerPrev.disabled, false);
+  clickNode(fixture.viewerClose);
+
+  // Fil d'Ariane : ancetre cliquable, segment courant non cliquable.
+  openFolder('a/b');
+  assert.equal(fixture.selectedCount.textContent, '0 sélectionné');
+  const crumbList = fixture.breadcrumbEl.children[0];
+  assert.equal(crumbList.children.length, 5);
+  assert.equal(crumbList.children[2].children[0].textContent, 'a');
+  assert.equal(crumbList.children[4].children[0].tagName, 'SPAN');
+  clickNode(crumbList.children[2].children[0]);
+  assert.deepEqual(
+    fixture.listEl.children.map((c) => c.getAttribute('data-name')),
+    ['a/doc.pptx', 'a/img.png'],
+  );
+
+  // Selection courante, ZIP et suppression sur chemins relatifs complets.
+  const imgBox = findClass(card('a/img.png'), 'file-select');
+  imgBox.checked = true;
+  changeNode(imgBox);
+  assert.equal(fixture.selectedCount.textContent, '1 sélectionné');
+  downloadImpl = () =>
+    Promise.resolve({
+      status: 200,
+      ok: true,
+      headers: vmHeaders({
+        'Content-Disposition': 'attachment; filename="atelier-fichiers.zip"',
+        'X-Files-Skipped': '0',
+      }),
+      blob: () => Promise.resolve({ marker: 'zip' }),
+    });
+  clickNode(fixture.downloadSelected);
+  await flushPromises();
+  const downloadCall = fetchCalls.find((call) => call.url === '/api/me/files/download');
+  assert.ok(downloadCall);
+  assert.deepEqual(JSON.parse(downloadCall.options.body), { names: ['a/img.png'] });
+  timeouts.forEach((entry) => entry.fn());
+
+  const imgDelete = findClass(card('a/img.png'), 'file-delete');
+  clickNode(imgDelete);
+  assert.equal(fixture.dialog.hidden, false);
+  assert.ok(fixture.text.textContent.includes('a/img.png'));
+  deleteImpl = () => {
+    files = files.filter((f) => f.name !== 'a/img.png');
+    return Promise.resolve({
+      status: 200,
+      ok: true,
+      json: () => Promise.resolve({ ok: true, deleted: ['a/img.png'], errors: [] }),
+    });
+  };
+  clickNode(fixture.confirm);
+  await flushPromises();
+  const deleteCall = fetchCalls.find((call) => call.url === '/api/me/files/delete');
+  assert.deepEqual(JSON.parse(deleteCall.options.body), { names: ['a/img.png'] });
+  assert.equal(fixture.breadcrumbEl.hidden, false, 'reste dans le dossier courant');
+  assert.deepEqual(
+    fixture.listEl.children.map((c) => c.getAttribute('data-name')),
+    ['a/doc.pptx'],
+  );
+  assert.equal(fixture.statusEl.textContent, '1 fichier.');
+
+  // Dossier vide : message dedie.
+  clickNode(fixture.breadcrumbEl.children[0].children[0].children[0]);
+  openFolder('vide');
+  assert.equal(fixture.foldersEl.children.length, 0);
+  assert.equal(fixture.listEl.children.length, 0);
+  assert.equal(fixture.statusEl.textContent, 'Aucun fichier listé dans ce dossier.');
+  assert.equal(fixture.breadcrumbEl.children[0].children[2].children[0].textContent, 'vide');
+
+  // Dossier courant disparu au rechargement : retour racine (ici via la
+  // suppression qui retire aussi le dossier des listes).
+  clickNode(fixture.breadcrumbEl.children[0].children[0].children[0]);
+  openFolder('exposes');
+  openFolder('exposes/abeilles');
+  assert.equal(fixture.listEl.children.length, 1);
+  const fleurDelete = findClass(card('exposes/abeilles/fleur.png'), 'file-delete');
+  clickNode(fleurDelete);
+  deleteImpl = () => {
+    files = files.filter((f) => f.name !== 'exposes/abeilles/fleur.png');
+    folders = folders.filter((f) => f !== 'exposes/abeilles');
+    return Promise.resolve({
+      status: 200,
+      ok: true,
+      json: () =>
+        Promise.resolve({ ok: true, deleted: ['exposes/abeilles/fleur.png'], errors: [] }),
+    });
+  };
+  clickNode(fixture.confirm);
+  await flushPromises();
+  assert.equal(fixture.breadcrumbEl.hidden, true, 'retour racine si dossier disparu');
+  assert.deepEqual(
+    fixture.foldersEl.children.map((li) => li.getAttribute('data-path')),
+    ['a', 'exposes', hostile, 'vide'],
+  );
+  assert.deepEqual(
+    fixture.listEl.children.map((c) => c.getAttribute('data-name')),
+    ['notes.html', 'racine.png'],
+  );
+  assert.equal(fixture.statusEl.textContent, '2 fichiers.');
+});
+
+test('atelier 0.28.0 (VM initAdminFiles) : navigation independante par compte, filtres, selection multi-comptes, vides et echappement', async () => {
+  const fixture = buildAdminFixture(false);
+  const hostile = 'hostile <b>&"x"';
+  fixture.addAccount(
+    'lea',
+    [
+      { name: 'racine.png', size: 10, modified: '2026-01-01T00:00:00.000Z' },
+      { name: 'dossier/img.png', size: 20, modified: '2026-01-02T00:00:00.000Z' },
+      { name: 'dossier/doc.pptx', size: 30, modified: '2026-01-03T00:00:00.000Z' },
+      { name: 'dossier/sous/profond.html', size: 40, modified: '2026-01-04T00:00:00.000Z' },
+      { name: `${hostile}/evil.png`, size: 50, modified: '2026-01-05T00:00:00.000Z' },
+    ],
+    ['dossier', 'dossier/sous', 'vide', hostile],
+  );
+  fixture.addAccount(
+    'tom',
+    [
+      { name: 'x.png', size: 60, modified: '2026-01-06T00:00:00.000Z' },
+      { name: 'autre/y.pptx', size: 70, modified: '2026-01-07T00:00:00.000Z' },
+    ],
+    ['autre'],
+  );
+  const fetchCalls = [];
+  let deleteImpl = null;
+  const windowMock = { location: { href: '' } };
+  const context = vm.createContext({
+    document: fixture.doc,
+    window: windowMock,
+    fetch(url, options) {
+      fetchCalls.push({ url, options });
+      if (url === '/api/admin/files/delete') return deleteImpl(url, options);
+      return Promise.reject(new Error('fetch inattendu: ' + url));
+    },
+    formatSize: (bytes) => (typeof bytes === 'number' ? bytes + ' o' : ''),
+    formatDate: () => 'date',
+    iconFor: () => '📄',
+    isRasterName: () => false,
+    isRasterFile: () => false,
+  });
+  vm.runInContext(`${vmAppSource()}\nthis.__admin = { initAdminFiles };`, context);
+  context.__admin.initAdminFiles();
+  await flushPromises();
+
+  const lea = fixture.sections.lea;
+  const tom = fixture.sections.tom;
+  function itemVisible(section, name) {
+    return section.items[name] && section.items[name].li.hidden === false;
+  }
+  function clickRootCrumb(section) {
+    clickNode(section.breadcrumb.children[0].children[0].children[0]);
+  }
+
+  // Racine independante par compte : seuls les fichiers racine sont visibles.
+  assert.equal(itemVisible(lea, 'racine.png'), true);
+  assert.equal(itemVisible(lea, 'dossier/img.png'), false);
+  assert.equal(itemVisible(lea, 'dossier/doc.pptx'), false);
+  assert.equal(itemVisible(tom, 'x.png'), true);
+  assert.equal(itemVisible(tom, 'autre/y.pptx'), false);
+  assert.equal(lea.folderItems.dossier.li.hidden, false);
+  assert.equal(lea.folderItems['dossier/sous'].li.hidden, true);
+  assert.equal(lea.folderItems.vide.li.hidden, false);
+  assert.equal(lea.folderItems.vide.countEl.textContent, '0 fichier');
+  assert.equal(lea.folderItems.dossier.countEl.textContent, '3 fichiers');
+  assert.equal(lea.folderItems[hostile].nameEl.textContent, hostile);
+  assert.equal(lea.folderItems[hostile].nameEl.children.length, 0);
+  assert.equal(lea.breadcrumb.hidden, true);
+  assert.equal(tom.breadcrumb.hidden, true);
+  assert.equal(fixture.statusEl.textContent, '2 fichiers.');
+
+  // Selection multi-comptes, puis changement de dossier d'un compte : seule
+  // la selection de ce compte est videe, l'autre est conservee.
+  lea.items['racine.png'].box.checked = true;
+  changeNode(lea.items['racine.png'].box);
+  tom.items['x.png'].box.checked = true;
+  changeNode(tom.items['x.png'].box);
+  assert.equal(fixture.selectedCount.textContent, '2 sélectionnés');
+  clickNode(lea.folderItems.dossier.btn);
+  assert.equal(fixture.selectedCount.textContent, '1 sélectionné');
+  assert.equal(tom.items['x.png'].box.checked, true);
+  assert.equal(lea.items['racine.png'].li.classList.contains('selected'), false);
+  assert.equal(lea.breadcrumb.hidden, false);
+  assert.equal(tom.breadcrumb.hidden, true);
+  assert.equal(lea.folderItems.dossier.li.hidden, true, 'dossier courant non liste');
+  assert.equal(lea.folderItems['dossier/sous'].li.hidden, false);
+  assert.equal(itemVisible(lea, 'racine.png'), false);
+  assert.deepEqual(visibleFileNames(lea.ul), ['dossier/doc.pptx', 'dossier/img.png']);
+  assert.deepEqual(visibleFileNames(tom.ul), ['x.png']);
+  assert.equal(fixture.statusEl.textContent, '3 fichiers.');
+
+  // Filtres/Tri globaux appliques a chaque vue courante ; dossiers visibles.
+  fixture.typeEl.value = 'presentation';
+  changeNode(fixture.typeEl);
+  assert.equal(fixture.selectedCount.textContent, '0 sélectionné', 'Type vide la selection');
+  assert.equal(tom.items['x.png'].box.checked, false, 'case decochee apres Type');
+  assert.equal(lea.items['racine.png'].box.checked, false, 'case lea decochee apres Type');
+  assert.equal(lea.folderItems['dossier/sous'].li.hidden, false, 'dossier visible sous filtre');
+  assert.deepEqual(visibleFileNames(lea.ul), ['dossier/doc.pptx']);
+  assert.deepEqual(visibleFileNames(tom.ul), []);
+  assert.equal(lea.emptyFiltered.hidden, true);
+  assert.equal(lea.emptyNone.hidden, true);
+  assert.equal(tom.emptyFiltered.hidden, false);
+  assert.equal(tom.emptyNone.hidden, true);
+  assert.equal(fixture.statusEl.textContent, '1 fichier affiché sur 3.');
+  fixture.typeEl.value = 'all';
+  changeNode(fixture.typeEl);
+  // Selection multi-comptes sur les vues courantes, puis Tri : tout est vide.
+  lea.items['dossier/doc.pptx'].box.checked = true;
+  changeNode(lea.items['dossier/doc.pptx'].box);
+  tom.items['x.png'].box.checked = true;
+  changeNode(tom.items['x.png'].box);
+  assert.equal(fixture.selectedCount.textContent, '2 sélectionnés');
+  fixture.sortEl.value = 'name-asc';
+  changeNode(fixture.sortEl);
+  assert.equal(fixture.selectedCount.textContent, '0 sélectionné', 'Tri vide la selection');
+  assert.equal(tom.items['x.png'].box.checked, false, 'case tom decochee apres Tri');
+  assert.equal(lea.items['dossier/doc.pptx'].box.checked, false, 'case lea decochee apres Tri');
+  assert.equal(
+    lea.items['dossier/doc.pptx'].li.classList.contains('selected'),
+    false,
+    'classe selected retiree apres Tri',
+  );
+  assert.deepEqual(visibleFileNames(lea.ul), ['dossier/doc.pptx', 'dossier/img.png']);
+
+  // Navigation independante : lea dans dossier/sous, tom dans autre ; fil
+  // d'Ariane distinct par compte.
+  clickNode(lea.folderItems['dossier/sous'].btn);
+  assert.equal(lea.breadcrumb.hidden, false);
+  assert.equal(lea.breadcrumb.children[0].children.length, 5);
+  assert.equal(lea.breadcrumb.children[0].children[4].children[0].textContent, 'sous');
+  assert.deepEqual(visibleFileNames(lea.ul), ['dossier/sous/profond.html']);
+  clickNode(tom.folderItems.autre.btn);
+  assert.equal(tom.breadcrumb.hidden, false);
+  assert.equal(tom.breadcrumb.children[0].children[2].children[0].textContent, 'autre');
+  assert.equal(lea.breadcrumb.children[0].children[2].children[0].textContent, 'dossier');
+  assert.deepEqual(visibleFileNames(tom.ul), ['autre/y.pptx']);
+  assert.equal(fixture.statusEl.textContent, '2 fichiers.');
+
+  // Retour racine par le fil d'Ariane puis dossier vide : etat vide du compte.
+  clickRootCrumb(lea);
+  assert.equal(lea.breadcrumb.hidden, true);
+  assert.equal(lea.folderItems.dossier.li.hidden, false);
+  clickNode(lea.folderItems.vide.btn);
+  assert.equal(lea.emptyNone.hidden, false);
+  assert.equal(lea.emptyFiltered.hidden, true);
+  assert.deepEqual(visibleFileNames(lea.ul), []);
+  assert.equal(fixture.statusEl.textContent, '1 fichier.');
+
+  // Tout selectionner = fichiers visibles de toutes les vues courantes
+  // (ici tom/autre y.pptx uniquement).
+  fixture.selectAll.checked = true;
+  changeNode(fixture.selectAll);
+  assert.equal(fixture.selectedCount.textContent, '1 sélectionné');
+  assert.equal(tom.items['autre/y.pptx'].box.checked, true);
+  assert.ok(!lea.items['racine.png'].box.checked);
+
+  // Suppression d'un fichier admin : reste dans la vue courante du compte.
+  clickNode(tom.items['autre/y.pptx'].del);
+  assert.equal(fixture.dialog.hidden, false);
+  assert.ok(fixture.text.textContent.includes('tom/autre/y.pptx'));
+  deleteImpl = () =>
+    Promise.resolve({
+      status: 200,
+      ok: true,
+      json: () =>
+        Promise.resolve({
+          ok: true,
+          deleted: [{ account: 'tom', name: 'autre/y.pptx' }],
+          errors: [],
+        }),
+    });
+  clickNode(fixture.confirm);
+  await flushPromises();
+  assert.equal(tom.items['autre/y.pptx'].li.parentNode, null);
+  assert.equal(tom.breadcrumb.hidden, false, 'tom reste dans autre');
+  assert.equal(tom.emptyNone.hidden, false, 'vue courante vide');
+  assert.equal(fixture.selectedCount.textContent, '0 sélectionné');
 });

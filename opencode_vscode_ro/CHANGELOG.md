@@ -1,63 +1,153 @@
 # Changelog
 
+## 0.28.0
+
+- **Family portal: navigable folders in Ma galerie and Fichiers des comptes
+  (ADR-0096)**: `listAccountFiles` now returns `{files, folders}`
+  (`opencode_vscode/family-portal.mjs:4147-4256`): `files` stays the sorted
+  relative file list; `folders` lists sorted real folder paths of 1–4 valid
+  segments, including empty folders, skipping hidden names, invalid segments
+  and symlinks, listing a 4-segment folder without traversing it and ignoring
+  deeper folders; new cap `MAX_LISTED_FOLDERS = 200` (`:107`, option
+  `maxListedFolders` at `:3058`) stops the walk like the existing file/entry
+  caps, with the same descriptor-based `opendirSync`/`readSync` enumeration and
+  `finally` closes. `GET /api/me/files` and `GET /api/admin/files/<compte>`
+  expose `folders` (`:4532-4542`, `:4609-4632`); `renderFilesPage` receives
+  files/folders and renders the breadcrumb nav, `ul#gallery-folders.folders`
+  and root `li.folder` entries (`:1940-2019`); `renderAdminFilesPage`
+  receives per-account files/folders and renders a breadcrumb nav and
+  `ul.folders[data-account]` with `li.folder[data-account][data-path]` entries
+  (`:2181-2276`), everything escaped with `escapeHtml`; nested admin
+  `li.file` rows render `hidden` initially so the server markup matches the
+  root view, and folder counters show only `N fichier(s)` (no misleading
+  “Dossier vide” since only listed files are counted). Client helpers
+  (`opencode_vscode/family-portal/app.js:467-627`) build folder buttons
+  (`button.folder-open`, `aria-label="Ouvrir le dossier …"`, recursive
+  counters, `0 fichier`) and breadcrumbs with
+  `createElement`/`textContent` and click/Enter/Space. Ma galerie
+  (`initGallery`, `:1112-1771`) loads files+folders, keeps `currentPath` in
+  memory (reset to root on reload or if the folder vanished), shows current
+  sub-folders above current files, applies Type/Sort to the current view
+  while folders stay visible, limits select-all to current visible files,
+  clears selection on folder/Type/Sort change, shows `Aucun fichier listé dans ce dossier.`
+  for an empty view, bounds the viewer to current visible files, keeps full
+  relative paths for ZIP/delete and segment-encoded URLs, and reloads while
+  staying in the current folder after deletion. Fichiers des comptes
+  (`initAdminFiles`, `:1773-2337`) keeps an independent current path per
+  account, own breadcrumb per account, global Type/Sort on each current view,
+  multi-account selection on visible files, select-all across current views,
+  and clears only the navigating account's selection on folder change (a
+  Type/Sort change clears the whole selection as before ADR-0069); empty
+  states are adapted to the current view. CSS adds `.folders`, `.folder`,
+  `.folder-open` (focus-visible), `.folder-count`, breadcrumb styles
+  (`opencode_vscode/family-portal/app.css:1879-1994`) and 44 px mobile
+  targets (`:2780-2827`); no dependency, no external resource, CSP unchanged,
+  no `innerHTML`, no persistent state. Tests
+  (`scripts/test-family-portal.mjs:18603-19269`) cover server folder listing
+  (empty/nested/depth 4/hidden/symlink/cap, API and pages escaped), gallery
+  VM (counters, click/keyboard, breadcrumb, empty folder, current-view
+  filters/sort, select-all, clearing, ZIP/delete, bounded viewer, return to
+  root, hostile-name escaping) and admin VM (independent accounts, filters,
+  multi-account selection, Type/Sort clearing all selection, empty states,
+  escaping); server markup checks nested admin files `hidden`, the exact
+  capped folder set and the non-misleading listed-only labels.
+- **Atelier: `batch` file operations and 90-step budget (ADR-0096)**:
+  `/etc/atelier-files.sh` and `opencode_vscode/atelier-files.mjs` accept
+  `{"type":"batch","ops":[…]}` with 1 to 50 simple `mkdir`/`move`/`delete`/
+  `rmdir` operations, no nested `batch`, unknown fields refused
+  (`atelier-files.sh:16-36,94-145,191-198`;
+  `atelier-files.mjs:57-59,118-158`). Path validation uses strict `\A…\z`
+  anchors in `jq` so a segment ending in a newline is refused like Node and a
+  `jq` refusal leaves the request in place (`atelier-files.sh:86,182-185`;
+  consumption of the validated request by `mv` at `:212`). The whole
+  request is validated by `jq`
+  before any movement/execution (one invalid op refuses the request and leaves
+  it in place), revalidated by Node (including `--validate` parity), then
+  operations run sequentially with the existing per-operation descriptor
+  containment and `finally` closes; every operation is attempted even after
+  an execution error, and a batch snapshots `/proc/self/fd` before, after
+  each operation and at the end, failing explicitly on any descriptor growth
+  (`atelier-files.mjs:237-243,520-563`). Output for a batch is one
+  line per operation (`OK <n> <absolute path>` or `ERR <n> <message>`), then
+  `BATCH: <ok> ok, <erreurs> erreur(s)`, exit code 0 only if all succeed
+  (wrapper reports failure on stderr without hiding stdout); simple
+  operations keep their single path line. Agent prompt updated with the
+  schema, example, output reading and advice to group up to 50 operations
+  (e.g. all `mkdir` then all `move`) in
+  `opencode_vscode/config/atelier-agent.json:191`; `steps` raised from 45 to
+  90 (`:4`, amended ADR-0058), `DEFAULT_TASK_TIMEOUT_MS` raised to 900000 ms
+  (`family-portal.mjs:36`) and client `AWAITING_MAX_MS` to 960000
+  (`app.js:2426`) so a 90-step turn is not cut at 10 min;
+  `scripts/check-writer-agents.sh:1386-1387,1504-1522` asserts `steps == 90`
+  and the batch prompt substrings. `scripts/test-atelier-files.sh` adds batch
+  `jq` refusals/no execution, newline-segment parity, real ordered batch
+  (with the internal `/proc/self/fd` check exercised), partial batch
+  (continues after errors, exit 1), symlink/traversal confinement and keeps
+  simple operations unchanged.
+- `opencode_vscode/DOCS.md` and `opencode_vscode_famille/DOCS.md` document
+  navigable folders, `batch`, `steps: 90` and the raised turn timeout; ADR-0096
+  added to `docs/adr/README.md`.
+- App version bumped to 0.28.0 in the three `config.yaml` files and
+  `integrations/opencode_assist/manifest.json`; the four CHANGELOG copies are
+  identical. ADR: 0096.
 ## 0.27.0
 
 - **Atelier admin: bounded parallel usage series and raised budget (ADR-0095,
   amending ADR-0091)**: the 30-day chart of `/admin` showed only « Évolution
   indisponible (lecture des messages OpenCode incomplète ou en erreur). »
-  (`opencode_vscode/family-portal.mjs:2269`). `fetchOpencodeUsageSeries`
-  (`:3559-3689`) walked the mapped sessions **sequentially** under a 6 s
+  (`opencode_vscode/family-portal.mjs:2334`). `fetchOpencodeUsageSeries`
+  (`:3625-3755`) walked the mapped sessions **sequentially** under a 6 s
   series budget (`min(6000 ms, 8000 ms − table read)`, the budget options
-  never being passed by `main()` `:7765-7774`), with an 80-page global cap that
+  never being passed by `main()` `:7852-7861`), with an 80-page global cap that
   a family above 81 sessions reached even when every session answered a short
   page. Fix: the sessions are now read through a **bounded worker pool** of
-  `USAGE_SERIES_CONCURRENCY = 4` sessions in flight at most (`:73`, exported;
-  `worker` `:3591-3676`, `workerCount`/`Promise.all` `:3677-3678`), one
+  `USAGE_SERIES_CONCURRENCY = 4` sessions in flight at most (`:74`, exported;
+  `worker` `:3657-3742`, `workerCount`/`Promise.all` `:3743-3744`), one
   session per worker, the pages of a session staying sequential through the
-  cursor (`:3623-3624`, `:3667-3668`). Bounds kept strict under concurrency: a
+  cursor (`:3689-3690`, `:3733-3734`). Bounds kept strict under concurrency: a
   global page slot is reserved before the request (`globalPages += 1`,
-  `:3616-3619`); the global deadline is checked before every request
-  (`:3611-3615`) with per-request timeout `min(requestTimeoutMs, remaining)`
-  (`:3629`); an `aborted` flag (`:3585-3586`) set by any error (`:3671-3674`),
-  page cap (`:3603-3610`), exhausted deadline (`:3612-3614`) or cursor loop
-  (`:3663-3666`) stops every worker from launching a new read (`:3592`,
-  `:3602`) while in-flight requests settle inside `Promise.all`; any
+  `:3682-3685`); the global deadline is checked before every request
+  (`:3677-3681`) with per-request timeout `min(requestTimeoutMs, remaining)`
+  (`:3695`); an `aborted` flag (`:3651-3652`) set by any error (`:3737-3740`),
+  page cap (`:3669-3676`), exhausted deadline (`:3678-3680`) or cursor loop
+  (`:3729-3732`) stops every worker from launching a new read (`:3658`,
+  `:3668`) while in-flight requests settle inside `Promise.all`; any
   incomplete read still returns `{available:false, series:null}` with no
-  partial series and nothing cached (`:3679`, cache `:3024`, `:3560-3563`,
-  `:3687`). Semantics unchanged: stop on empty page, page under 200, oldest
+  partial series and nothing cached (`:3745`, cache `:3090`, `:3626-3629`,
+  `:3753`). Semantics unchanged: stop on empty page, page under 200, oldest
   `time.created` before the window or absent `cursor.next`
-  (`:3654-3662`), repeated cursor aborts, 8 pages per session (`:3603`),
+  (`:3720-3728`), repeated cursor aborts, 8 pages per session (`:3669`),
   200 messages per page, `type=assistant`, `order=desc` then cursor without
-  `order`, only `type`/`time.created`/five counters kept (`:3639-3649`), SVG
-  rendering `:2264-2419`, 60 s success-only cache, admin-only `/admin` route.
+  `order`, only `type`/`time.created`/five counters kept (`:3705-3715`), SVG
+  rendering `:2329-2484`, 60 s success-only cache, admin-only `/admin` route.
   **Raised defaults** (the only value changes):
-  `USAGE_SERIES_MAX_PAGES` **80 → 200** (`:76`),
-  `DEFAULT_USAGE_SERIES_TIMEOUT_MS` **6000 → 12000** (`:70`),
-  `DEFAULT_ADMIN_USAGE_TOTAL_MS` **8000 → 16000** (`:71`); `usageTimeoutMs`
-  (4000 ms, `:58`), `USAGE_SERIES_MESSAGE_LIMIT` (200, `:74`),
-  `USAGE_SERIES_MAX_PAGES_PER_SESSION` (8, `:75`) unchanged. Worst case `/admin`
+  `USAGE_SERIES_MAX_PAGES` **80 → 200** (`:77`),
+  `DEFAULT_USAGE_SERIES_TIMEOUT_MS` **6000 → 12000** (`:71`),
+  `DEFAULT_ADMIN_USAGE_TOTAL_MS` **8000 → 16000** (`:72`); `usageTimeoutMs`
+  (4000 ms, `:59`), `USAGE_SERIES_MESSAGE_LIMIT` (200, `:75`),
+  `USAGE_SERIES_MAX_PAGES_PER_SESSION` (8, `:76`) unchanged. Worst case `/admin`
   cold load ~16 s (table + series, series capped at 12 s) and up to 4
   concurrent message payloads on OpenCode instead of 1; ADR-0095 gives the
   bound calculation (`48 pages / 4 × ≈0.5 s ≈ 6 s` for 40 sessions from the
   ADR-0091 latencies) and the rollback. Tests
   `scripts/test-family-portal.mjs`: 0.24.0 default assertions updated to
-  12000/16000 (`:16490-16491`); new 0.27.0 block `:17278-17797` — constants
-  (`:17445-17450`), 85 mapped sessions (beyond the old 80-page cap) read in
-  full with legend and totals (`:17452-17498`), fake OpenCode with a
+  12000/16000 (`:16539-16540`); new 0.27.0 block `:17327-17846` — constants
+  (`:17494-17499`), 85 mapped sessions (beyond the old 80-page cap) read in
+  full with legend and totals (`:17501-17547`), fake OpenCode with a
   deterministic N-in-flight barrier (safety timeout armed at the first message
   request only) proving `maxInFlight === USAGE_SERIES_CONCURRENCY` and real
   parallelism, then a 250 ms series budget on 40 sessions × 100 ms pages
   yielding « indisponible » with lower bounds (`total >=
   USAGE_SERIES_CONCURRENCY`, `maxInFlight === USAGE_SERIES_CONCURRENCY`, no
   request started more than 250 ms + margin after the first message request)
-  and bounded elapsed time (`:17500-17598`), parallel session error (a delayed
+  and bounded elapsed time (`:17549-17647`), parallel session error (a delayed
   HTTP 500 on a non-first session while other reads are in flight; no request
   left in flight when the page returns) returning `{available:false}` with no
   partial SVG, no new session launched and no cache (next load retries,
-  `:17600-17677`), the 8-pages per-session cap exceeded returning indisponible
-  after exactly 8 pages and no cache (`:17679-17744`), and the 200-pages global
+  `:17649-17726`), the 8-pages per-session cap exceeded returning indisponible
+  after exactly 8 pages and no cache (`:17728-17793`), and the 200-pages global
   cap exceeded (201 sessions, exactly 200 pages served) returning indisponible
-  with no cache (`:17746-17797`); 153 tests green (`node
+  with no cache (`:17795-17846`); 153 tests green (`node
   scripts/test-family-portal.mjs` and `node --check
   opencode_vscode/family-portal.mjs`).
 - `opencode_vscode_famille/DOCS.md` documents the bounded concurrency, the
@@ -76,10 +166,10 @@
   `./.atelier-files-request.json` regular non-symlink ≤ 65 536 bytes, `jq`
   validation before Node, `jq` refusal left in place, validated request moved
   and consumed before Node, a Node execution refusal also consuming it
-  (`opencode_vscode/atelier-files.sh:10-14,164-178`), `[atelier-files]` errors
+  (`opencode_vscode/atelier-files.sh:10-14,203-217`), `[atelier-files]` errors
   on stderr, `umask 077`, fixed `PATH`,
-  purged environment, `HOME=/data/home`; `opencode_vscode/atelier-files.sh:1-181`)
-  with Node implementation `opencode_vscode/atelier-files.mjs:1-503`. Four
+  purged environment, `HOME=/data/home`; `opencode_vscode/atelier-files.sh:1-220`)
+  with Node implementation `opencode_vscode/atelier-files.mjs:1-598`. Four
   single-operation schemas (unknown fields refused, one operation per
   request): `mkdir` (creates parents, fails if the final target exists as file,
   folder or symlink), `move` (regular file or real folder, destination parent
@@ -93,14 +183,14 @@
   never recursive, never the account root/symlink/hidden/`upload-*`). Paths:
   relative, 1–4 segments, each `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`, ≤ 240
   chars, no hidden segment, no segment containing `..`, no final `upload-*`;
-  validated by `jq` (`atelier-files.sh:65-84`) and re-validated by Node
-  (`atelier-files.mjs:82-105`). Containment: session root opened with
+  validated by `jq` (`atelier-files.sh:71-90`) and re-validated by Node
+  (`atelier-files.mjs:93-116`). Containment: session root opened with
   `O_DIRECTORY|O_NOFOLLOW` and verified through `/proc/self/fd`
-  (`atelier-files.mjs:207-221`), each intermediate folder opened by descriptor
-  (`:228-278`), final operations on `/proc/self/fd/<parentfd>/<base>`
-  (`:303-463`), every descriptor closed in `finally`; symlinks at intermediate
-  or final components are refused (`:228-463`). stdout prints one absolute
-  path; `--validate` parity mode (`:465-490`). `atelier` agent
+  (`atelier-files.mjs:253-267`), each intermediate folder opened by descriptor
+  (`:274-324`), final operations on `/proc/self/fd/<parentfd>/<base>`
+  (`:349-509`), every descriptor closed in `finally`; symlinks at intermediate
+  or final components are refused (`:274-509`). stdout prints one absolute
+  path; `--validate` parity mode (`:565-585`). `atelier` agent
   (`opencode_vscode/config/atelier-agent.json:2,187,191`): one new literal
   shell allow `/etc/atelier-files.sh` (four total, no wildcard, `steps` stays
   45), description updated and new prompt section « Ranger, déplacer,
@@ -124,12 +214,12 @@
 - **Family portal: nested files listed and served on relative paths (amends
   ADR-0093)**: `isValidPathSegment`/`isValidFilePath` (1–4 segments, each
   segment following the existing name rules, allowed final extension, 240
-  chars max; `opencode_vscode/family-portal.mjs:94-95,3683-3713`) without
+  chars max; `opencode_vscode/family-portal.mjs:100-101,3784-3811`) without
   changing `isValidFileName` for flat uploads. `openAccountParentDir` walks
   intermediate folders by descriptor (`O_DIRECTORY|O_NOFOLLOW`, `fstat`,
-  `readlink`; `:3811-3868`), `openAccountFile` opens the final component with
-  `O_NOFOLLOW` (`:3870-3905`), `deleteAccountFile` uses `lstat`+`unlink` on
-  `/proc/self/fd/<parent>/<base>` (`:3907-3944`); `listAccountFiles` recurses
+  `readlink`; `:3914-3966`), `openAccountFile` opens the final component with
+  `O_NOFOLLOW` (`:3968-4003`), `deleteAccountFile` uses `lstat`+`unlink` on
+  `/proc/self/fd/<parent>/<base>` (`:4011-4042`); `listAccountFiles` recurses
   up to 4 segments, skips symlinks, hidden/invalid names and disallowed
   extensions, opens each directory by descriptor and enumerates it in bounded
   fashion with `opendirSync` + a `readSync` loop entry by entry (no
@@ -139,22 +229,22 @@
   relative names, capped at `MAX_LISTED_FILES = 500` collected files and
   `MAX_LIST_ENTRIES_VISITED = 2000` visited entries with immediate stop before
   reading another entry (files beyond a cap stay on disk, served by relative
-  path; `:94-99,2986-2991,4055-4123`). Member and admin delete routes are POST-only: `GET
+  path; `:100-107,3057-3062,4159-4244`). Member and admin delete routes are POST-only: `GET
   /api/admin/files/delete` falls back to `/api/admin/files*` (account named
-  `delete` or 404), other methods 405 (`:7251-7273`), and
-  `/api/me/files/delete` has no file-name collision (`:7379-7386,
-  7397-7404`). Routes:
+  `delete` or 404), other methods 405 (`:7373-7392`), and
+  `/api/me/files/delete` has no file-name collision (`:7498-7505,
+  7516-7523`). Routes:
   `decodeFilePath` splits before decoding, decodes each segment and rejects
-  decoded `/`, `\` and NUL (`:4438-4456`); `GET /api/me/files/<chemin>` uses
-  it (`:4458-4476`); `GET /api/admin/files/<compte>[/<chemin>]` splits the
-  account before decoding (`:4492-4530`). Deletion batches and selection ZIPs
-  accept relative paths (`validateDeleteNames` `:4534-4556`,
-  `validateAdminDeleteItems` `:4582-4618`, member/admin ZIP handlers
-  `:4696-4730`, entries `<chemin>` and `<compte>/<chemin>`); existing
+  decoded `/`, `\` and NUL (`:4555-4570`); `GET /api/me/files/<chemin>` uses
+  it (`:4572-4590`); `GET /api/admin/files/<compte>[/<chemin>]` splits the
+  account before decoding (`:4609-4649`). Deletion batches and selection ZIPs
+  accept relative paths (`validateDeleteNames` `:4653-4675`,
+  `validateAdminDeleteItems` `:4701-4737`, member/admin ZIP handlers
+  `:4815-4849`, entries `<chemin>` and `<compte>/<chemin>`); existing
   `/api/me/files/download` and admin `POST /api/admin/files/download` remain
-  routed first (`:7258-7261`, `:7388-7395`). Markup and client encode each
-  path segment (`encodeFilePath` `:2025-2033`, admin link `:2124`;
-  `opencode_vscode/family-portal/app.js:532-542,549,1173`), `data-name` and
+  routed first (`:7377-7380`, `:7507-7514`). Markup and client encode each
+  path segment (`encodeFilePath` `:2092-2097`, admin link `:2188`;
+  `opencode_vscode/family-portal/app.js:696-704,711,1339`), `data-name` and
   displayed names keep the escaped relative path; filters, sorting, counters,
   dialogs, deletion, ZIP and viewer unchanged on relative names, no
   `innerHTML`, CSP unchanged. `markdown.js` is untouched: inline Markdown
@@ -665,7 +755,7 @@
   found, never to illustrate an answer) and the 0.19.1 "no suitable free
   image ⇒ generation" clause is removed. The web quota stays 4 calls per
   answer, at most 1 `image` call with `max` 1–4 and 4 images total maximum.
-  `scripts/check-writer-agents.sh:1394-1439` asserts the new substrings and
+  `scripts/check-writer-agents.sh:1394-1459` asserts the new substrings and
   the removed ones; `scripts/test-atelier-web.sh:104-164,308,316-332,463-468,554-707`
   covers `max` 1–4 default 3, the Openverse host, exact thumbnail path and
   id checks, redirect guard static check, license cleaning/bound, metadata

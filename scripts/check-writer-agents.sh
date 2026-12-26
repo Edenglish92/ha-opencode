@@ -1383,8 +1383,8 @@ if [ "$fail" -eq 0 ]; then
   # --- atelier : agent du profil famille, quatre wrappers -----------------
   jq -e '.mode == "primary"' "$atelier" >/dev/null \
     || err "atelier: mode primary attendu"
-  jq -e '.steps == 45' "$atelier" >/dev/null \
-    || err "atelier: steps 45 attendu"
+  jq -e '.steps == 90' "$atelier" >/dev/null \
+    || err "atelier: steps 90 attendu"
   jq -e '(.system | type == "string")
     and (.system | contains("## Budget d'\''étapes"))
     and (.system | contains("au plus 4 appels"))
@@ -1508,12 +1508,18 @@ if [ "$fail" -eq 0 ]; then
     and (.system | contains("{\"type\":\"move\",\"from\":\"presentation.pptx\",\"to\":\"exposes/abeilles.pptx\"}"))
     and (.system | contains("{\"type\":\"delete\",\"path\":\"exposes/vieux-brouillon.png\"}"))
     and (.system | contains("{\"type\":\"rmdir\",\"path\":\"exposes/vide\"}"))
+    and (.system | contains("{\"type\":\"batch\",\"ops\":["))
+    and (.system | contains("1 à 50 opérations"))
+    and (.system | contains("BATCH: <ok> ok, <erreurs> erreur(s)"))
+    and (.system | contains("OK <n> <chemin absolu>"))
+    and (.system | contains("ERR <n> <message>"))
+    and (.system | contains("pas de `batch` imbriqué"))
     and (.system | contains("4 segments"))
     and (.system | contains("upload-*"))
     and (.system | contains("suppression récursive"))
     and (.system | contains("demande explicite"))
     and (.system | contains("chemins **relatifs**"))' "$atelier" >/dev/null \
-    || err "atelier: consignes Ranger, deplacer, supprimer (schemas, profondeur, upload-*, demande explicite, chemins relatifs) incompletes"
+    || err "atelier: consignes Ranger, deplacer, supprimer (schemas, batch, profondeur, upload-*, demande explicite, chemins relatifs) incompletes"
   jq -e '.permissions[0] == {"action":"*","resource":"*","effect":"deny"}' "$atelier" >/dev/null \
     || err "atelier: deny global absent en tete"
   jq -e '[.permissions[] | select(.action == "shell" and .effect == "allow")] | length == 4' "$atelier" >/dev/null \

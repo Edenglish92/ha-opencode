@@ -153,23 +153,44 @@ two POST routes (`POST /api/me/files/download`, `POST /api/admin/files/download`
 that stream a stored ZIP of the selection (100 MiB cap, one ZIP at a time per
 account, `X-Files-Skipped` header on the stream and on the 404/413 refusals,
 no descriptor kept between entries, no new dependency;
-`opencode_vscode/family-portal.mjs:4196-4405,4696-4730`,
-`opencode_vscode/family-portal/app.js:791-912`, ADR-0093). The 0.26.0
+`opencode_vscode/family-portal.mjs:4305-4514,4815-4849`,
+`opencode_vscode/family-portal/app.js:953-1074`, ADR-0093). The 0.26.0
 addition lists and serves files placed in account subfolders as relative paths
 (`dossier/sous-dossier/fichier.ext`, up to 4 segments, no symlink, hidden
 name, segment containing `..` or disallowed extension;
-`family-portal.mjs:94-95,3683-3713,4032-4148`, listing capped at
+`family-portal.mjs:100-101,3784-3811,4147-4257`, listing capped at
 `MAX_LISTED_FILES = 500` collected files and
 `MAX_LIST_ENTRIES_VISITED = 2000` visited entries with one `lstat` per entry
-and no `openAccountFile` per file, `:98-99,2986-2991,4055-4123`):
+and no `openAccountFile` per file, `:105-106,3057-3062,4159-4244`):
 downloads and admin links decode/encode each path segment (`decodeFilePath`
-`:4438-4456`, `openAccountParentDir` `:3811-3868`, `openAccountFile`
-`:3870-3905`, `deleteAccountFile` `:3907-3944`, `encodeFilePath` `:2025-2033`,
-`app.js:532-542`) and member/admin selection ZIPs and deletions accept the
-same relative paths (`family-portal.mjs:4534-4618,4696-4730`); only `POST`
-hits `/api/admin/files/delete` (`:7251-7273`, `GET` falls back to
+`:4555-4570`, `openAccountParentDir` `:3914-3966`, `openAccountFile`
+`:3968-4003`, `deleteAccountFile` `:4011-4042`, `encodeFilePath` `:2092-2097`,
+`app.js:696-704`) and member/admin selection ZIPs and deletions accept the
+same relative paths (`family-portal.mjs:4739-4810,4815-4849`); only `POST`
+hits `/api/admin/files/delete` (`:7373-7392`, `GET` falls back to
 `/api/admin/files*`) and `/api/me/files/delete` has no file-name collision
-(`:7379-7386`); ADR-0094.
+(`:7498-7514`); ADR-0094. The 0.28.0 addition makes folders navigable in both
+pages (ADR-0096): `listAccountFiles` returns `{files, folders}` with sorted
+real folder paths of 1–4 segments including empty folders, hidden/symlink
+excluded, a 4-segment folder listed but not traversed, capped by
+`MAX_LISTED_FOLDERS = 200` (`family-portal.mjs:107,1889-1938,4147-4257`);
+`GET /api/me/files` and `/api/admin/files/<compte>` expose `folders`
+(`:4532-4542,4609-4632`), `renderFilesPage`/`renderAdminFilesPage` render
+escaped `li.folder > button.folder-open[data-path]` lists and breadcrumbs
+(`:1940-2019,2181-2276`); recursively counted folder counters list only
+`N fichier(s)` (no misleading “Dossier vide”), and nested admin `li.file` rows
+start `hidden` so the initial server markup shows only root files. The client
+keeps a per-view in-memory current path,
+shows current sub-folders above current files, applies Type/Sort to the
+current view, limits selection to visible files, clears selection on folder
+navigation (per account on admin; Type/Sort clears all selection as before),
+shows `Aucun fichier listé dans ce dossier.` for an empty view and bounds the
+viewer to current files
+(`opencode_vscode/family-portal/app.js:467-627,1112-1771,1773-2337`) with
+44 px mobile targets and focus outlines (`opencode_vscode/family-portal/app.css:1879-1994,2780-2827`).
+Tests `scripts/test-family-portal.mjs:18603-19269`; the atelier default turn
+timeout rises to `DEFAULT_TASK_TIMEOUT_MS = 900000` ms with client
+`AWAITING_MAX_MS = 960000` (`family-portal.mjs:36`, `app.js:2426`).
 
 ## Hardening
 
@@ -624,16 +645,22 @@ at most 65 536 bytes,
 validates it with `jq` before Node and consumes it before the Node call: a
 `jq` refusal leaves the request in place, while once validated a Node
 execution refusal (existing target, non-empty folder, symlink, extension…)
-also consumes it (`opencode_vscode/atelier-files.sh:10-14,111-150,164-178`).
-Accepted single-operation schemas (unknown fields refused):
-`mkdir`, `move`, `delete`, `rmdir` with relative paths of 1–4 segments, each
-`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`, ≤ 240 characters, no hidden segment, no
-segment containing `..` and no final `upload-*` (`atelier-files.sh:65-84`,
-`atelier-files.mjs:82-105`).
+also consumes it (`opencode_vscode/atelier-files.sh:10-14,171-185,210-217`).
+Accepted schemas (unknown fields refused): a single `mkdir`, `move`,
+`delete` or `rmdir` with relative paths of 1–4 segments, each
+`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` anchored strictly with `\A…\z` in `jq`
+(so a trailing newline is refused like Node), ≤ 240 characters, no hidden
+segment, no segment containing `..` and no final `upload-*`
+(`atelier-files.sh:71-90`, `atelier-files.mjs:93-158`), or a `batch` of 1 to
+50 simple operations (`{"type":"batch","ops":[…]}`, no nested batch) fully
+validated by `jq` before any execution and revalidated by Node
+(`atelier-files.sh:94-145,191-198`, `atelier-files.mjs:118-158`). A single
+invalid operation rejects the entire batch, a `jq` refusal leaves the request
+in place and nothing runs.
 Node opens the session root and each intermediate folder by descriptor with
 `O_DIRECTORY|O_NOFOLLOW` and `/proc/self/fd` verification, acts on the final
 component only through `/proc/self/fd/<parentfd>/<base>` and closes all
-descriptors in `finally` (`atelier-files.mjs:207-463`): `mkdir` creates
+descriptors in `finally` (`atelier-files.mjs:253-509`): `mkdir` creates
 missing parents and refuses an existing final target; `move` checks the
 destination by `lstat` then renames with `renameSync` (race window assumed
 without `RENAME_NOREPLACE`: the portal does write and delete in this folder
@@ -643,9 +670,17 @@ an existing destination at that check, symlink, source =
 destination, a folder moved into itself/descendant and an extension change
 (case-insensitive); `delete` removes one regular file only; `rmdir` removes
 one empty folder only, never recursively, never the account root, a symlink,
-hidden name or `upload-*` (`:303-463`). stdout returns the absolute
-affected path; errors carry the `[atelier-files]` prefix (`:465-490`,
-`atelier-files.sh:111-115,179-181`).
+hidden name or `upload-*` (`:349-509`). A simple operation prints the absolute
+affected path on one line; a batch runs every pre-validated operation in
+order, continues after an execution error and prints `OK <n> <absolute path>`
+or `ERR <n> <message>` per operation then
+`BATCH: <ok> ok, <erreurs> erreur(s)`, exiting 0 only if all succeed
+(`:520-563`); `executeRequest` snapshots `/proc/self/fd` before the batch,
+after each operation and at the end, failing explicitly if the descriptor
+count grows (`countOpenFds`, `:237-243`). Errors carry the `[atelier-files]`
+prefix (`atelier-files.sh:149-152,217-219`). The agent `atelier` runs with
+`steps: 90` (`opencode_vscode/config/atelier-agent.json:4`, ADR-0096) with the
+`batch` schema and grouping advice in its prompt (`:191`).
 
 ## Security
 

@@ -13,11 +13,13 @@
 # refus d'execution Node (cible existante, dossier non vide, lien, extension…)
 # la consomme : il faut ecrire une nouvelle demande avant de reessayer.
 #
-# Types acceptes (une seule operation par demande, champs inconnus refuses) :
+# Types acceptes (champs inconnus refuses ; une operation simple par demande,
+# ou un lot `batch` de 1 a 50 operations simples executees dans l'ordre) :
 #   {"type":"mkdir","path":"exposes/abeilles"}
 #   {"type":"move","from":"presentation.pptx","to":"exposes/abeilles.pptx"}
 #   {"type":"delete","path":"exposes/vieux-brouillon.png"}
 #   {"type":"rmdir","path":"exposes/vide"}
+#   {"type":"batch","ops":[{"type":"mkdir","path":"exposes"},{"type":"move","from":"presentation.pptx","to":"exposes/abeilles.pptx"}]}
 # Les chemins sont relatifs au dossier de session : 1 a 4 segments, separateur
 # `/`, chaque segment ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$, total 240 caracteres
 # au plus ; aucun segment cache (commencant par `.`), aucun segment contenant
@@ -25,8 +27,12 @@
 # confinement (descripteurs, O_NOFOLLOW), les regles de type, d'extension et de
 # dossier vide vivent dans /etc/atelier-files.mjs, qui revalide la demande.
 #
-# Sortie : le chemin absolu de la cible affectee (creee, destination ou
-# supprimee) sur stdout, une ligne ; erreurs sur stderr avec le prefixe
+# Sortie : pour une operation simple, le chemin absolu de la cible affectee
+# (creee, destination ou supprimee) sur stdout, une ligne. Pour un lot `batch`,
+# une ligne par operation (`OK <n> <chemin absolu>` ou `ERR <n> <message>`,
+# n = index 1-based dans ops) puis `BATCH: <ok> ok, <erreurs> erreur(s)` ; code
+# 0 si toutes les operations reussissent, 1 sinon (le wrapper signale l'echec
+# sur stderr sans masquer stdout). Erreurs sur stderr avec le prefixe
 # [atelier-files], code 1.
 set -euo pipefail
 umask 077
@@ -77,34 +83,66 @@ def check_path($v; $lbl):
         fail($lbl + " : segment cache interdit")
       elif ($segs | map(contains("..")) | any) then
         fail($lbl + " : segment .. interdit")
-      elif ($segs | map(test("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")) | any(. == false)) then
+      elif ($segs | map(test("\\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\\z")) | any(. == false)) then
         fail($lbl + " : segment invalide (1 a 64 caracteres, [A-Za-z0-9][A-Za-z0-9._-]*)")
       elif ($segs[-1] | startswith("upload-")) then
         fail($lbl + " : nom upload-* interdit")
       else $v end
   end;
-def check_type($r):
-  if ($r | type) != "object" then fail("demande : objet JSON attendu")
+def pfx($l; $m): if $l == "" then $m else ($l + " : " + $m) end;
+def label_for($l; $leaf): if $l == "" then $leaf else pfx($l; $leaf) end;
+def check_simple($o; $l):
+  if ($o | type) != "object" then fail(pfx($l; "objet attendu"))
+  elif ($o | has("type") | not) then fail(pfx($l; "type : champ requis"))
+  elif ($o.type | type) != "string" then fail(pfx($l; "type : texte attendu"))
+  elif $o.type == "batch" then fail(pfx($l; "batch imbrique interdit"))
+  elif (["mkdir","move","delete","rmdir"] | index($o.type)) == null then
+    fail(pfx($l; "type inconnu: " + ($o.type | tostring)))
+  elif $o.type == "mkdir" then
+    (check_keys($o; ["type","path"]; label_for($l; "mkdir"))
+     | check_path($o.path; label_for($l; "path"))
+     | true)
+  elif $o.type == "move" then
+    (check_keys($o; ["type","from","to"]; label_for($l; "move"))
+     | check_path($o.from; label_for($l; "from"))
+     | check_path($o.to; label_for($l; "to"))
+     | true)
+  elif $o.type == "delete" then
+    (check_keys($o; ["type","path"]; label_for($l; "delete"))
+     | check_path($o.path; label_for($l; "path"))
+     | true)
+  else
+    (check_keys($o; ["type","path"]; label_for($l; "rmdir"))
+     | check_path($o.path; label_for($l; "path"))
+     | true)
+  end;
+. as $r
+| if ($r | type) != "object" then fail("demande : objet attendu")
   elif ($r | has("type") | not) then fail("type : champ requis")
   elif ($r.type | type) != "string" then fail("type : texte attendu")
-  elif (["mkdir","move","delete","rmdir"] | index($r.type)) == null then
+  elif (["mkdir","move","delete","rmdir","batch"] | index($r.type)) == null then
     fail("type inconnu: " + $r.type)
-  else $r.type end;
-. as $r
-| (check_type($r)) as $type
-| if $type == "mkdir" then
-    (check_keys($r; ["type","path"]; "mkdir") | check_path($r.path; "path") | true)
-  elif $type == "move" then
-    (check_keys($r; ["type","from","to"]; "move")
-     | check_path($r.from; "from")
-     | check_path($r.to; "to")
-     | true)
-  elif $type == "delete" then
-    (check_keys($r; ["type","path"]; "delete") | check_path($r.path; "path") | true)
+  elif $r.type == "batch" then
+    (check_keys($r; ["type","ops"]; "batch")
+     | if ($r.ops | type) != "array" then fail("batch.ops : liste attendue")
+       elif (($r.ops | length) < 1) or (($r.ops | length) > 50) then
+         fail("batch.ops : 1 a 50 operations attendues")
+       else
+         ($r.ops | to_entries | map(
+           .key as $i | .value as $op
+           | ($op | type) as $t
+           | if $t != "object" then
+               fail("batch.ops[" + (($i + 1) | tostring) + "] : objet attendu")
+             else
+               check_simple($op; "batch.ops[" + (($i + 1) | tostring) + "]")
+             end
+         ) | length)
+         | if . != ($r.ops | length) then fail("batch.ops : validation interne") else true end
+       end)
   else
-    (check_keys($r; ["type","path"]; "rmdir") | check_path($r.path; "path") | true)
+    check_simple($r; "")
   end
-| [$type, "ok"] | join("\n")
+| [$r.type, "ok"] | join("\n")
 JQ
 )
 
@@ -155,6 +193,7 @@ case "$type" in
   move) ;;
   delete) ;;
   rmdir) ;;
+  batch) ;;
   *) die "type invalide: $type" ;;
 esac
 

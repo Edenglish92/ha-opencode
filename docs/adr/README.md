@@ -131,3 +131,4 @@ Four digits, assigned at creation, never reused. No file is deleted.
 | [0093](0093-portal-download-selection.md) | Family portal: download the selected files as a ZIP archive | accepted | 2026-12-26 |
 | [0094](0094-atelier-files-organize.md) | Atelier: file organisation in account folders and portal relative paths | accepted | 2026-12-26 |
 | [0095](0095-atelier-usage-series-budget.md) | Atelier admin: bounded parallel usage series and raised budget (amends ADR-0091) | accepted | 2026-12-26 |
+| [0096](0096-portal-folders-and-atelier-batch.md) | Family portal: navigable folders; Atelier: `batch` file operations and 90-step budget | accepted | 2026-12-26 |
