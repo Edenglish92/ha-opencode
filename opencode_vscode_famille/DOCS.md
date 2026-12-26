@@ -951,27 +951,32 @@ allowed in shell (never `magick`, `convert`, `identify`, `python3`, `ls`,
 suffix, no identical retry after an error or refusal, always finish with a
 text answer (even short), and one image read is usually enough. A dedicated
 section « Ranger, déplacer, supprimer » (`:191`) documents the file
-organisation wrapper: exact schemas and examples (including `batch`), the
+organisation wrapper: exact schemas and examples (including `batch` and
+`rmdir` with `recursive:true`), the optional strict boolean `recursive` on
+`rmdir` (default `false`; unknown fields refused),
+`{"type":"rmdir","path":"exposes/abeilles","recursive":true}`, the
 `batch` schema (`{"type":"batch","ops":[…]}` 1 to 50 simple operations, no
 nested batch), grouped usage advice (all `mkdir` then all `move` in one or two
 batches, order respected, read `OK`/`ERR` lines and retry only failures),
 4-segment and 240-character
-limits, naming rules (no hidden segment, no segment containing `..`, no final
-`upload-*`), `mkdir` before a move when the destination folder is missing,
+limits, naming rules (no hidden segment, no segment containing `..`, no
+`upload-*` segment at any level), `mkdir` before a move when the destination folder is missing,
 destination checked by `lstat` before `renameSync` (race window assumed
 without `RENAME_NOREPLACE`: the portal writes and deletes in this folder, but
 no concurrent writer can create a valid destination, `upload-*` names being
-refused as destination), preserved file extension, no
-recursive deletion, a `jq` refusal left in place while a Node execution
+refused as destination), preserved file extension, the recursive-`rmdir`
+warning (suppression définitive de tout le contenu, uniquement sur demande
+explicite de l'utilisateur, jamais `upload-*` ni fichiers cachés, préflight
+complet et plafonds), a `jq` refusal left in place while a Node execution
 refusal consumes the request, move/delete only on an explicit user request
 or to reorganise files created in the same exchange, announce each deletion,
 inspect with `glob`/`read` first and finish by listing relative paths. Inline
 Markdown images stay limited to root files `/api/me/files/<nom>`; a nested
 file uses the segment-encoded gallery/download URL
 `/api/me/files/dossier/image-web.png` (`:191`).
-`scripts/check-writer-agents.sh:1386-1387,1504-1522` asserts `steps == 90`
+`scripts/check-writer-agents.sh:1386-1387,1504-1531` asserts `steps == 90`
 and the key substrings of those sections in the prompt (including the image placement
-clauses and batch prompt at `:1504-1522`, ADR-0086, the style section at `:1447-1473`, the heading layout
+clauses, batch prompt and recursive `rmdir` clauses at `:1504-1531`, ADR-0086, the style section at `:1447-1473`, the heading layout
 checks at `:1474-1482` — `\n\n## Style de la réponse\n\n`, clean separation
 before `## Protocole`, no glued heading and no triple blank line — and the
 scope coherence checks at `:1483-1503` asserting inside the extracted
@@ -1286,38 +1291,44 @@ at `:1214-1217`). CSP is unchanged, with
 
 - **Request**: `/etc/atelier-files.sh` (no argument) organises files and
   folders inside the direct session directory `/data/atelier/<compte>`
-  (`opencode_vscode/atelier-files.sh:1-36,158-169`); any other cwd, argument,
+  (`opencode_vscode/atelier-files.sh:1-36,170-181`); any other cwd, argument,
   missing/symlink/over-size request, invalid JSON, unknown field or invalid
-  path refused by `jq` leaves the request in place (`:149-152,171-185`). It pins
+  path refused by `jq` leaves the request in place (`:161-164,183-197`). It pins
   `#!/bin/bash -p`, frees `PATH`, drops exported environment/functions,
-  sets `umask 077` and `HOME=/data/home` (`:37-56`), validates with `jq`
-  (`:64-147,182-185`), then moves the request to a private temporary and
-  consumes it before calling Node (`:210-217`). A Node execution refusal
+  sets `umask 077` and `HOME=/data/home` (`:45-65`), validates with `jq`
+  (`:72-157,194-197`), then moves the request to a private temporary and
+  consumes it before calling Node (`:222-230`). A Node execution refusal
   (existing target, non-empty folder, symlink, extension…) also consumes the
-  request, so a new request is required before retrying (`:10-14,210-217`).
-  Errors are prefixed `[atelier-files]` on stderr with code 1 (`:149-152,217-219`). Accepted
+  request, so a new request is required before retrying (`:10-14,222-230`).
+  Errors are prefixed `[atelier-files]` on stderr with code 1 (`:161-164,230-232`). Accepted
   request (≤ 65 536 bytes, one simple operation or a `batch` of 1 to 50
   simple operations, unknown fields refused and no nested `batch`):
   `{"type":"mkdir","path":"exposes/abeilles"}`,
   `{"type":"move","from":"presentation.pptx","to":"exposes/abeilles.pptx"}`,
   `{"type":"delete","path":"exposes/vieux-brouillon.png"}`,
-  `{"type":"rmdir","path":"exposes/vide"}` and
-  `{"type":"batch","ops":[…]}` (`:94-145,191-198`). A single invalid
-  operation rejects the whole request before anything executes and leaves the
-  request in place. Paths: relative, 1–4
-  segments, each `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` anchored strictly with
-  `\A…\z` in `jq` (a trailing newline is refused like Node), ≤ 240
-  characters, no hidden segment, no segment containing `..`, no final
-  `upload-*` component (`:71-90`).
+  `{"type":"rmdir","path":"exposes/vide"}`,
+  `{"type":"rmdir","path":"exposes/abeilles","recursive":true}` and
+  `{"type":"batch","ops":[…]}` (`:102-157,203-210`). `rmdir` accepts an
+  optional strict boolean `recursive` (default `false`; non-boolean and
+  unknown fields refused by `jq` and Node: `:123-129`,
+  `opencode_vscode/atelier-files.mjs:125-161`). A single invalid operation
+  rejects the whole request before anything executes and leaves the request in
+  place. Paths: relative, 1–4 segments, each
+  `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` anchored strictly with `\A…\z` in `jq`
+  (a trailing newline is refused like Node), ≤ 240 characters, no hidden
+  segment, no segment containing `..`, no `upload-*` segment at any level
+  (validation refuses `upload-x/...` for every operation, move source/target
+  and batch included; each segment is checked, not only the last one;
+  `atelier-files.sh:79-99`, `atelier-files.mjs:113-121`).
 - **Operations and containment**: `/etc/atelier-files.mjs` re-validates the
-  request (`opencode_vscode/atelier-files.mjs:118-158`), opens the real session
+  request (`opencode_vscode/atelier-files.mjs:125-161,163-180`), opens the real session
   root with `O_DIRECTORY|O_NOFOLLOW` and verifies it through `/proc/self/fd`
-  (`:253-267`), opens each intermediate folder through
+  (`:275-289`), opens each intermediate folder through
   `/proc/self/fd/<parent>/<segment>` with `O_RDONLY|O_DIRECTORY|O_NOFOLLOW`
-  and `fstat` (`:274-324`) and acts on the final component via
-  `/proc/self/fd/<parentfd>/<base>` (`:349-509`), closing every descriptor in
+  and `fstat` (`:296-346`) and acts on the final component via
+  `/proc/self/fd/<parentfd>/<base>` (`:371-671`), closing every descriptor in
   `finally`. `mkdir` creates missing parents and fails when the final target
-  exists (file, folder or link) (`:349-371`); `move` moves/renames a regular
+  exists (file, folder or link) (`:371-393`); `move` moves/renames a regular
   file or a real folder, requires the destination parent to exist, checks the
   destination with `lstat` then renames with `renameSync` (race window
   assumed without `RENAME_NOREPLACE`: the portal does write and delete in
@@ -1326,25 +1337,40 @@ at `:1214-1217`). CSP is unchanged, with
   destination), refuses an existing destination at that check, symlink
   source/target, source = destination, a folder moved into itself or a
   descendant, and a file whose extension changes (case-insensitive
-  comparison) (`:378-436`); `delete` removes one regular file only
-  (`:438-463`); `rmdir` reads the directory and removes it only when empty,
-  never recursively, never the account root, a symlink, a hidden name or
-  `upload-*` (`:465-509`). stdout prints the absolute affected path, one line
-  for a simple operation (`:511-585`); a `batch` runs every pre-validated
-  operation in order with the same containment, continues after an execution
-  error, prints `OK <n> <absolute path>` or `ERR <n> <message>` per operation
-  then `BATCH: <ok> ok, <erreurs> erreur(s)` and exits 0 only if all succeed
-  (`:520-563`); `countOpenFds` (`:237-243`) verifies `/proc/self/fd` before
+  comparison) (`:400-458`); `delete` removes one regular file only
+  (`:460-485`); `rmdir` without `recursive` (or with `recursive:false`) reads
+  the directory and removes it only when empty, never recursively, never the
+  account root, a symlink, a hidden name or `upload-*`; with `recursive:true`
+  validation refuses any `upload-*` segment at any level for every operation
+  (`mkdir`, `move` source/target, `delete`, `rmdir`, `batch`); root
+  `upload-*.ext` attachments stay valid in the account but are never touched
+  by the agent (`opRmdir` keeps the same target refusal as defence in depth,
+  `:651-653`). For `recursive:true`, `rmdir` runs the complete
+  preflight `scanFolderTree`, `:495-575`, before any deletion: bounded
+  `opendirSync`/`readSync`, one `lstat` per entry, descriptor reopen with
+  `O_DIRECTORY|O_NOFOLLOW`/`fstat`/`readlink`, refusing a symlink, an
+  unexpected type, a hidden or `upload-*` name at any level, more than
+  `MAX_FOLDER_DELETE_ENTRIES = 2000` entries or more than
+  `MAX_FOLDER_DELETE_DEPTH = 16` segments (`:73-74`) with nothing deleted;
+  then `deleteFolderTree` (`:580-607`) unlinks files and `rmdir`s sub-folders
+  post-order through `/proc/self/fd/<dirfd>/<name>` before removing the target
+  via `/proc/self/fd/<parentfd>/<base>` (`:609-671`). stdout prints the
+  absolute affected path, one line for a simple operation (`:673-680`); a
+  `batch` runs every pre-validated operation in order with the same
+  containment, continues after an execution error, prints
+  `OK <n> <absolute path>` or `ERR <n> <message>` per operation then
+  `BATCH: <ok> ok, <erreurs> erreur(s)` and exits 0 only if all succeed
+  (`:682-725`); `countOpenFds` (`:259-265`) verifies `/proc/self/fd` before
   the lot, after each operation and at the end and fails on any descriptor
-  growth. A symlink at an intermediate or final component is refused,
-  so nothing leaves `/data/atelier/<compte>` (`:274-509`), including `..`
-  segments refused by both validators (`atelier-files.sh:94-145`,
-  `atelier-files.mjs:93-158`).
+  growth (recursive `rmdir` included). A symlink at an intermediate or final
+  component is refused, so nothing leaves `/data/atelier/<compte>`
+  (`:275-671`), including `..` segments refused by both validators
+  (`atelier-files.sh:102-157`, `atelier-files.mjs:125-161,163-180`).
   `Dockerfile` copies both files into `/etc`
   (`opencode_vscode/Dockerfile:174-175`), checks the `.mjs` with
   `node --check` (`:181`) and makes the `.sh` executable (`:190`);
-  `scripts/test-atelier-files.sh` covers the wrapper, parity, batch and real
-  operations/confinement (`:159-601`).
+  `scripts/test-atelier-files.sh` covers the wrapper, parity, batch,
+  recursive `rmdir` and real operations/confinement (`:1-770`).
 
 ## Gallery and files
 
@@ -1377,7 +1403,7 @@ at `:1214-1217`). CSP is unchanged, with
   two `change` events and keeps a `loaded` flag so a change before the
   initial fetch completes leaves « Chargement… » and nothing misleading; once
   loaded, the current select values are applied
-  (`app.js:1112-1771`). Status text (`galleryStatusText`, `app.js:453-465`) is
+  (`app.js:1270-2036`). Status text (`galleryStatusText`, `app.js:453-465`) is
   `N fichier(s).` when everything is shown (including a sort-only change),
   `n fichier(s) affiché(s) sur N.` only while the Type filter is active,
   `Aucun fichier.` for an empty complete list and
@@ -1506,24 +1532,24 @@ at `:1214-1217`). CSP is unchanged, with
   admin listing.
 - **Navigable folders in the gallery and admin files (0.28.0, ADR-0096)**:
   `listAccountFiles` returns `{files, folders}`
-  (`family-portal.mjs:4147-4256`): folders are real relative paths of 1–4
+  (`family-portal.mjs:4466-4576`): folders are real relative paths of 1–4
   valid segments (empty included, hidden/symlink excluded, a 4-segment folder
   listed but not traversed, deeper ignored), sorted, with
-  `MAX_LISTED_FOLDERS = 200` (`:107`, option `:3058`) stopping the walk; APIs
+  `MAX_LISTED_FOLDERS = 200` (`:107`, option `:3088`) stopping the walk; APIs
   `GET /api/me/files` and `/api/admin/files/<compte>` expose `folders`
-  (`:4532-4542,4609-4632`). `renderFilesPage` and `renderAdminFilesPage`
+  (`:4851-4861,4928-4968`). `renderFilesPage` and `renderAdminFilesPage`
   receive folders and render `<nav class="folder-breadcrumb">`,
   `ul.folders` and escaped `li.folder > button.folder-open[data-path]` entries
-  with recursive counters (`:1889-1938,1940-2019,2181-2276`). Client helpers
-  (`opencode_vscode/family-portal/app.js:467-627`) build folders and
+  with recursive counters (`:1896-1941,1948-2038,2200-2306`). Client helpers
+  (`opencode_vscode/family-portal/app.js:467-629`) build folders and
   breadcrumbs with `createElement`/`textContent` (click and Enter/Space,
   `aria-label="Ouvrir le dossier …"`, `0 fichier`); Ma galerie
-  (`initGallery`, `:1112-1771`) navigates an in-memory `currentPath`, applies
+  (`initGallery`, `:1266-2032`) navigates an in-memory `currentPath`, applies
   Type/Sort to the current view with folders kept visible, limits select-all
   to current visible files, clears selection on folder change, shows
   `Aucun fichier listé dans ce dossier.` for an empty folder, bounds the viewer to current
   visible files, keeps relative ZIP/delete payloads and reloads in the
-  current folder; admin (`initAdminFiles`, `:1773-2337`) keeps an independent
+  current folder; admin (`initAdminFiles`, `:2034-2806`) keeps an independent
   path and breadcrumb per account, clears only the navigating account's
   selection on folder change (a Type or Sort change clears the whole
   selection as before ADR-0069), keeps multi-account selection across folder
@@ -1531,8 +1557,56 @@ at `:1214-1217`). CSP is unchanged, with
   rows are rendered `hidden` initially so the server markup matches the root
   view, and empty states are adapted to the current view. CSS adds
   `.folders`/`.folder-open`/breadcrumb
-  styles and 44 px mobile targets (`opencode_vscode/family-portal/app.css:1879-1994,2780-2827`);
-  tests `scripts/test-family-portal.mjs:18603-19269`.
+  styles and 44 px mobile targets (`opencode_vscode/family-portal/app.css:1890-2019,2787-2865`);
+  tests `scripts/test-family-portal.mjs:18647-19313`.
+- **Confirmed recursive folder deletion in `Ma galerie` and `Fichiers des
+  comptes` (0.29.0, ADR-0097, amending ADR-0094/0096)**: the 0.28 limitation
+  “folder actions remain only on files / aucune action sur un dossier” is
+  replaced. New routes `POST /api/me/folders/delete` (`{path}`,
+  `handleMeFoldersDelete`, `family-portal.mjs:5135-5161`) and
+  `POST /api/admin/folders/delete` (`{account, path}`,
+  `handleAdminFoldersDelete`, `:5166-5205`) reuse the deletion controls
+  (401/403 Origin+CSRF, `MAX_API_BYTES`, 405 other methods, 400 invalid
+  body/path, 404 missing folder) and log `folder_delete` /
+  `admin_folder_delete` with result only, no path or content. `isValidFolderPath`
+  (`:3854-3864`) accepts 1–4 valid segments without a final extension and
+  refuses any `upload-*` segment. `deleteAccountFolder` (`:4265-4361`) opens
+  the target by descriptor and runs a complete preflight before any
+  deletion (`scanFolderForDeletion`, `:4107-4203`; bounded
+  `opendirSync`/`readSync`, one `lstat` per entry, descriptor reopen with
+  `O_DIRECTORY|O_NOFOLLOW`, `fstat`/`readlink`, all descriptors closed in
+  `finally`): a symlink, unexpected type, hidden or `upload-*` name at any
+  level, more than `MAX_FOLDER_DELETE_ENTRIES = 2000` entries or more than
+  `MAX_FOLDER_DELETE_DEPTH = 16` segments (`:111-112`, options `:3093-3099`)
+  refuses the whole folder with nothing deleted (`Dossier refuse (…)`,
+  `Dossier trop volumineux à supprimer.`, `Dossier trop profond à supprimer.`);
+  post-order deletion (`executeFolderDeletion`, `:4210-4257`) removes files
+  and sub-folders through `/proc/self/fd` and returns
+  `{ok:true, deletedFiles, deletedFolders}` (target included). Both pages
+  render `.folder-delete` (`renderFolderItem`, `:1930-1941`; client
+  `opencode_vscode/family-portal/app.js:535-600`) with trash icon,
+  `aria-label`/`title` `Supprimer le dossier <chemin>`, `data-path` (and
+  `data-account` admin), plus dedicated modals `#gallery-folder-delete-dialog`
+  and `#admin-files-folder-delete-dialog` (`family-portal.mjs:2006-2016,2293-2303`):
+  `createFolderDeleteDialog`/`folderDeleteMessage` (`app.js:524-533,984-1105`)
+  keep the dialog contract (`role=dialog`, `aria-modal`,
+  `aria-labelledby`/`aria-describedby`, `inert` background, Tab trap,
+  Escape/backdrop/Cancel, focus on Cancel and restoration, all
+  `textContent`) and show the path, recursive listed-file count when > 0 and
+  « Le dossier et tout son contenu seront supprimés définitivement. ».
+  `renderGallery` creates a single `.file-meta` per card (`app.js:793`).
+  Confirmation sends `POST` JSON with `X-CSRF-Token`/`Accept`; 401 redirects
+  to `/login`, HTTP/network errors go to `#gallery-error` /
+  `#admin-files-error`, success sets `Dossier supprimé.` in
+  `#gallery-action-status`/`#admin-files-action-status`, reloads the gallery
+  list in the current folder (admin removes the account's folder and prefix
+  files from the DOM, keeps other accounts and unrelated selection, updates
+  counters/empty states and selection) and moves focus
+  (`app.js:1572-1576,1698-1735,1895-1955,2217-2315,2616-2692`). CSS adds
+  `.folder` (`1890-1896`) and `.folder-delete` with focus-visible outline and 44 px mobile targets
+  (`app.css:1923-1945,2815,2844`); no dependency, CSP unchanged, no
+  `innerHTML`, no persistent state. Tests `scripts/test-family-portal.mjs:19319-20188`
+  (six new tests, suite 163 green).
 - **Server-side deletion routes (0.14.6)**: `POST /api/me/files/delete`
   (`handleMeFilesDelete`, `family-portal.mjs:4620-4647`, routed
   at `family-portal.mjs:7379-7386` before the GET `/api/me/files/` download route) requires an
@@ -2002,7 +2076,7 @@ mobile browser allows installing it as "Atelier Famille".
 | A message is refused with `409` | A turn is already running for this account (same or another thread); wait for it to end (`family-portal.mjs:5889-5935`). |
 | Thread deletion or admin disable refused with `409` | A turn is active for that thread/account; retry after the turn ends (`family-portal.mjs:6113-6119,6361-6374`). In a batch, the busy thread is reported per entry in `errors` while the other valid threads are still hidden (`:6170-6226`). |
 | Member cannot download a file | Only `.pptx`, `.png`, `.svg`, `.html`, `.jpg`, `.jpeg`, `.webp`, `.gif` regular files in its own `/data/atelier/<compte>` (up to 4 path segments, no hidden segment, no segment containing `..`, no symlink; listing capped at 500 files / 2000 entries) are listed; uploaded `.txt/.md/.csv` are for the agent, not the gallery (`family-portal.mjs:171-180,3683-3713,4032-4148`). |
-| Agent cannot organise a file or folder | Check the `.atelier-files-request.json` path and wrapper stderr (`[atelier-files]`): paths are relative, 1–4 segments, no hidden segment, no segment containing `..`, no final `upload-*`; `move` checks an existing destination before renaming (race window assumed without `RENAME_NOREPLACE`: the portal writes and deletes in this folder, but no concurrent writer can create a valid destination, `upload-*` names being refused as destination) and refuses an extension change, `delete` refuses folders/symlinks and `rmdir` a non-empty folder; a `jq` refusal leaves the request in place while an execution refusal consumes it (`opencode_vscode/atelier-files.sh:16-36,94-145`, `opencode_vscode/atelier-files.mjs:118-158,349-509`). |
+| Agent cannot organise a file or folder | Check the `.atelier-files-request.json` path and wrapper stderr (`[atelier-files]`): paths are relative, 1–4 segments, no hidden segment, no segment containing `..`, no `upload-*` segment at any level (root included; every operation, `move` source/target and `batch` refused); `move` checks an existing destination before renaming (race window assumed without `RENAME_NOREPLACE`: the portal writes and deletes in this folder, but no concurrent writer can create a valid destination, `upload-*` names being refused as destination) and refuses an extension change, `delete` refuses folders/symlinks and `rmdir` a non-empty folder unless `recursive:true` (strict boolean, explicit user request, full preflight, no symlink/hidden/`upload-*` at any level, entry/depth caps, post-order deletion); a `jq` refusal leaves the request in place while an execution refusal consumes it (`opencode_vscode/atelier-files.sh:16-36,102-157`, `opencode_vscode/atelier-files.mjs:125-161,163-180,460-671`). |
 | Attachment refused (`413`, `415`, `409`, `429`) | Check size (5 Mio max), extension and real content (PNG/JPEG/WEBP/GIF magic bytes or UTF-8 text, no SVG/HTML/PDF/Office/archive), account quota (100 `upload-*` files or 100 Mio) and whether another upload is already in flight for the same account (`family-portal.mjs:111-115,278-366,5979-6095`). |
 | Upload times out | A body that stops arriving is closed after 15 s (`UPLOAD_BODY_TIMEOUT_MS`, `family-portal.mjs:115,2664-2736`); the account upload slot is released in `finally`. |
 | Agent cannot create or search | Check its request JSON in the session directory and the wrapper error on stderr (`atelier-create.sh:354-390`, `atelier-web.sh:144-147`). |

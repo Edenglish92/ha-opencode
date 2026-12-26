@@ -1508,6 +1508,13 @@ if [ "$fail" -eq 0 ]; then
     and (.system | contains("{\"type\":\"move\",\"from\":\"presentation.pptx\",\"to\":\"exposes/abeilles.pptx\"}"))
     and (.system | contains("{\"type\":\"delete\",\"path\":\"exposes/vieux-brouillon.png\"}"))
     and (.system | contains("{\"type\":\"rmdir\",\"path\":\"exposes/vide\"}"))
+    and (.system | contains("{\"type\":\"rmdir\",\"path\":\"exposes/abeilles\",\"recursive\":true}"))
+    and (.system | contains("`rmdir` accepte le champ optionnel booléen strict `recursive`"))
+    and (.system | contains("**demande explicite**"))
+    and (.system | contains("préflight complet avant toute suppression"))
+    and (.system | contains("`recursive` (défaut `false`)"))
+    and (.system | contains("sans aucun segment `upload-*`"))
+    and (.system | contains("tout segment `upload-*` (racine incluse)"))
     and (.system | contains("{\"type\":\"batch\",\"ops\":["))
     and (.system | contains("1 à 50 opérations"))
     and (.system | contains("BATCH: <ok> ok, <erreurs> erreur(s)"))
@@ -1518,6 +1525,8 @@ if [ "$fail" -eq 0 ]; then
     and (.system | contains("upload-*"))
     and (.system | contains("suppression récursive"))
     and (.system | contains("demande explicite"))
+    and (.system | contains("définitivement tout son contenu"))
+    and (.system | contains("Jamais `upload-*` ni fichiers cachés"))
     and (.system | contains("chemins **relatifs**"))' "$atelier" >/dev/null \
     || err "atelier: consignes Ranger, deplacer, supprimer (schemas, batch, profondeur, upload-*, demande explicite, chemins relatifs) incompletes"
   jq -e '.permissions[0] == {"action":"*","resource":"*","effect":"deny"}' "$atelier" >/dev/null \

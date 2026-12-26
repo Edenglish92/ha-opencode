@@ -105,6 +105,11 @@ const MAX_FILE_PATH_CHARS = 240;
 export const MAX_LISTED_FILES = 500;
 export const MAX_LIST_ENTRIES_VISITED = 2000;
 export const MAX_LISTED_FOLDERS = 200;
+// Plafonds de la suppression recursive d'un dossier (ADR-0097) : le preflight
+// refuse le dossier entier si plus d'entrees ou une profondeur superieure est
+// rencontree, avant toute suppression.
+export const MAX_FOLDER_DELETE_ENTRIES = 2000;
+export const MAX_FOLDER_DELETE_DEPTH = 16;
 const MAX_FORM_BYTES = 8 * 1024;
 const MAX_API_BYTES = 64 * 1024;
 const PRE_MFA_TTL_MS = 10 * 60 * 1000;
@@ -1929,7 +1934,10 @@ function renderFolderItem(folder, files, account, hidden = false) {
   const hiddenAttr = hidden ? ' hidden' : '';
   return `<li class="folder"${accountAttr} data-path="${pathAttr}"${hiddenAttr}><button type="button" class="folder-open"${accountAttr} data-path="${pathAttr}" aria-label="Ouvrir le dossier ${pathAttr}"><span class="folder-icon" aria-hidden="true">📁</span><span class="folder-name">${escapeHtml(
     folderBaseName(folder),
-  )}</span><span class="folder-count">${escapeHtml(count)}</span></button></li>`;
+  )}</span><span class="folder-count">${escapeHtml(count)}</span></button><button type="button" class="folder-delete"${accountAttr} data-path="${pathAttr}" aria-label="Supprimer le dossier ${pathAttr}" title="Supprimer le dossier ${pathAttr}">${svgIcon(
+    'trash',
+    16,
+  )}</button></li>`;
 }
 
 function renderBreadcrumbNav(attrs, id = '') {
@@ -1992,6 +2000,17 @@ ${renderBreadcrumbNav('', 'gallery-breadcrumb')}
 <div class="modal-actions">
 <button type="button" id="gallery-delete-cancel" class="ghost">Annuler</button>
 <button type="button" id="gallery-delete-confirm" class="danger">Supprimer</button>
+</div>
+</div>
+</div>
+<div id="gallery-folder-delete-dialog" class="modal" role="dialog" aria-modal="true" aria-labelledby="gallery-folder-delete-title" aria-describedby="gallery-folder-delete-text" hidden>
+<div id="gallery-folder-delete-backdrop" class="modal-backdrop"></div>
+<div class="modal-panel">
+<h3 id="gallery-folder-delete-title">Supprimer le dossier ?</h3>
+<p id="gallery-folder-delete-text" class="muted modal-text"></p>
+<div class="modal-actions">
+<button type="button" id="gallery-folder-delete-cancel" class="ghost">Annuler</button>
+<button type="button" id="gallery-folder-delete-confirm" class="danger">Supprimer</button>
 </div>
 </div>
 </div>
@@ -2268,6 +2287,17 @@ ${sections || '<p class="muted">Aucun compte.</p>'}
 <div class="modal-actions">
 <button type="button" id="admin-files-delete-cancel" class="ghost">Annuler</button>
 <button type="button" id="admin-files-delete-confirm" class="danger">Supprimer</button>
+</div>
+</div>
+</div>
+<div id="admin-files-folder-delete-dialog" class="modal" role="dialog" aria-modal="true" aria-labelledby="admin-files-folder-delete-title" aria-describedby="admin-files-folder-delete-text" hidden>
+<div id="admin-files-folder-delete-backdrop" class="modal-backdrop"></div>
+<div class="modal-panel">
+<h3 id="admin-files-folder-delete-title">Supprimer le dossier ?</h3>
+<p id="admin-files-folder-delete-text" class="muted modal-text"></p>
+<div class="modal-actions">
+<button type="button" id="admin-files-folder-delete-cancel" class="ghost">Annuler</button>
+<button type="button" id="admin-files-folder-delete-confirm" class="danger">Supprimer</button>
 </div>
 </div>
 </div>
@@ -3060,6 +3090,14 @@ export function createPortal(options = {}) {
     options.maxListEntriesVisited,
     MAX_LIST_ENTRIES_VISITED,
   );
+  const maxFolderDeleteEntries = isPositiveInt(
+    options.maxFolderDeleteEntries,
+    MAX_FOLDER_DELETE_ENTRIES,
+  );
+  const maxFolderDeleteDepth = isPositiveInt(
+    options.maxFolderDeleteDepth,
+    MAX_FOLDER_DELETE_DEPTH,
+  );
   const qrencodeCommand =
     typeof options.qrencodeCommand === 'string' && options.qrencodeCommand
       ? options.qrencodeCommand
@@ -3810,6 +3848,21 @@ export function createPortal(options = {}) {
     return ALLOWED_FILE_EXTS.has(path.extname(segments[segments.length - 1]).toLowerCase());
   }
 
+  // Chemin relatif d'un dossier de la galerie : 1 a 4 segments conformes aux
+  // regles d'un segment, sans exigence d'extension finale, longueur bornee.
+  // Un segment upload-* est refuse (pieces jointes protegees, ADR-0097).
+  function isValidFolderPath(name) {
+    if (typeof name !== 'string' || name.length === 0) return false;
+    if (charCount(name) > MAX_FILE_PATH_CHARS) return false;
+    const segments = name.split('/');
+    if (segments.length < 1 || segments.length > MAX_FILE_SEGMENTS) return false;
+    for (const segment of segments) {
+      if (!isValidPathSegment(segment)) return false;
+      if (segment.startsWith('upload-')) return false;
+    }
+    return true;
+  }
+
   // Resolution en lecture : le dossier du compte est un vrai dossier sous la
   // racine reelle de l'atelier (aucun symlink sur le chemin du compte).
   function resolveAccountDirRead(username) {
@@ -4037,6 +4090,272 @@ export function createPortal(options = {}) {
       }
       return { ok: true };
     } finally {
+      closeFdsQuiet(parent.fds);
+    }
+  }
+
+  // Scan preflight complet d'un sous-arbre de dossier avant suppression
+  // recursive (ADR-0097). Parcourt chaque dossier par son descripteur
+  // (opendirSync sur /proc/self/fd/<fd>, readSync borne par entree) et
+  // inspecte chaque entree par lstat via /proc/self/fd/<fd>/<nom> ; sous-
+  // dossiers rouverts par descripteur (O_DIRECTORY|O_NOFOLLOW, fstat,
+  // readlink). Refuse en echec ferme : lien symbolique, type ni regulier ni
+  // dossier, nom cache ou upload-* a n'importe quel niveau, plus de
+  // maxEntries entrees, plus de maxDepth segments depuis la racine du compte.
+  // Retourne un arbre { files: [nom], dirs: [{ name, node }] } ; aucun fd
+  // n'est conserve entre deux dossiers.
+  function scanFolderForDeletion(rootFd, rootPath, startDepth, maxEntries, maxDepth) {
+    const dirFlags =
+      fs.constants.O_RDONLY |
+      (fs.constants.O_DIRECTORY || 0) |
+      (fs.constants.O_NOFOLLOW || 0) |
+      (fs.constants.O_NONBLOCK || 0);
+    const state = { entries: 0 };
+    const scan = (dirFd, dirPath, depth) => {
+      const node = { files: [], dirs: [] };
+      let handle = null;
+      try {
+        try {
+          handle = fs.opendirSync(`/proc/self/fd/${dirFd}`);
+        } catch {
+          return { ok: false, error: 'Dossier refuse (lecture impossible).' };
+        }
+        for (;;) {
+          let entry;
+          try {
+            entry = handle.readSync();
+          } catch {
+            return { ok: false, error: 'Dossier refuse (lecture impossible).' };
+          }
+          if (entry === null) break;
+          state.entries += 1;
+          if (state.entries > maxEntries) {
+            return { ok: false, error: 'Dossier trop volumineux à supprimer.' };
+          }
+          const name = entry.name;
+          if (typeof name !== 'string' || name.length === 0) continue;
+          if (name.startsWith('.') || name.startsWith('upload-')) {
+            return { ok: false, error: 'Dossier refuse (fichier protege).' };
+          }
+          const target = `/proc/self/fd/${dirFd}/${name}`;
+          let stats;
+          try {
+            stats = fs.lstatSync(target);
+          } catch {
+            return { ok: false, error: 'Dossier refuse (acces impossible).' };
+          }
+          if (stats.isSymbolicLink()) {
+            return { ok: false, error: 'Dossier refuse (lien symbolique).' };
+          }
+          if (stats.isDirectory()) {
+            if (depth + 1 > maxDepth) {
+              return { ok: false, error: 'Dossier trop profond à supprimer.' };
+            }
+            const expectedPath = path.join(dirPath, name);
+            let subFd = null;
+            try {
+              try {
+                subFd = fs.openSync(target, dirFlags);
+              } catch {
+                return { ok: false, error: 'Dossier refuse (dossier attendu).' };
+              }
+              let subStats;
+              let openedPath;
+              try {
+                subStats = fs.fstatSync(subFd);
+                openedPath = fs.readlinkSync(`/proc/self/fd/${subFd}`);
+              } catch {
+                return { ok: false, error: 'Dossier refuse.' };
+              }
+              if (!subStats.isDirectory() || openedPath !== expectedPath) {
+                return { ok: false, error: 'Dossier refuse.' };
+              }
+              const sub = scan(subFd, expectedPath, depth + 1);
+              if (!sub.ok) return sub;
+              node.dirs.push({ name, node: sub.node });
+            } finally {
+              if (subFd !== null) {
+                try {
+                  fs.closeSync(subFd);
+                } catch {
+                  /* ignore */
+                }
+              }
+            }
+          } else if (stats.isFile()) {
+            node.files.push(name);
+          } else {
+            return { ok: false, error: 'Dossier refuse (type de fichier inattendu).' };
+          }
+        }
+      } finally {
+        if (handle !== null) {
+          try {
+            handle.closeSync();
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+      return { ok: true, node };
+    };
+    return scan(rootFd, rootPath, startDepth);
+  }
+
+  // Suppression post-ordre a partir de l'arbre valide par le preflight :
+  // unlink des fichiers via /proc/self/fd/<dirfd>/<nom>, puis pour chaque
+  // sous-dossier ouverture par descripteur, suppression de son contenu et
+  // rmdir via /proc/self/fd/<dirfd>/<nom> en remontant. Tous les descripteurs
+  // sont fermes dans des finally.
+  function executeFolderDeletion(dirFd, node, counters) {
+    const dirFlags =
+      fs.constants.O_RDONLY |
+      (fs.constants.O_DIRECTORY || 0) |
+      (fs.constants.O_NOFOLLOW || 0) |
+      (fs.constants.O_NONBLOCK || 0);
+    for (const name of node.files) {
+      try {
+        fs.unlinkSync(`/proc/self/fd/${dirFd}/${name}`);
+      } catch {
+        return false;
+      }
+      counters.deletedFiles += 1;
+    }
+    for (const sub of node.dirs) {
+      let subFd = null;
+      try {
+        try {
+          subFd = fs.openSync(`/proc/self/fd/${dirFd}/${sub.name}`, dirFlags);
+        } catch {
+          return false;
+        }
+        let stats;
+        try {
+          stats = fs.fstatSync(subFd);
+        } catch {
+          return false;
+        }
+        if (!stats.isDirectory()) return false;
+        if (!executeFolderDeletion(subFd, sub.node, counters)) return false;
+      } finally {
+        if (subFd !== null) {
+          try {
+            fs.closeSync(subFd);
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+      try {
+        fs.rmdirSync(`/proc/self/fd/${dirFd}/${sub.name}`);
+      } catch {
+        return false;
+      }
+      counters.deletedFolders += 1;
+    }
+    return true;
+  }
+
+  // Supprime recursivement un dossier du compte apres preflight complet
+  // (aucune suppression si une entree est refusee), puis rmdir du dossier
+  // cible via /proc/self/fd/<parentfd>/<base>. Compteurs retournes :
+  // deletedFiles (fichiers supprimes) et deletedFolders (sous-dossiers et
+  // dossier cible). Un echec I/O en cours de suppression peut laisser un
+  // etat partiel (consequence documentee, ADR-0097).
+  function deleteAccountFolder(username, segments) {
+    if (!Array.isArray(segments) || segments.length < 1 || segments.length > MAX_FILE_SEGMENTS) {
+      return { ok: false, status: 400, error: 'Dossier invalide.' };
+    }
+    const rel = segments.join('/');
+    if (!isValidFolderPath(rel)) {
+      return { ok: false, status: 400, error: 'Dossier invalide.' };
+    }
+    const parent = openAccountParentDir(username, segments);
+    if (!parent.ok) {
+      if (parent.reason === 'account') {
+        return { ok: false, status: 404, error: 'Dossier du compte introuvable.' };
+      }
+      if (parent.reason === 'missing') {
+        return { ok: false, status: 404, error: 'Dossier introuvable.' };
+      }
+      return { ok: false, status: 400, error: 'Dossier refuse.' };
+    }
+    const target = `/proc/self/fd/${parent.parentFd}/${parent.base}`;
+    const dirFlags =
+      fs.constants.O_RDONLY |
+      (fs.constants.O_DIRECTORY || 0) |
+      (fs.constants.O_NOFOLLOW || 0) |
+      (fs.constants.O_NONBLOCK || 0);
+    let targetFd = null;
+    try {
+      let stats;
+      try {
+        stats = fs.lstatSync(target);
+      } catch {
+        return { ok: false, status: 404, error: 'Dossier introuvable.' };
+      }
+      if (stats.isSymbolicLink()) {
+        return { ok: false, status: 400, error: 'Dossier refuse (lien symbolique).' };
+      }
+      if (!stats.isDirectory()) {
+        return { ok: false, status: 400, error: 'Dossier refuse (dossier attendu).' };
+      }
+      try {
+        targetFd = fs.openSync(target, dirFlags);
+      } catch {
+        return { ok: false, status: 400, error: 'Dossier refuse.' };
+      }
+      let targetStats;
+      let openedPath;
+      try {
+        targetStats = fs.fstatSync(targetFd);
+        openedPath = fs.readlinkSync(`/proc/self/fd/${targetFd}`);
+      } catch {
+        return { ok: false, status: 400, error: 'Dossier refuse.' };
+      }
+      const expectedPath = path.join(parent.parentPath, parent.base);
+      if (!targetStats.isDirectory() || openedPath !== expectedPath) {
+        return { ok: false, status: 400, error: 'Dossier refuse.' };
+      }
+      const preflight = scanFolderForDeletion(
+        targetFd,
+        expectedPath,
+        segments.length,
+        maxFolderDeleteEntries,
+        maxFolderDeleteDepth,
+      );
+      if (!preflight.ok) {
+        return { ok: false, status: 400, error: preflight.error };
+      }
+      const counters = { deletedFiles: 0, deletedFolders: 0 };
+      if (!executeFolderDeletion(targetFd, preflight.node, counters)) {
+        return { ok: false, status: 500, error: 'Suppression impossible.' };
+      }
+      try {
+        fs.closeSync(targetFd);
+        targetFd = null;
+      } catch {
+        /* ignore */
+      }
+      try {
+        fs.rmdirSync(target);
+      } catch {
+        return { ok: false, status: 500, error: 'Suppression impossible.' };
+      }
+      counters.deletedFolders += 1;
+      return {
+        ok: true,
+        deletedFiles: counters.deletedFiles,
+        deletedFolders: counters.deletedFolders,
+      };
+    } finally {
+      if (targetFd !== null) {
+        try {
+          fs.closeSync(targetFd);
+        } catch {
+          /* ignore */
+        }
+      }
       closeFdsQuiet(parent.fds);
     }
   }
@@ -4807,6 +5126,82 @@ export function createPortal(options = {}) {
       }
     }
     sendJson(res, 200, { ok: true, deleted, errors });
+  }
+
+  // Suppression recursive d'un dossier (ADR-0097) : corps {path}. 401/403 par
+  // requireAuthApi/guardOriginAndCsrfJson, 400 sur corps ou chemin invalide
+  // ou refus de contenu, 404 dossier introuvable. Aucun chemin ni contenu
+  // dans auth.log.
+  async function handleMeFoldersDelete(req, res, sess, ip) {
+    const authed = requireAuthApi(sess, res);
+    if (!authed) return;
+    const raw = await readBody(req, MAX_API_BYTES);
+    const data = parseBodyData(raw, req.headers['content-type']);
+    if (!guardOriginAndCsrfJson(req, res, authed, data)) return;
+    const username = authed.account.username;
+    const validBody = data !== null && typeof data === 'object' && !Array.isArray(data);
+    const path = validBody && typeof data.path === 'string' ? data.path : null;
+    if (!validBody || path === null || !isValidFolderPath(path)) {
+      logAuth({ event: 'folder_delete', account: username, result: 'error', ip });
+      sendJson(res, 400, { ok: false, error: 'Dossier invalide.' });
+      return;
+    }
+    const outcome = deleteAccountFolder(username, path.split('/'));
+    if (!outcome.ok) {
+      logAuth({ event: 'folder_delete', account: username, result: 'error', ip });
+      sendJson(res, outcome.status || 400, { ok: false, error: outcome.error });
+      return;
+    }
+    logAuth({ event: 'folder_delete', account: username, result: 'ok', ip });
+    sendJson(res, 200, {
+      ok: true,
+      deletedFiles: outcome.deletedFiles,
+      deletedFolders: outcome.deletedFolders,
+    });
+  }
+
+  // Suppression recursive d'un dossier d'un compte par l'admin : corps
+  // {account, path}. Compte existant obligatoire, memes controles et memes
+  // protections que la route membre.
+  async function handleAdminFoldersDelete(req, res, sess, ip) {
+    const raw = await readBody(req, MAX_API_BYTES);
+    const data = parseBodyData(raw, req.headers['content-type']);
+    if (!guardOriginAndCsrfJson(req, res, sess, data)) return;
+    const actor = sess.account.username;
+    const validBody = data !== null && typeof data === 'object' && !Array.isArray(data);
+    const account = validBody && typeof data.account === 'string' ? data.account : null;
+    const path = validBody && typeof data.path === 'string' ? data.path : null;
+    const accountValid =
+      account !== null &&
+      isValidUsername(account) &&
+      Object.prototype.hasOwnProperty.call(accounts, account);
+    if (!validBody) {
+      logAuth({ event: 'admin_folder_delete', actor, account: '-', result: 'error', ip });
+      sendJson(res, 400, { ok: false, error: 'Dossier invalide.' });
+      return;
+    }
+    if (!accountValid) {
+      logAuth({ event: 'admin_folder_delete', actor, account: '-', result: 'error', ip });
+      sendJson(res, 400, { ok: false, error: 'Compte introuvable.' });
+      return;
+    }
+    if (path === null || !isValidFolderPath(path)) {
+      logAuth({ event: 'admin_folder_delete', actor, account, result: 'error', ip });
+      sendJson(res, 400, { ok: false, error: 'Dossier invalide.' });
+      return;
+    }
+    const outcome = deleteAccountFolder(account, path.split('/'));
+    if (!outcome.ok) {
+      logAuth({ event: 'admin_folder_delete', actor, account, result: 'error', ip });
+      sendJson(res, outcome.status || 400, { ok: false, error: outcome.error });
+      return;
+    }
+    logAuth({ event: 'admin_folder_delete', actor, account, result: 'ok', ip });
+    sendJson(res, 200, {
+      ok: true,
+      deletedFiles: outcome.deletedFiles,
+      deletedFolders: outcome.deletedFolders,
+    });
   }
 
   // Telechargement de la selection en archive ZIP (membre : son dossier ;
@@ -7378,6 +7773,14 @@ export function createPortal(options = {}) {
         await handleAdminFilesDownload(req, res, sess);
         return;
       }
+      if (pathname === '/api/admin/folders/delete') {
+        if (method !== 'POST') {
+          sendJson(res, 405, { ok: false, error: 'Méthode non autorisée.' });
+          return;
+        }
+        await handleAdminFoldersDelete(req, res, sess, ip);
+        return;
+      }
       if (pathname === '/api/admin/files' || pathname.startsWith('/api/admin/files/')) {
         if (method !== 'GET') {
           sendJson(res, 405, { ok: false, error: 'Méthode non autorisée.' });
@@ -7501,6 +7904,15 @@ export function createPortal(options = {}) {
         return;
       }
       await handleMeFilesDelete(req, res, sess, ip);
+      return;
+    }
+
+    if (pathname === '/api/me/folders/delete') {
+      if (method !== 'POST') {
+        sendJson(res, 405, { ok: false, error: 'Méthode non autorisée.' });
+        return;
+      }
+      await handleMeFoldersDelete(req, res, sess, ip);
       return;
     }
 

@@ -521,6 +521,17 @@
     return count + (count > 1 ? ' fichiers' : ' fichier');
   }
 
+  function folderDeleteMessage(path, count) {
+    var name = typeof path === 'string' ? path : '';
+    var files = typeof count === 'number' && isFinite(count) && count > 0 ? Math.floor(count) : 0;
+    var lines = ['Dossier : ' + name];
+    if (files > 0) {
+      lines.push(files + ' ' + (files > 1 ? 'fichiers listés' : 'fichier listé') + ' sous ce dossier.');
+    }
+    lines.push('Le dossier et tout son contenu seront supprimés définitivement.');
+    return lines.join('\n');
+  }
+
   function renderFolderList(container, folders, files, currentPath, opts) {
     if (!container) return;
     if (typeof container.replaceChildren === 'function') container.replaceChildren();
@@ -564,6 +575,26 @@
         });
       })(path);
       item.appendChild(button);
+      var deleteBtn = document.createElement('button');
+      deleteBtn.type = 'button';
+      deleteBtn.className = 'folder-delete';
+      deleteBtn.setAttribute('data-path', path);
+      if (options.account) deleteBtn.setAttribute('data-account', options.account);
+      deleteBtn.setAttribute('aria-label', 'Supprimer le dossier ' + path);
+      deleteBtn.setAttribute('title', 'Supprimer le dossier ' + path);
+      if (typeof document.createElementNS === 'function') {
+        deleteBtn.appendChild(svgIcon('trash', 16));
+      } else {
+        deleteBtn.textContent = 'Supprimer';
+      }
+      (function (target, button) {
+        button.addEventListener('click', function (event) {
+          if (event && typeof event.preventDefault === 'function') event.preventDefault();
+          if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
+          if (typeof options.onDelete === 'function') options.onDelete(target, button);
+        });
+      })(path, deleteBtn);
+      item.appendChild(deleteBtn);
       container.appendChild(item);
     }
   }
@@ -739,10 +770,6 @@
       });
       head.appendChild(icon);
       head.appendChild(link);
-
-      var meta = document.createElement('div');
-      meta.className = 'file-meta';
-      meta.textContent = formatSize(file.size) + ' · ' + formatDate(file.modified || file.date);
 
       item.appendChild(head);
 
@@ -926,6 +953,133 @@
       }
       if (confirmBtn) confirmBtn.disabled = true;
       cfg.onConfirm(items, {
+        close: close,
+        done: function () {
+          if (confirmBtn) confirmBtn.disabled = false;
+        },
+        isOpen: function () {
+          return isOpen;
+        },
+      });
+    }
+
+    if (backdrop) backdrop.addEventListener('click', function () { close(true); });
+    if (cancelBtn) cancelBtn.addEventListener('click', function () { close(true); });
+    if (confirmBtn) confirmBtn.addEventListener('click', confirmDelete);
+
+    return {
+      open: open,
+      close: close,
+      handleKeydown: handleKeydown,
+      isOpen: function () {
+        return isOpen;
+      },
+    };
+  }
+
+  // Modale de confirmation dediee a la suppression recursive d'un dossier
+  // (ADR-0097) : meme contrat que createDeleteDialog (role dialog, inert de
+  // l'arriere-plan, piege Tab, Echap/backdrop/Annuler, focus initial sur
+  // Annuler, focus rendu au declencheur, tout en textContent).
+  function createFolderDeleteDialog(cfg) {
+    var dialog = cfg && cfg.dialog;
+    if (!dialog) return null;
+    var backdrop = cfg.backdrop || null;
+    var textEl = cfg.text || null;
+    var cancelBtn = cfg.cancel || null;
+    var confirmBtn = cfg.confirm || null;
+    var isOpen = false;
+    var currentPath = '';
+    var trigger = null;
+    var inertNodes = [];
+
+    function setBackgroundInert(active) {
+      var body = typeof document !== 'undefined' ? document.body : null;
+      if (active) {
+        inertNodes = [];
+        var node = dialog;
+        while (node && body && node !== body && node.parentNode) {
+          var parent = node.parentNode;
+          var siblings = parent.children || [];
+          for (var i = 0; i < siblings.length; i += 1) {
+            var sibling = siblings[i];
+            if (!sibling || sibling === node) continue;
+            if (!sibling.setAttribute) continue;
+            sibling.setAttribute('inert', '');
+            inertNodes.push(sibling);
+          }
+          node = parent;
+        }
+      } else {
+        for (var j = 0; j < inertNodes.length; j += 1) {
+          var el = inertNodes[j];
+          if (el && el.removeAttribute) el.removeAttribute('inert');
+        }
+        inertNodes = [];
+      }
+      if (body && body.classList) body.classList.toggle('modal-open', Boolean(active));
+    }
+
+    function open(path, message, trig) {
+      currentPath = typeof path === 'string' ? path : '';
+      trigger =
+        trig ||
+        (typeof document !== 'undefined' && document.activeElement ? document.activeElement : null);
+      if (textEl) textEl.textContent = message || folderDeleteMessage(currentPath, 0);
+      if (confirmBtn) confirmBtn.disabled = false;
+      isOpen = true;
+      dialog.hidden = false;
+      setBackgroundInert(true);
+      if (cancelBtn && typeof cancelBtn.focus === 'function') {
+        try {
+          cancelBtn.focus();
+        } catch (e) {
+          // Focus initial non critique.
+        }
+      }
+    }
+
+    function close(restoreFocus) {
+      if (!isOpen) return;
+      isOpen = false;
+      dialog.hidden = true;
+      setBackgroundInert(false);
+      currentPath = '';
+      var previous = trigger;
+      trigger = null;
+      if (
+        restoreFocus !== false &&
+        previous &&
+        typeof previous.focus === 'function' &&
+        isNodeAttached(previous)
+      ) {
+        try {
+          previous.focus();
+        } catch (e) {
+          // Restauration du focus non critique.
+        }
+      }
+    }
+
+    function handleKeydown(event) {
+      if (!isOpen) return false;
+      if (event.key === 'Escape' || event.key === 'Esc') {
+        if (typeof event.preventDefault === 'function') event.preventDefault();
+        close(true);
+        return true;
+      }
+      if (event.key === 'Tab') {
+        trapFocus(dialog, event);
+        return true;
+      }
+      return false;
+    }
+
+    function confirmDelete() {
+      if (!isOpen) return;
+      var path = currentPath;
+      if (confirmBtn) confirmBtn.disabled = true;
+      cfg.onConfirm(path, {
         close: close,
         done: function () {
           if (confirmBtn) confirmBtn.disabled = false;
@@ -1154,6 +1308,7 @@
     var loadSeq = 0;
     var deleteDialog = null;
     var deleteSingle = null;
+    var folderDeleteDialog = null;
     var downloading = false;
 
     function setViewerBackgroundInert(active) {
@@ -1415,6 +1570,10 @@
     }
 
     function onViewerKeydown(event) {
+      if (folderDeleteDialog && folderDeleteDialog.isOpen()) {
+        folderDeleteDialog.handleKeydown(event);
+        return;
+      }
       if (deleteDialog && deleteDialog.isOpen()) {
         deleteDialog.handleKeydown(event);
         return;
@@ -1536,6 +1695,45 @@
       }
     }
 
+    function openGalleryFolderDeleteDialog(path, trigger) {
+      if (!folderDeleteDialog) return;
+      if (typeof path !== 'string' || path.length === 0) return;
+      if (allFolders.indexOf(path) === -1) return;
+      folderDeleteDialog.open(
+        path,
+        folderDeleteMessage(path, folderFileCount(allFiles, path)),
+        trigger,
+      );
+    }
+
+    function focusGalleryAfterFolderDelete(index) {
+      var candidates = [];
+      var items = foldersEl && foldersEl.children ? foldersEl.children : [];
+      for (var i = 0; i < items.length; i += 1) {
+        if (!hasClass(items[i], 'folder') || items[i].hidden) continue;
+        var buttons = collectByClass(items[i], 'folder-open');
+        if (buttons.length > 0) candidates.push(buttons[0]);
+      }
+      var target = null;
+      if (candidates.length > 0) {
+        if (index >= 0 && index < candidates.length) target = candidates[index];
+        else if (index > 0) target = candidates[candidates.length - 1];
+        else target = candidates[0];
+      }
+      if (!target && breadcrumbEl) {
+        var crumbs = collectByClass(breadcrumbEl, 'folder-crumb');
+        if (crumbs.length > 0) target = crumbs[0];
+      }
+      if (!target) target = selectAllEl || null;
+      if (target && typeof target.focus === 'function') {
+        try {
+          target.focus();
+        } catch (e) {
+          // Focus non critique.
+        }
+      }
+    }
+
     function openGalleryFolder(path) {
       var target = typeof path === 'string' ? path : '';
       if (target !== '' && allFolders.indexOf(target) === -1) target = '';
@@ -1553,6 +1751,7 @@
       var currentFiles = filesInFolder(allFiles, currentPath);
       renderFolderList(foldersEl, allFolders, allFiles, currentPath, {
         onOpen: openGalleryFolder,
+        onDelete: openGalleryFolderDeleteDialog,
       });
       renderFolderBreadcrumb(breadcrumbEl, currentPath, null, openGalleryFolder);
       var visible = sortGalleryFiles(filterGalleryFiles(currentFiles, type), sort);
@@ -1693,6 +1892,68 @@
       },
     });
 
+    folderDeleteDialog = createFolderDeleteDialog({
+      dialog: document.getElementById('gallery-folder-delete-dialog'),
+      backdrop: document.getElementById('gallery-folder-delete-backdrop'),
+      text: document.getElementById('gallery-folder-delete-text'),
+      cancel: document.getElementById('gallery-folder-delete-cancel'),
+      confirm: document.getElementById('gallery-folder-delete-confirm'),
+      onConfirm: function (path, ctrl) {
+        var siblings = folderChildren(allFolders, currentPath);
+        var siblingIndex = siblings.indexOf(path);
+        fetch('/api/me/folders/delete', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            'X-CSRF-Token': csrf,
+          },
+          body: JSON.stringify({ path: path }),
+        })
+          .then(function (response) {
+            if (response.status === 401) {
+              window.location.href = '/login';
+              throw new Error('auth');
+            }
+            var parse =
+              typeof response.json === 'function' ? response.json() : Promise.resolve(null);
+            return parse
+              .catch(function () {
+                return null;
+              })
+              .then(function (data) {
+                if (!response.ok) {
+                  var message =
+                    data && typeof data.error === 'string'
+                      ? data.error
+                      : 'HTTP ' + response.status;
+                  throw new Error(message);
+                }
+                return data || {};
+              });
+          })
+          .then(function () {
+            ctrl.close(false);
+            if (viewerOpen && viewerOpenName.indexOf(path + '/') === 0) closeViewer();
+            if (actionStatusEl) actionStatusEl.textContent = 'Dossier supprimé.';
+            if (errorEl) errorEl.textContent = '';
+            return loadFiles().then(function () {
+              focusGalleryAfterFolderDelete(siblingIndex);
+            });
+          })
+          .catch(function (err) {
+            ctrl.done();
+            ctrl.close(true);
+            if (err && err.message === 'auth') return;
+            if (errorEl) {
+              errorEl.textContent =
+                'Suppression impossible.' + (err && err.message ? ' ' + err.message : '');
+            }
+          });
+      },
+    });
+
     galleryHooks = {
       isSelected: function (name) {
         return selectedFiles.has(name);
@@ -1788,6 +2049,8 @@
     var downloadUrl = root.getAttribute('data-download-url') || '/api/admin/files/download';
     var selected = new Set();
     var deleteSingle = null;
+    var folderDeleteDialog = null;
+    var folderDeleteAccount = '';
     var downloading = false;
     var currentPaths = Object.create(null);
 
@@ -1826,11 +2089,13 @@
         if (typeof path !== 'string' || path.length === 0) continue;
         var buttons = collectByClass(li, 'folder-open');
         var counts = collectByClass(li, 'folder-count');
+        var deletes = collectByClass(li, 'folder-delete');
         nodes.push({
           li: li,
           path: path,
           button: buttons.length ? buttons[0] : null,
           countEl: counts.length ? counts[0] : null,
+          deleteButton: deletes.length ? deletes[0] : null,
         });
       }
       return { ul: ul, nodes: nodes };
@@ -1925,6 +2190,127 @@
       button.addEventListener('keydown', function (event) {
         var key = event && event.key;
         if (key === 'Enter' || key === ' ' || key === 'Spacebar') open(event);
+      });
+    }
+
+    function sectionForAccount(account) {
+      var secs = sections();
+      for (var i = 0; i < secs.length; i += 1) {
+        if (sectionAccount(secs[i]) === account) return secs[i];
+      }
+      return null;
+    }
+
+    function adminFolderFileCount(account, folderPath) {
+      var section = sectionForAccount(account);
+      if (!section) return 0;
+      var items = sectionItems(section).items;
+      var prefix = folderPath + '/';
+      var count = 0;
+      for (var i = 0; i < items.length; i += 1) {
+        if (items[i].account !== account) continue;
+        if (items[i].name.indexOf(prefix) === 0) count += 1;
+      }
+      return count;
+    }
+
+    function openAdminFolderDeleteDialog(account, folderPath, trigger) {
+      if (!folderDeleteDialog) return;
+      var section = sectionForAccount(account);
+      if (!section) return;
+      var nodes = sectionFolderNodes(section).nodes;
+      var exists = false;
+      for (var i = 0; i < nodes.length; i += 1) {
+        if (nodes[i].path === folderPath) {
+          exists = true;
+          break;
+        }
+      }
+      if (!exists) return;
+      folderDeleteAccount = account;
+      folderDeleteDialog.open(
+        folderPath,
+        folderDeleteMessage(folderPath, adminFolderFileCount(account, folderPath)),
+        trigger,
+      );
+    }
+
+    function removeAdminItemElement(el) {
+      if (!el || !el.parentNode) return;
+      if (typeof el.parentNode.removeChild === 'function') {
+        el.parentNode.removeChild(el);
+        return;
+      }
+      if (el.parentNode.children) {
+        var idx = el.parentNode.children.indexOf(el);
+        if (idx !== -1) el.parentNode.children.splice(idx, 1);
+        el.parentNode = null;
+      }
+    }
+
+    function removeAdminFolderSubtree(account, folderPath) {
+      var prefix = folderPath + '/';
+      var accountPrefix = account + '\u0000';
+      selected.forEach(function (key) {
+        if (key.indexOf(accountPrefix) !== 0) return;
+        var name = key.slice(accountPrefix.length);
+        if (name === folderPath || name.indexOf(prefix) === 0) selected.delete(key);
+      });
+      var section = sectionForAccount(account);
+      if (!section) return;
+      var nodes = sectionFolderNodes(section).nodes;
+      for (var i = 0; i < nodes.length; i += 1) {
+        var nodePath = nodes[i].path;
+        if (nodePath === folderPath || nodePath.indexOf(prefix) === 0) {
+          removeAdminItemElement(nodes[i].li);
+        }
+      }
+      var items = sectionItems(section).items;
+      for (var j = 0; j < items.length; j += 1) {
+        if (items[j].account !== account) continue;
+        if (items[j].name.indexOf(prefix) === 0) removeAdminItemElement(items[j].el);
+      }
+    }
+
+    function focusAdminAfterFolderDelete(account, index) {
+      var section = sectionForAccount(account);
+      var target = null;
+      if (section) {
+        var path = accountPath(account);
+        var nodes = sectionFolderNodes(section).nodes;
+        var candidates = [];
+        for (var i = 0; i < nodes.length; i += 1) {
+          if (folderParent(nodes[i].path) === path && nodes[i].button) {
+            candidates.push(nodes[i].button);
+          }
+        }
+        if (candidates.length > 0) {
+          if (index >= 0 && index < candidates.length) target = candidates[index];
+          else if (index > 0) target = candidates[candidates.length - 1];
+          else target = candidates[0];
+        }
+        if (!target) {
+          var crumbs = collectByClass(section, 'folder-crumb');
+          if (crumbs.length > 0) target = crumbs[0];
+        }
+      }
+      if (!target) target = selectAllEl || null;
+      if (target && typeof target.focus === 'function') {
+        try {
+          target.focus();
+        } catch (e) {
+          // Focus non critique.
+        }
+      }
+    }
+
+    function bindAdminFolderDelete(button, account, path) {
+      if (!button || button.fpFolderDeleteBound) return;
+      button.fpFolderDeleteBound = true;
+      button.addEventListener('click', function (event) {
+        if (event && typeof event.preventDefault === 'function') event.preventDefault();
+        if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
+        openAdminFolderDeleteDialog(account, path, button);
       });
     }
 
@@ -2227,6 +2613,84 @@
       },
     });
 
+    folderDeleteDialog = createFolderDeleteDialog({
+      dialog: document.getElementById('admin-files-folder-delete-dialog'),
+      backdrop: document.getElementById('admin-files-folder-delete-backdrop'),
+      text: document.getElementById('admin-files-folder-delete-text'),
+      cancel: document.getElementById('admin-files-folder-delete-cancel'),
+      confirm: document.getElementById('admin-files-folder-delete-confirm'),
+      onConfirm: function (path, ctrl) {
+        var targetAccount = folderDeleteAccount;
+        folderDeleteAccount = '';
+        if (!targetAccount) {
+          ctrl.done();
+          ctrl.close(true);
+          return;
+        }
+        var siblingIndex = -1;
+        var targetSection = sectionForAccount(targetAccount);
+        if (targetSection) {
+          var folderNodes = sectionFolderNodes(targetSection).nodes;
+          var current = accountPath(targetAccount);
+          var seen = 0;
+          for (var i = 0; i < folderNodes.length; i += 1) {
+            if (folderParent(folderNodes[i].path) !== current) continue;
+            if (folderNodes[i].path === path) siblingIndex = seen;
+            seen += 1;
+          }
+        }
+        fetch('/api/admin/folders/delete', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            'X-CSRF-Token': csrf,
+          },
+          body: JSON.stringify({ account: targetAccount, path: path }),
+        })
+          .then(function (response) {
+            if (response.status === 401) {
+              window.location.href = '/login';
+              throw new Error('auth');
+            }
+            var parse =
+              typeof response.json === 'function' ? response.json() : Promise.resolve(null);
+            return parse
+              .catch(function () {
+                return null;
+              })
+              .then(function (data) {
+                if (!response.ok) {
+                  var message =
+                    data && typeof data.error === 'string'
+                      ? data.error
+                      : 'HTTP ' + response.status;
+                  throw new Error(message);
+                }
+                return data || {};
+              });
+          })
+          .then(function () {
+            ctrl.close(false);
+            removeAdminFolderSubtree(targetAccount, path);
+            if (actionStatusEl) actionStatusEl.textContent = 'Dossier supprimé.';
+            if (errorEl) errorEl.textContent = '';
+            applyView();
+            focusAdminAfterFolderDelete(targetAccount, siblingIndex);
+          })
+          .catch(function (err) {
+            ctrl.done();
+            ctrl.close(true);
+            if (err && err.message === 'auth') return;
+            if (errorEl) {
+              errorEl.textContent =
+                'Suppression impossible.' + (err && err.message ? ' ' + err.message : '');
+            }
+          });
+      },
+    });
+
     function bindItem(item) {
       var key = itemKey(item);
       var boxes = collectByClass(item.el, 'file-select');
@@ -2316,6 +2780,10 @@
     }
     if (typeof document.addEventListener === 'function') {
       document.addEventListener('keydown', function (event) {
+        if (folderDeleteDialog && folderDeleteDialog.isOpen()) {
+          folderDeleteDialog.handleKeydown(event);
+          return;
+        }
         if (deleteDialog && deleteDialog.isOpen()) deleteDialog.handleKeydown(event);
       });
     }
@@ -2331,6 +2799,7 @@
       var folderNodes = sectionFolderNodes(section).nodes;
       for (var fi = 0; fi < folderNodes.length; fi += 1) {
         bindAdminFolderButton(folderNodes[fi].button, account, folderNodes[fi].path);
+        bindAdminFolderDelete(folderNodes[fi].deleteButton, account, folderNodes[fi].path);
       }
     }
     applyView();
