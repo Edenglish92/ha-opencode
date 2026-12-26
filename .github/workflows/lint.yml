@@ -156,6 +156,11 @@ jobs:
           bash scripts/test-atelier-image.sh
           node --check opencode_vscode/atelier-image.mjs
 
+      - name: Atelier files wrapper
+        run: |
+          bash scripts/test-atelier-files.sh
+          node --check opencode_vscode/atelier-files.mjs
+
       - name: Image agent
         run: bash scripts/test-image-agent.sh
 

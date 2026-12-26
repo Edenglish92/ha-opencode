@@ -1,0 +1,32 @@
+{
+  "verdict": "PASS",
+  "hash": "0803aab2350c58c8cbbe8f5ab6aa99b74d1db5903e09bd379db82a7ad41417d7",
+  "session": "ses_d4caf9aa9ffeFb3nihI4qeAwVT",
+  "agent": "reviewer",
+  "created_at": "2026-12-26T17:14:04Z",
+  "findings": "- **À corriger** — `opencode_vscode/atelier-files.mjs:101-103` (même règle dans `opencode_vscode/atelier-files.sh:82-83`) : seule la dernière composante est contrôlée contre `upload-`.\n  `mkdir` avec `{\"type\":\"mkdir\",\"path\":\"upload-dir/sub\"}` crée `upload-dir` comme parent (`opMkdir` + `openDirSegments`), puis `rmdir`, `move` ou `delete` sur `upload-dir` sont tous refusés car ce segment devient final.\n  Le dossier vide reste sur disque, invisible dans la galerie, et le wrapper ne peut plus ni le supprimer ni le renommer.\n\n- **Mineur** — `opencode_vscode_famille/DOCS.md:1416` : la section ZIP annonce encore `isValidFileName`, alors que les handlers acceptent désormais `isValidFilePath` (`opencode_vscode/family-portal.mjs:4547,4604`) et les chemins relatifs `dossier/fichier.png`.\n  Contradiction avec le code et avec le nouveau paragraphe 0.26.0 du même fichier ; un lecteur en déduit à tort que les ZIP imbriqués sont refusés.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    ".github/workflows/lint.yml": "29a59882b31f4be6b01d487f42796507e8fbf22d",
+    "CHANGELOG.md": "8948115482a1c9b87bfb1ffb8c056113c9f76c06",
+    "docs/adr/0094-atelier-files-organize.md": "4fcd657abbc609d1f673e2ca74646b2b4dbbc018",
+    "docs/adr/README.md": "0660c923cab2920fee6c529b331157824c5af68e",
+    "integrations/opencode_assist/manifest.json": "8316c1bda242730b32d212525a0aa20249d12159",
+    "opencode_vscode/CHANGELOG.md": "8948115482a1c9b87bfb1ffb8c056113c9f76c06",
+    "opencode_vscode/DOCS.md": "e0d24c47110b69e806cc709c3cb5481489317751",
+    "opencode_vscode/Dockerfile": "f212edc258481712774cf28d2360c6bf3c85b580",
+    "opencode_vscode/atelier-files.mjs": "9d01069b20365a815da06a193eb8ee2ed32801a5",
+    "opencode_vscode/atelier-files.sh": "90b737c0b3f3f4482ac4906e2bfae549b15b81af",
+    "opencode_vscode/config.yaml": "0d474288788c3951a22d53cbe6a1e1a66274ee7f",
+    "opencode_vscode/config/atelier-agent.json": "225b70a9a0123cb0eb9086affa1dcb9b319f5fce",
+    "opencode_vscode/family-portal.mjs": "89707c40e2d76333d8b86121a515d273126535c0",
+    "opencode_vscode/family-portal/app.js": "a816cad16f06958fc848ca2218839a9c20e09a8b",
+    "opencode_vscode_famille/CHANGELOG.md": "8948115482a1c9b87bfb1ffb8c056113c9f76c06",
+    "opencode_vscode_famille/DOCS.md": "6a2ea81c3c956ccbd301ab705543865215aff5d3",
+    "opencode_vscode_famille/config.yaml": "d8e274bcef60294484940cbfa3233d40cac11f96",
+    "opencode_vscode_ro/CHANGELOG.md": "8948115482a1c9b87bfb1ffb8c056113c9f76c06",
+    "opencode_vscode_ro/config.yaml": "be4a44b389c48b2a07a7cb731f977f3cf1da1823",
+    "scripts/check-writer-agents.sh": "df7e2f8999219aaaa5c6916ee9965787f3143f56",
+    "scripts/test-atelier-files.sh": "2513d392a0abf919ef8cb028d6d74ca6f06005fc",
+    "scripts/test-family-portal.mjs": "0cd733ab5c484b1550c9b0ca54da01ac77214332"
+  }
+}

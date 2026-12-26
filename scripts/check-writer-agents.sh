@@ -1380,7 +1380,7 @@ if [ "$fail" -eq 0 ]; then
     err "config.yaml: option agent_reasoning_effort presente"
   fi
 
-  # --- atelier : agent du profil famille, wrapper unique ------------------
+  # --- atelier : agent du profil famille, quatre wrappers -----------------
   jq -e '.mode == "primary"' "$atelier" >/dev/null \
     || err "atelier: mode primary attendu"
   jq -e '.steps == 45' "$atelier" >/dev/null \
@@ -1501,12 +1501,25 @@ if [ "$fail" -eq 0 ]; then
         and contains("aucun appel au wrapper web pour le type `image`")))
   ' "$atelier" >/dev/null \
     || err "atelier: renvoi de l'exception texte simple absent d'une section (Question simple, Images du web ou Style)"
+  jq -e '(.system | contains("## Ranger, déplacer, supprimer"))
+    and (.system | contains(".atelier-files-request.json"))
+    and (.system | contains("/etc/atelier-files.sh"))
+    and (.system | contains("{\"type\":\"mkdir\",\"path\":\"exposes/abeilles\"}"))
+    and (.system | contains("{\"type\":\"move\",\"from\":\"presentation.pptx\",\"to\":\"exposes/abeilles.pptx\"}"))
+    and (.system | contains("{\"type\":\"delete\",\"path\":\"exposes/vieux-brouillon.png\"}"))
+    and (.system | contains("{\"type\":\"rmdir\",\"path\":\"exposes/vide\"}"))
+    and (.system | contains("4 segments"))
+    and (.system | contains("upload-*"))
+    and (.system | contains("suppression récursive"))
+    and (.system | contains("demande explicite"))
+    and (.system | contains("chemins **relatifs**"))' "$atelier" >/dev/null \
+    || err "atelier: consignes Ranger, deplacer, supprimer (schemas, profondeur, upload-*, demande explicite, chemins relatifs) incompletes"
   jq -e '.permissions[0] == {"action":"*","resource":"*","effect":"deny"}' "$atelier" >/dev/null \
     || err "atelier: deny global absent en tete"
-  jq -e '[.permissions[] | select(.action == "shell" and .effect == "allow")] | length == 3' "$atelier" >/dev/null \
-    || err "atelier: trois shell allow exacts attendus"
-  jq -e '[.permissions[] | select(.action == "shell" and .effect == "allow") | .resource] == ["/etc/atelier-create.sh", "/etc/atelier-image.sh", "/etc/atelier-web.sh"]' "$atelier" >/dev/null \
-    || err "atelier: shell allow attendus dans l'ordre /etc/atelier-create.sh, /etc/atelier-image.sh puis /etc/atelier-web.sh"
+  jq -e '[.permissions[] | select(.action == "shell" and .effect == "allow")] | length == 4' "$atelier" >/dev/null \
+    || err "atelier: quatre shell allow exacts attendus"
+  jq -e '[.permissions[] | select(.action == "shell" and .effect == "allow") | .resource] == ["/etc/atelier-create.sh", "/etc/atelier-image.sh", "/etc/atelier-web.sh", "/etc/atelier-files.sh"]' "$atelier" >/dev/null \
+    || err "atelier: shell allow attendus dans l'ordre /etc/atelier-create.sh, /etc/atelier-image.sh, /etc/atelier-web.sh puis /etc/atelier-files.sh"
   jq -e '[.permissions[] | select(.action == "shell" and .effect == "allow" and (.resource | contains("*")))] | length == 0' "$atelier" >/dev/null \
     || err "atelier: le shell allow contient encore un wildcard"
   jq -e 'any(.permissions[]; .action == "webfetch" and .resource == "*" and .effect == "deny")' "$atelier" >/dev/null \
@@ -1558,6 +1571,25 @@ if [ "$fail" -eq 0 ]; then
   # shellcheck disable=SC2016  # motif litteral, sans expansion
   expect_effect "$atelier" '/etc/atelier-web.sh `id`' deny "atelier wrapper web backtick"
   expect_effect "$atelier" '/etc/atelier-web.sh > /data/options.json' deny "atelier wrapper web redirection"
+  expect_effect "$atelier" '/etc/atelier-files.sh' allow "atelier wrapper files"
+  expect_effect "$atelier" '/etc/atelier-files.sh foo' deny "atelier wrapper files argument ajoute"
+  expect_effect "$atelier" '/etc/atelier-files.sh ; cat /data/options.json' deny "atelier wrapper files suffixe ; cat"
+  expect_effect "$atelier" '/etc/atelier-files.sh && ls' deny "atelier wrapper files suffixe && ls"
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  expect_effect "$atelier" '/etc/atelier-files.sh $(cat /data/options.json)' deny "atelier wrapper files substitution"
+  # shellcheck disable=SC2016  # motif litteral, sans expansion
+  expect_effect "$atelier" '/etc/atelier-files.sh `id`' deny "atelier wrapper files backtick"
+  expect_effect "$atelier" '/etc/atelier-files.sh > /data/options.json' deny "atelier wrapper files redirection"
+  [ -f opencode_vscode/atelier-files.sh ] || err "opencode_vscode/atelier-files.sh absent"
+  [ -f opencode_vscode/atelier-files.mjs ] || err "opencode_vscode/atelier-files.mjs absent"
+  grep -Fq 'COPY atelier-files.sh /etc/atelier-files.sh' opencode_vscode/Dockerfile \
+    || err "Dockerfile: COPY atelier-files.sh absent"
+  grep -Fq 'COPY atelier-files.mjs /etc/atelier-files.mjs' opencode_vscode/Dockerfile \
+    || err "Dockerfile: COPY atelier-files.mjs absent"
+  grep -Fq 'node --check /etc/atelier-files.mjs' opencode_vscode/Dockerfile \
+    || err "Dockerfile: node --check /etc/atelier-files.mjs absent"
+  grep -Eq '^RUN chmod \+x .*/etc/atelier-files\.sh' opencode_vscode/Dockerfile \
+    || err "Dockerfile: /etc/atelier-files.sh absent du chmod"
   expect_effect "$atelier" 'cat /data/options.json' deny "atelier cat direct"
   grep -Fq 'DEFAULT_AGENT_OPT="atelier"' opencode_vscode/run.sh \
     || err "run.sh: forcage DEFAULT_AGENT_OPT atelier en mode famille absent"

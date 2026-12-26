@@ -171,11 +171,14 @@ COPY atelier-image.sh /etc/atelier-image.sh
 COPY atelier-image.mjs /etc/atelier-image.mjs
 COPY atelier-web.sh /etc/atelier-web.sh
 COPY atelier-web.mjs /etc/atelier-web.mjs
+COPY atelier-files.sh /etc/atelier-files.sh
+COPY atelier-files.mjs /etc/atelier-files.mjs
 COPY family-portal.mjs /etc/family-portal.mjs
 COPY family-portal/ /etc/family-portal/
 RUN node --check /etc/atelier-create.mjs \
     && node --check /etc/atelier-image.mjs \
     && node --check /etc/atelier-web.mjs \
+    && node --check /etc/atelier-files.mjs \
     && node --check /etc/family-portal.mjs
 COPY review-gate.sh /etc/review-gate.sh
 COPY review-gate-risks.txt /etc/review-gate-risks.txt
@@ -184,6 +187,6 @@ COPY run.sh /run.sh
 RUN bash -n /etc/github-api.sh \
     && bash -n /etc/github-dispatch.sh \
     && bash -n /etc/github-fallback.sh
-RUN chmod +x /run.sh /etc/git-writer.sh /etc/memory-writer.sh /etc/github-api.sh /etc/github-dispatch.sh /etc/github-fallback.sh /etc/playwright-capture.sh /etc/review-gate.sh /etc/atelier-create.sh /etc/atelier-image.sh /etc/atelier-web.sh
+RUN chmod +x /run.sh /etc/git-writer.sh /etc/memory-writer.sh /etc/github-api.sh /etc/github-dispatch.sh /etc/github-fallback.sh /etc/playwright-capture.sh /etc/review-gate.sh /etc/atelier-create.sh /etc/atelier-image.sh /etc/atelier-web.sh /etc/atelier-files.sh
 
 CMD ["/run.sh"]
