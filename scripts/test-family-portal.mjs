@@ -35,6 +35,8 @@ import {
   MAX_LISTED_FILES,
   MAX_LIST_ENTRIES_VISITED,
   USAGE_SERIES_DAYS,
+  USAGE_SERIES_CONCURRENCY,
+  USAGE_SERIES_MAX_PAGES,
   parseOpencodeUsageSession,
   parseOpencodeSessionIndexEntry,
   extractOpencodeUsageSessions,
@@ -16484,8 +16486,9 @@ test('usage 0.23.0 : page courte avec curseur, budget global, curseur en boucle'
 // ---------------------------------------------------------------------------
 
 test('usage 0.24.0 : parsing messages, fuseau, fenetre 30 jours et agregation', () => {
-  assert.equal(DEFAULT_USAGE_SERIES_TIMEOUT_MS, 6000);
-  assert.equal(DEFAULT_ADMIN_USAGE_TOTAL_MS, 8000);
+  // Plafonds releves par ADR-0095 (0.27.0) : 12 s / 16 s au lieu de 6 s / 8 s.
+  assert.equal(DEFAULT_USAGE_SERIES_TIMEOUT_MS, 12000);
+  assert.equal(DEFAULT_ADMIN_USAGE_TOTAL_MS, 16000);
   assert.equal(USAGE_SERIES_DAYS, 30);
 
   // Fuseau : 23:30 UTC le 24 -> 00:30 Europe/Paris le 25 (jour local suivant).
@@ -17268,6 +17271,528 @@ test('usage 0.24.0 : graduations Y entieres, croissantes et alignees sur la gril
     const lines = linesOf(html);
     assert.equal(lines.length, 5);
     assert.deepEqual(labels.map((label) => label.y), lines.map((line) => line.y1));
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 0.27.0 — ADR-0095 : serie 30 jours en lectures paralleles bornees entre
+// sessions, plafonds releves (200 pages, 12 s / 16 s).
+// ---------------------------------------------------------------------------
+
+// Prepare un compte admin deja enrole et des comptes membres portant chacun N
+// fils (donc N sessions OpenCode mappees), pour depasser les anciens plafonds
+// sans 85 creations d'API. Retourne les identifiants de session dans l'ordre.
+function seedThreadAccounts({ dataDir, adminPassword, members, sessionBase }) {
+  fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(dataDir, 0o700);
+  const ts = new Date(TEST_TIME).toISOString();
+  const accounts = Object.create(null);
+  accounts.admin = {
+    username: 'admin',
+    displayName: 'Administrateur',
+    role: 'admin',
+    active: true,
+    password: scryptRecord(adminPassword),
+    totp: null,
+    backupCodes: [],
+    sessionEpoch: 1,
+    opencodeSessionId: null,
+    threads: [],
+    createdAt: ts,
+    updatedAt: ts,
+  };
+  const sessionIds = [];
+  for (const [index, spec] of members.entries()) {
+    const threads = [];
+    for (let t = 0; t < spec.count; t += 1) {
+      const suffix = `${index}${String(t).padStart(2, '0')}`;
+      const id = `ses_${sessionBase}_${suffix}`;
+      sessionIds.push(id);
+      threads.push({
+        id: `thread${sessionBase}${suffix}`,
+        opencodeSessionId: id,
+        title: `Fil ${t + 1}`,
+        createdAt: ts,
+        lastAt: ts,
+      });
+    }
+    accounts[spec.username] = {
+      username: spec.username,
+      displayName: spec.username,
+      role: 'member',
+      active: true,
+      password: scryptRecord(MEMBER_PASSWORD),
+      totp: null,
+      backupCodes: [],
+      sessionEpoch: 1,
+      opencodeSessionId: threads.length ? threads[threads.length - 1].opencodeSessionId : null,
+      threads,
+      createdAt: ts,
+      updatedAt: ts,
+    };
+  }
+  fs.writeFileSync(
+    path.join(dataDir, 'accounts.json'),
+    JSON.stringify({ version: 1, accounts }, null, 2) + '\n',
+    { mode: 0o600 },
+  );
+  fs.chmodSync(path.join(dataDir, 'accounts.json'), 0o600);
+  return sessionIds;
+}
+
+// Installe un faux OpenCode qui compte les requetes de messages simultanees.
+// `barrier` : nombre de requetes simultanement en vol attendu avant de liberer
+// les reponses, avec un delai de surete `safetyMs` (jamais une pause courte :
+// une implementation sequentielle laisse la surete expirer et echoue la borne,
+// au lieu de produire un faux echec sur une machine CI chargee). Le minuteur
+// de surete ne s'arme qu'a la PREMIERE requete de messages : l'installation du
+// faux et la connexion/TOTP de l'admin (scrypt) ne le declenchent jamais.
+// `failSession`/`failDelayMs` : reponse HTTP 500 retardee pour une session.
+// `pagesFor(sessionId, curseur)` : pages renvoyees (defaut : page courte).
+function installMessageFake(harness, sessionIds, options = {}) {
+  const {
+    pauseMs = 0,
+    barrier = 0,
+    safetyMs = 1500,
+    failSession = null,
+    failDelayMs = 0,
+    pagesFor = null,
+  } = options;
+  const clockNow = harness.clock.time;
+  const stats = {
+    inFlight: 0,
+    maxInFlight: 0,
+    starts: [],
+    total: 0,
+    firstStart: 0,
+    safetyFired: false,
+    barrierMet: barrier <= 1,
+  };
+  let releaseGate = () => {};
+  const gate =
+    barrier > 1
+      ? new Promise((resolve) => {
+          releaseGate = resolve;
+        })
+      : Promise.resolve();
+  let safetyTimer = null;
+  const armSafety = () => {
+    if (barrier <= 1 || safetyTimer || stats.barrierMet) return;
+    safetyTimer = setTimeout(() => {
+      if (!stats.barrierMet) {
+        stats.safetyFired = true;
+        releaseGate();
+      }
+    }, safetyMs);
+    if (typeof safetyTimer.unref === 'function') safetyTimer.unref();
+  };
+  const assistantMessage = (created) => ({
+    type: 'assistant',
+    finish: 'stop',
+    time: { created, completed: created + 100 },
+    tokens: { input: 10, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+  });
+  const defaultOutcome = () => ({
+    status: 200,
+    body: {
+      data: [assistantMessage(clockNow - 500)],
+      cursor: { previous: '', next: 'SHOULD_NOT_FOLLOW' },
+    },
+  });
+  harness.fake.sessionList = () => ({
+    data: sessionIds.map((id) => ({
+      id,
+      title: 'SECRET-TITRE',
+      time: { created: clockNow - 5000, updated: clockNow },
+      tokens: { input: 10, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    })),
+    cursor: { previous: '', next: '' },
+  });
+  harness.fake.messageHandler = async (sessionId, record) => {
+    const params = new URLSearchParams(record.search);
+    stats.total += 1;
+    const startedAtMs = Date.now();
+    stats.starts.push(startedAtMs);
+    if (!stats.firstStart) stats.firstStart = startedAtMs;
+    stats.inFlight += 1;
+    if (stats.inFlight > stats.maxInFlight) stats.maxInFlight = stats.inFlight;
+    try {
+      if (barrier > 1 && !stats.barrierMet) {
+        armSafety();
+        if (stats.inFlight >= barrier) {
+          stats.barrierMet = true;
+          if (safetyTimer) clearTimeout(safetyTimer);
+          releaseGate();
+        }
+        await gate;
+      }
+      if (failSession && sessionId === failSession) {
+        if (failDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, failDelayMs));
+        return { status: 500, body: { error: 'SECRET-ERREUR' } };
+      }
+      if (pauseMs > 0) await new Promise((resolve) => setTimeout(resolve, pauseMs));
+      if (typeof pagesFor === 'function') {
+        return pagesFor(sessionId, params.get('cursor') || '');
+      }
+      return defaultOutcome();
+    } finally {
+      stats.inFlight -= 1;
+    }
+  };
+  return stats;
+}
+
+test('usage 0.27.0 : constantes — concurrence bornee et plafonds releves', () => {
+  assert.equal(USAGE_SERIES_CONCURRENCY, 4);
+  assert.equal(USAGE_SERIES_MAX_PAGES, 200);
+  assert.equal(DEFAULT_USAGE_SERIES_TIMEOUT_MS, 12000);
+  assert.equal(DEFAULT_ADMIN_USAGE_TOTAL_MS, 16000);
+});
+
+test('usage 0.27.0 : 85 sessions lues en entier, au-dela de l ancien plafond de 80', async () => {
+  let sessionIds = [];
+  const harness = await startPortal({
+    seed({ dataDir }) {
+      sessionIds = seedThreadAccounts({
+        dataDir,
+        adminPassword: ADMIN_PASSWORD,
+        members: [
+          { username: 'm1', count: 17 },
+          { username: 'm2', count: 17 },
+          { username: 'm3', count: 17 },
+          { username: 'm4', count: 17 },
+          { username: 'm5', count: 17 },
+        ],
+        sessionBase: 'many',
+      });
+    },
+  });
+  try {
+    assert.equal(sessionIds.length, 85);
+    installMessageFake(harness, sessionIds);
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    const before = harness.fake.requests.length;
+    const page = await admin.get('/admin');
+    assert.equal(page.status, 200);
+    assert.match(page.text, /<figure class="admin-usage-chart">/);
+    assert.match(page.text, /<svg class="admin-usage-svg"/);
+    assert.ok(!page.text.includes('Évolution indisponible'));
+    assert.ok(!page.text.includes('SECRET-TITRE'));
+    const msgReqs = harness.fake.requests
+      .slice(before)
+      .filter((r) => r.method === 'GET' && /\/message$/.test(r.path));
+    assert.equal(msgReqs.length, 85, 'une page courte par session, curseur non suivi');
+    assert.ok(msgReqs.length > 80, 'les 85 sessions sont lues au-dela de l ancien plafond');
+    // Legende : 17 sessions x 10 tokens = 170 par compte ; 5 x 170 = 850 au total.
+    for (const username of ['m1', 'm2', 'm3', 'm4', 'm5']) {
+      assert.ok(
+        page.text.includes(`${username} <span class="muted">(170 tokens)</span>`),
+        `legende ${username}`,
+      );
+    }
+    assert.match(page.text, /Total 850 tokens/);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('usage 0.27.0 : concurrence bornee (jamais plus de N en vol) et deadline respectee', async () => {
+  let sessionIds = [];
+  const seed = ({ dataDir }) => {
+    sessionIds = seedThreadAccounts({
+      dataDir,
+      adminPassword: ADMIN_PASSWORD,
+      members: [
+        { username: 'c1', count: 20 },
+        { username: 'c2', count: 20 },
+      ],
+      sessionBase: 'conc',
+    });
+  };
+  // (1) Serie complete, barriere deterministe : le faux serveur retient ses
+  // reponses tant que les N requetes du pool ne sont pas simultanement en vol
+  // (delai de surete seulement, aucune pause courte). Une implementation
+  // sequentielle comme un pool reduit a moins de N workers laissent la surete
+  // expirer et echouent la borne.
+  const okHarness = await startPortal({ seed });
+  try {
+    assert.equal(sessionIds.length, 40);
+    const stats = installMessageFake(okHarness, sessionIds, {
+      barrier: USAGE_SERIES_CONCURRENCY,
+    });
+    const admin = makeClient(okHarness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, okHarness.clock.time);
+    const page = await admin.get('/admin');
+    assert.equal(page.status, 200);
+    assert.match(page.text, /<svg class="admin-usage-svg"/);
+    assert.ok(!page.text.includes('Évolution indisponible'));
+    assert.equal(stats.total, 40, 'une page par session');
+    assert.ok(stats.barrierMet, 'barriere de concurrence franchie');
+    assert.ok(!stats.safetyFired, 'aucune attente de surete : lecture reellement parallele');
+    assert.ok(
+      stats.maxInFlight <= USAGE_SERIES_CONCURRENCY,
+      `jamais plus de ${USAGE_SERIES_CONCURRENCY} requetes en vol (vu ${stats.maxInFlight})`,
+    );
+    assert.equal(
+      stats.maxInFlight,
+      USAGE_SERIES_CONCURRENCY,
+      `le pool remplit ses ${USAGE_SERIES_CONCURRENCY} creneaux (vu ${stats.maxInFlight})`,
+    );
+    assert.equal(stats.inFlight, 0, 'plus aucune requete en vol apres la reponse');
+  } finally {
+    await okHarness.close();
+  }
+  // (2) Budget serie 250 ms, 40 sessions a 100 ms par page et la meme barriere
+  // (N requetes en vol) : la lecture demarre donc vraiment, la deadline la
+  // coupe, la serie est indisponible et aucune requete n'est lancee apres.
+  const slowHarness = await startPortal({
+    portal: { usageSeriesTimeoutMs: 250, adminUsageTotalMs: 5000 },
+    seed,
+  });
+  try {
+    const stats = installMessageFake(slowHarness, sessionIds, {
+      barrier: USAGE_SERIES_CONCURRENCY,
+      pauseMs: 100,
+    });
+    const admin = makeClient(slowHarness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, slowHarness.clock.time);
+    const startedAt = Date.now();
+    const page = await admin.get('/admin');
+    const elapsed = Date.now() - startedAt;
+    assert.equal(page.status, 200);
+    assert.match(page.text, /Évolution indisponible/);
+    assert.ok(!page.text.includes('<svg class="admin-usage-svg"'));
+    assert.ok(stats.barrierMet, 'barriere de concurrence franchie');
+    assert.ok(
+      stats.maxInFlight <= USAGE_SERIES_CONCURRENCY,
+      `borne de concurrence respectee (vu ${stats.maxInFlight})`,
+    );
+    assert.equal(
+      stats.maxInFlight,
+      USAGE_SERIES_CONCURRENCY,
+      `les ${USAGE_SERIES_CONCURRENCY} creneaux du pool sont remplis (vu ${stats.maxInFlight})`,
+    );
+    assert.ok(
+      stats.total >= USAGE_SERIES_CONCURRENCY,
+      `la lecture a demarre (${stats.total} requetes)`,
+    );
+    assert.ok(stats.total < 40, `lecture coupee par la deadline (${stats.total} requetes)`);
+    assert.ok(
+      stats.total <= USAGE_SERIES_CONCURRENCY * 3,
+      `au plus trois vagues avant la deadline (${stats.total})`,
+    );
+    assert.ok(elapsed < 900, `budget serie respecte (${elapsed} ms)`);
+    // Le budget serie (250 ms) court depuis le calcul de la deadline, juste
+    // avant la premiere requete de messages : aucune requete ne demarre plus de
+    // 250 ms (+ petite marge) apres celle-ci.
+    assert.ok(stats.firstStart > 0, 'au moins une requete a demarre');
+    const lastStart = Math.max(...stats.starts);
+    assert.ok(
+      lastStart - stats.firstStart <= 250 + 100,
+      `derniere requete lancee a ${lastStart - stats.firstStart} ms de la premiere`,
+    );
+  } finally {
+    await slowHarness.close();
+  }
+});
+
+test('usage 0.27.0 : erreur d une session en parallele -> indisponible, sans serie partielle ni cache', async () => {
+  let sessionIds = [];
+  const harness = await startPortal({
+    seed({ dataDir }) {
+      sessionIds = seedThreadAccounts({
+        dataDir,
+        adminPassword: ADMIN_PASSWORD,
+        members: [{ username: 'e1', count: 12 }],
+        sessionBase: 'err',
+      });
+    },
+  });
+  try {
+    assert.equal(sessionIds.length, 12);
+    // La session en erreur n'est pas la premiere triee et sa reponse 500 est
+    // retardee de 30 ms alors que les autres lectures durent 120 ms : l'echec
+    // tombe pendant que d'autres lectures sont en vol. Une boucle sequentielle
+    // ne peut ni franchir la barriere ni depasser une requete en vol.
+    const failingId = sessionIds[3];
+    assert.notEqual(failingId, sessionIds[0]);
+    const stats = installMessageFake(harness, sessionIds, {
+      barrier: USAGE_SERIES_CONCURRENCY,
+      pauseMs: 120,
+      failSession: failingId,
+      failDelayMs: 30,
+    });
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    const before = harness.fake.requests.length;
+    const page = await admin.get('/admin');
+    assert.equal(page.status, 200);
+    assert.match(page.text, /Usage par compte/);
+    assert.match(page.text, /Évolution indisponible/);
+    assert.ok(!page.text.includes('<svg class="admin-usage-svg"'));
+    assert.ok(!page.text.includes('SECRET-ERREUR'));
+    // Les lectures en vol se reglent dans `Promise.all` avant la reponse : plus
+    // aucune requete de messages n'est encore en vol a la fin du rendu.
+    assert.equal(
+      stats.inFlight,
+      0,
+      `requetes en vol terminees avant la reponse (${stats.inFlight})`,
+    );
+    const firstMsgs = harness.fake.requests
+      .slice(before)
+      .filter((r) => r.method === 'GET' && /\/message$/.test(r.path));
+    assert.ok(stats.barrierMet, 'barriere de concurrence franchie');
+    assert.ok(
+      stats.maxInFlight >= 2,
+      `echec pendant des lectures en vol (vu ${stats.maxInFlight})`,
+    );
+    assert.ok(
+      stats.maxInFlight <= USAGE_SERIES_CONCURRENCY,
+      `borne de concurrence respectee (vu ${stats.maxInFlight})`,
+    );
+    assert.equal(
+      stats.maxInFlight,
+      USAGE_SERIES_CONCURRENCY,
+      `le pool remplit ses ${USAGE_SERIES_CONCURRENCY} creneaux (vu ${stats.maxInFlight})`,
+    );
+    assert.ok(
+      firstMsgs.length <= USAGE_SERIES_CONCURRENCY,
+      `aucune nouvelle session lancee apres l echec (${firstMsgs.length} requetes)`,
+    );
+    assert.ok(firstMsgs.length < sessionIds.length, 'lecture arretee, pas les 12 sessions');
+    // Echec non mis en cache : le chargement suivant relance les lectures.
+    const afterFailure = harness.fake.requests.length;
+    const second = await admin.get('/admin');
+    assert.equal(second.status, 200);
+    assert.match(second.text, /Évolution indisponible/);
+    assert.ok(!second.text.includes('<svg class="admin-usage-svg"'));
+    const retried = harness.fake.requests
+      .slice(afterFailure)
+      .filter((r) => r.method === 'GET' && /\/message$/.test(r.path));
+    assert.ok(retried.length >= 1, 'echec jamais mis en cache');
+  } finally {
+    await harness.close();
+  }
+});
+
+test('usage 0.27.0 : plafond de 8 pages par session depasse -> indisponible, sans serie partielle', async () => {
+  let sessionIds = [];
+  const harness = await startPortal({
+    seed({ dataDir }) {
+      sessionIds = seedThreadAccounts({
+        dataDir,
+        adminPassword: ADMIN_PASSWORD,
+        members: [{ username: 'p1', count: 1 }],
+        sessionBase: 'pcap',
+      });
+    },
+  });
+  try {
+    assert.equal(sessionIds.length, 1);
+    const clockNow = harness.clock.time;
+    // Chaque page renvoie 200 messages assistant dans la fenetre et un curseur
+    // neuf : ni page vide/courte, ni message trop ancien, ni curseur en boucle
+    // n'arrete la lecture. Seul le plafond de 8 pages par session le fait.
+    const stats = installMessageFake(harness, sessionIds, {
+      pagesFor(_sessionId, cursor) {
+        const index = cursor ? Number(cursor.slice(1)) + 1 : 1;
+        return {
+          status: 200,
+          body: {
+            data: Array.from({ length: 200 }, (_, i) => ({
+              type: 'assistant',
+              finish: 'stop',
+              time: { created: clockNow - 1000 - i, completed: clockNow - 900 - i },
+              tokens: { input: 1, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+            })),
+            cursor: { previous: '', next: `C${index}` },
+          },
+        };
+      },
+    });
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    const before = harness.fake.requests.length;
+    const page = await admin.get('/admin');
+    assert.equal(page.status, 200);
+    assert.match(page.text, /Usage par compte/);
+    assert.match(page.text, /Évolution indisponible/);
+    assert.ok(!page.text.includes('<svg class="admin-usage-svg"'), 'aucune serie partielle');
+    const msgReqs = harness.fake.requests
+      .slice(before)
+      .filter((r) => r.method === 'GET' && /\/message$/.test(r.path));
+    assert.equal(msgReqs.length, 8, '8 pages lues, la 9e page jamais demandee');
+    assert.equal(stats.total, 8);
+    const first = new URLSearchParams(msgReqs[0].search);
+    assert.equal(first.get('order'), 'desc');
+    assert.equal(first.get('cursor'), null);
+    const last = new URLSearchParams(msgReqs[7].search);
+    assert.equal(last.get('cursor'), 'C7');
+    // Echec du plafond non mis en cache : le chargement suivant relance les 8 pages.
+    const afterCap = harness.fake.requests.length;
+    const second = await admin.get('/admin');
+    assert.equal(second.status, 200);
+    assert.match(second.text, /Évolution indisponible/);
+    const retried = harness.fake.requests
+      .slice(afterCap)
+      .filter((r) => r.method === 'GET' && /\/message$/.test(r.path));
+    assert.equal(retried.length, 8, 'plafond jamais mis en cache');
+  } finally {
+    await harness.close();
+  }
+});
+
+test('usage 0.27.0 : plafond global de 200 pages depasse -> indisponible, au plus 200 pages servies', async () => {
+  let sessionIds = [];
+  const harness = await startPortal({
+    seed({ dataDir }) {
+      const members = [];
+      for (let index = 1; index <= 10; index += 1) {
+        members.push({ username: `g${String(index).padStart(2, '0')}`, count: 20 });
+      }
+      members.push({ username: 'g11', count: 1 });
+      sessionIds = seedThreadAccounts({
+        dataDir,
+        adminPassword: ADMIN_PASSWORD,
+        members,
+        sessionBase: 'gcap',
+      });
+    },
+  });
+  try {
+    assert.equal(sessionIds.length, 201);
+    // 201 sessions a une page courte chacune : le plafond global de 200 pages
+    // est depasse, la serie doit echouer sans jamais demander une 201e page.
+    const stats = installMessageFake(harness, sessionIds);
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    const before = harness.fake.requests.length;
+    const page = await admin.get('/admin');
+    assert.equal(page.status, 200);
+    assert.match(page.text, /Usage par compte/);
+    assert.match(page.text, /Évolution indisponible/);
+    assert.ok(!page.text.includes('<svg class="admin-usage-svg"'), 'aucune serie partielle');
+    const msgReqs = harness.fake.requests
+      .slice(before)
+      .filter((r) => r.method === 'GET' && /\/message$/.test(r.path));
+    assert.ok(
+      msgReqs.length <= USAGE_SERIES_MAX_PAGES,
+      `jamais plus de ${USAGE_SERIES_MAX_PAGES} pages servies (${msgReqs.length})`,
+    );
+    assert.equal(msgReqs.length, 200, 'les 200 creneaux sont consommes avant l arret');
+    assert.equal(stats.total, 200);
+    // Echec du plafond non mis en cache : un second chargement retente.
+    const afterCap = harness.fake.requests.length;
+    const second = await admin.get('/admin');
+    assert.equal(second.status, 200);
+    assert.match(second.text, /Évolution indisponible/);
+    const retried = harness.fake.requests
+      .slice(afterCap)
+      .filter((r) => r.method === 'GET' && /\/message$/.test(r.path));
+    assert.ok(retried.length >= 1, 'plafond global jamais mis en cache');
+  } finally {
+    await harness.close();
   }
 });
 
