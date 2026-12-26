@@ -1,5 +1,71 @@
 # Changelog
 
+## 0.25.0
+
+- **Family portal: download the selected files as a ZIP archive (ADR-0093,
+  amending ADR-0069)**: `Ma galerie` (`/app/files`) and `Fichiers des comptes`
+  (`/admin/files`) gain a `Télécharger la sélection` button
+  (`#gallery-download-selected` `family-portal.mjs:1908`,
+  `#admin-files-download-selected` `:2168`, before the delete button) and two
+  POST JSON routes: `POST /api/me/files/download` (`handleMeFilesDownload`,
+  `:4472-4489`, routed at `:7167-7174`) with `{names}` and
+  `POST /api/admin/files/download` (`handleAdminFilesDownload`, `:4491-4506`,
+  routed at `:7037-7040` inside the admin gate, POST only so a GET on that
+  path keeps falling back to `/api/admin/files*`) with
+  `{items:[{account,name}]}`.
+  Same controls as deletion (`requireAuthApi`/admin gate, `MAX_API_BYTES`,
+  `guardOriginAndCsrfJson`, `validateDeleteNames` `:4310-4332` /
+  `validateAdminDeleteItems` `:4358-4394`: 1–100 unique entries,
+  `isValidFileName`, existing account; `405` other method). One ZIP download
+  at a time per account (`MAX_CONCURRENT_DOWNLOADS_PER_ACCOUNT` `:116`,
+  `acquireDownloadSlot` `:3969-3974`, slots released in a `finally`
+  `:4198-4200`, `429` when busy). `sendZipSelection`
+  (`:3992-4201`) streams a stored (method 0) ZIP without dependency or `zlib`:
+  the preflight opens each file with `openAccountFile` (`:3756-3788`,
+  `O_NOFOLLOW`, account directory) and closes the descriptor immediately
+  (`:4025-4030`), then each file is reopened just in time during the stream
+  (`:4075-4080`) and closed before the next entry (O(1) descriptor per
+  request; a reopen failure destroys the response, residual preflight/reopen
+  race documented in the ADR); CRC32 table (`crc32Update` `:2040-2046`),
+  local headers `0x04034b50` with flags `0x0808` (data descriptor + UTF-8)
+  and zeroed CRC/sizes, DOS date/time from `mtime` (`zipDosDateTime`
+  `:2048-2055`), `fs.createReadStream({fd, autoClose:true})` with
+  back-pressure (`writeZipChunk` `:2072-2099`), data descriptor `0x08074b50`,
+  central directory `0x02014b50` and EOCD `0x06054b50` with the real
+  CRC/sizes; entry names re-checked (`isSafeZipEntryName` `:2060-2069`,
+  `:` rejected), admin entries `<compte>/<nom>`. Headers `Content-Type:
+  application/zip`, `Content-Disposition` via `contentDisposition`
+  (`:2013-2017`), `X-Content-Type-Options: nosniff`, `Cache-Control:
+  no-store`, `X-Files-Skipped: <n>` (also on the `404`/`413` JSON responses),
+  no `Content-Length` (chunked); archive names `atelier-fichiers.zip` /
+  `atelier-fichiers-comptes.zip`. Missing, invalid, symlink or directory
+  entries are skipped (`X-Files-Skipped`); none left → `404` JSON `Fichier
+  introuvable.`; total over `MAX_DOWNLOAD_TOTAL_BYTES` (`:114`, 100 MiB) →
+  `413` JSON `Sélection trop volumineuse (max 100 Mo).` before any byte, and
+  the streamed total is checked again (`:4120-4122`).
+  No new `auth.log` event. Client (`app.js`): shared `triggerBlobDownload`
+  (`:779-806`, temporary `<a download>`, deferred `URL.revokeObjectURL`, no
+  `innerHTML`) and `downloadSelectedFiles` (`:808-900`, JSON POST with
+  `Accept: application/zip, application/json` and `X-CSRF-Token`, `401` →
+  `/login`, `Téléchargement impossible. …` in `#gallery-error` /
+  `#admin-files-error` with an `HTTP <status>` fallback when the error body is
+  not JSON, filename from `Content-Disposition`, status
+  `N fichier(s) téléchargé(s).` + ` M fichier(s) ignoré(s).`, the skipped
+  count also appended to `404`/`413` error messages); buttons enabled with
+  the deletion criterion and disabled while preparing (`initGallery`
+  `:938-1571`, `initAdminFiles` `:1573-1992`), selection kept after download.
+  `app.css` unchanged (`.primary` `:511-521`, 44 px mobile `button` rule
+  `:2645-2682`). Tests `scripts/test-family-portal.mjs` (`:2662-3158` ZIP
+  parser and member/admin routes, `:3183-3328` descriptor bounds, chunked
+  stream, client cut-off and per-account limit, `:13935-14361` markup and
+  VM); ADR `docs/adr/0093-portal-download-selection.md`.
+- `opencode_vscode_famille/DOCS.md` Gallery and files section documents the
+  selection download (button, routes, ZIP, 100 MiB cap); ADR-0093 added to
+  `docs/adr/README.md`; suite 141 tests green.
+- App version bumped to 0.25.0 in the three `config.yaml` files and
+  `integrations/opencode_assist/manifest.json`; the four CHANGELOG copies are
+  identical. ADR: 0093.
+
 ## 0.24.0
 
 - **Atelier admin: 30-day token evolution chart (ADR-0091, amending

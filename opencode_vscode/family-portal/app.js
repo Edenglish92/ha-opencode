@@ -776,6 +776,129 @@
     };
   }
 
+  function triggerBlobDownload(blob, filename) {
+    if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return;
+    var objectUrl = URL.createObjectURL(blob);
+    var anchor = document.createElement('a');
+    anchor.href = objectUrl;
+    anchor.download = filename;
+    anchor.rel = 'noopener';
+    if (anchor.style) anchor.style.display = 'none';
+    if (document.body && typeof document.body.appendChild === 'function') {
+      document.body.appendChild(anchor);
+    }
+    try {
+      if (typeof anchor.click === 'function') anchor.click();
+    } finally {
+      if (anchor.parentNode && typeof anchor.parentNode.removeChild === 'function') {
+        anchor.parentNode.removeChild(anchor);
+      }
+      var revoke = function () {
+        try {
+          URL.revokeObjectURL(objectUrl);
+        } catch (e) {
+          // Liberation non critique.
+        }
+      };
+      if (typeof setTimeout === 'function') setTimeout(revoke, 1000);
+      else revoke();
+    }
+  }
+
+  function downloadSelectedFiles(cfg) {
+    var button = cfg.button || null;
+    var errorEl = cfg.errorEl || null;
+    var actionStatusEl = cfg.actionStatusEl || null;
+    var count = typeof cfg.count === 'number' ? cfg.count : 0;
+    var skipped = 0;
+    if (button) button.disabled = true;
+    if (errorEl) errorEl.textContent = '';
+    function finish() {
+      if (typeof cfg.restore === 'function') cfg.restore();
+      else if (button) button.disabled = false;
+    }
+    fetch(cfg.url, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/zip, application/json',
+        'X-CSRF-Token': cfg.csrf,
+      },
+      body: JSON.stringify(cfg.payload),
+    })
+      .then(function (response) {
+        if (response.status === 401) {
+          window.location.href = '/login';
+          throw new Error('auth');
+        }
+        if (response.headers && typeof response.headers.get === 'function') {
+          var rawSkipped = response.headers.get('X-Files-Skipped');
+          var parsedSkipped = parseInt(rawSkipped, 10);
+          if (isFinite(parsedSkipped) && parsedSkipped > 0) skipped = parsedSkipped;
+        }
+        var skippedMessage =
+          skipped > 0
+            ? ' ' +
+              skipped +
+              ' fichier' +
+              (skipped > 1 ? 's' : '') +
+              ' ignoré' +
+              (skipped > 1 ? 's' : '') +
+              '.'
+            : '';
+        if (!response.ok) {
+          var parse =
+            typeof response.json === 'function' ? response.json() : Promise.resolve(null);
+          return parse
+            .catch(function () {
+              return null;
+            })
+            .then(function (data) {
+              var message =
+                data && typeof data.error === 'string'
+                  ? data.error
+                  : 'HTTP ' + response.status;
+              throw new Error(message + skippedMessage);
+            });
+        }
+        var filename = cfg.fallbackName;
+        if (response.headers && typeof response.headers.get === 'function') {
+          var disposition = response.headers.get('Content-Disposition') || '';
+          var match = /filename="([^"]+)"/.exec(disposition);
+          if (match && match[1]) filename = match[1];
+        }
+        var readBlob =
+          typeof response.blob === 'function'
+            ? response.blob()
+            : Promise.reject(new Error('Réponse invalide.'));
+        return readBlob.then(function (blob) {
+          triggerBlobDownload(blob, filename);
+          var downloaded = Math.max(0, count - skipped);
+          if (actionStatusEl) {
+            var message =
+              downloaded +
+              ' fichier' +
+              (downloaded > 1 ? 's' : '') +
+              ' téléchargé' +
+              (downloaded > 1 ? 's' : '') +
+              '.';
+            if (skippedMessage) message += skippedMessage;
+            actionStatusEl.textContent = message;
+          }
+          if (errorEl) errorEl.textContent = '';
+        });
+      })
+      .catch(function (err) {
+        if (err && err.message === 'auth') return;
+        if (errorEl) {
+          errorEl.textContent =
+            'Téléchargement impossible.' + (err && err.message ? ' ' + err.message : '');
+        }
+      })
+      .then(finish);
+  }
+
   var layoutMeasure = null;
 
   function initLayoutMetrics() {
@@ -843,14 +966,17 @@
     var viewerOpenName = '';
     var selectAllEl = document.getElementById('gallery-select-all');
     var selectedCountEl = document.getElementById('gallery-selected-count');
+    var downloadSelectedBtn = document.getElementById('gallery-download-selected');
     var deleteSelectedBtn = document.getElementById('gallery-delete-selected');
     var actionStatusEl = document.getElementById('gallery-action-status');
+    var downloadUrl = gallery.getAttribute('data-download-url') || '/api/me/files/download';
     var meta = typeof document.querySelector === 'function' ? document.querySelector('meta[name="csrf-token"]') : null;
     var csrf = meta && typeof meta.getAttribute === 'function' ? meta.getAttribute('content') || '' : '';
     var selectedFiles = new Set();
     var loadSeq = 0;
     var deleteDialog = null;
     var deleteSingle = null;
+    var downloading = false;
 
     function setViewerBackgroundInert(active) {
       if (active) {
@@ -1170,6 +1296,9 @@
         selectedCountEl.textContent =
           selectedCount + (selectedCount > 1 ? ' sélectionnés' : ' sélectionné');
       }
+      if (downloadSelectedBtn) {
+        downloadSelectedBtn.disabled = selectedCount === 0 || downloading;
+      }
       if (deleteSelectedBtn) deleteSelectedBtn.disabled = selectedCount === 0;
       var cards = collectByClass(listEl, 'file');
       for (var k = 0; k < cards.length; k += 1) {
@@ -1392,6 +1521,28 @@
         updateSelectionUI();
       });
     }
+    if (downloadSelectedBtn) {
+      downloadSelectedBtn.addEventListener('click', function () {
+        if (downloading) return;
+        var names = visibleSelectedNames();
+        if (names.length === 0) return;
+        downloading = true;
+        downloadSelectedFiles({
+          url: downloadUrl,
+          payload: { names: names },
+          count: names.length,
+          fallbackName: 'atelier-fichiers.zip',
+          csrf: csrf,
+          button: downloadSelectedBtn,
+          errorEl: errorEl,
+          actionStatusEl: actionStatusEl,
+          restore: function () {
+            downloading = false;
+            updateSelectionUI();
+          },
+        });
+      });
+    }
     if (deleteSelectedBtn) {
       deleteSelectedBtn.addEventListener('click', function () {
         var names = visibleSelectedNames();
@@ -1426,6 +1577,7 @@
     var sortEl = document.getElementById('admin-files-sort');
     var selectAllEl = document.getElementById('admin-files-select-all');
     var selectedCountEl = document.getElementById('admin-files-selected-count');
+    var downloadSelectedBtn = document.getElementById('admin-files-download-selected');
     var deleteSelectedBtn = document.getElementById('admin-files-delete-selected');
     var actionStatusEl = document.getElementById('admin-files-action-status');
     var statusEl = document.getElementById('admin-files-status');
@@ -1433,8 +1585,10 @@
     var meta = typeof document.querySelector === 'function' ? document.querySelector('meta[name="csrf-token"]') : null;
     var csrf = meta && typeof meta.getAttribute === 'function' ? meta.getAttribute('content') || '' : '';
     var deleteUrl = root.getAttribute('data-delete-url') || '/api/admin/files/delete';
+    var downloadUrl = root.getAttribute('data-download-url') || '/api/admin/files/download';
     var selected = new Set();
     var deleteSingle = null;
+    var downloading = false;
 
     function keyFor(account, name) {
       return account + '\u0000' + name;
@@ -1509,6 +1663,9 @@
       if (selectedCountEl) {
         selectedCountEl.textContent =
           count + (count > 1 ? ' sélectionnés' : ' sélectionné');
+      }
+      if (downloadSelectedBtn) {
+        downloadSelectedBtn.disabled = count === 0 || downloading;
       }
       if (deleteSelectedBtn) deleteSelectedBtn.disabled = count === 0;
       var secs = sections();
@@ -1782,6 +1939,34 @@
           else selected.delete(key);
         }
         updateSelection();
+      });
+    }
+    if (downloadSelectedBtn) {
+      downloadSelectedBtn.addEventListener('click', function () {
+        if (downloading) return;
+        var visible = visibleItems();
+        var items = [];
+        for (var i = 0; i < visible.length; i += 1) {
+          if (selected.has(itemKey(visible[i]))) {
+            items.push({ account: visible[i].account, name: visible[i].name });
+          }
+        }
+        if (items.length === 0) return;
+        downloading = true;
+        downloadSelectedFiles({
+          url: downloadUrl,
+          payload: { items: items },
+          count: items.length,
+          fallbackName: 'atelier-fichiers-comptes.zip',
+          csrf: csrf,
+          button: downloadSelectedBtn,
+          errorEl: errorEl,
+          actionStatusEl: actionStatusEl,
+          restore: function () {
+            downloading = false;
+            updateSelection();
+          },
+        });
       });
     }
     if (deleteSelectedBtn) {

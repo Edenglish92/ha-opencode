@@ -1330,6 +1330,48 @@ at `:1214-1217`). CSP is unchanged, with
   the previous card, else `#gallery-select-all` (`focusGalleryAfterDelete`,
   `app.js:1208-1230`); a batch deletion returns focus to
   `#gallery-delete-selected`.
+- **Selection download as ZIP (0.25.0, ADR-0093)**: each selection bar adds a
+  `Télécharger la sélection` button before the delete button
+  (`#gallery-download-selected`, `family-portal.mjs:1908`;
+  `#admin-files-download-selected`, `:2168`) and the containers carry
+  `data-download-url` (`/api/me/files/download` at `:1912`,
+  `/api/admin/files/download` at `:2174`). `POST /api/me/files/download`
+  (`handleMeFilesDownload`, `:4472-4489`, routed at `:7167-7174`) takes
+  `{names}` and `POST /api/admin/files/download` (`handleAdminFilesDownload`,
+  `:4491-4506`, routed at `:7037-7040` after the admin gate) takes
+  `{items:[{account,name}]}`, with the deletion controls (1–100 unique
+  entries, `isValidFileName`, existing account, CSRF/Origin, `405` other
+  method for the member route). The admin branch intercepts `POST` only, so
+  `GET /api/admin/files/download` keeps falling back to `/api/admin/files*`
+  (account named `download`). One ZIP download at a time per account
+  (`MAX_CONCURRENT_DOWNLOADS_PER_ACCOUNT`, `:116`, `acquireDownloadSlot`
+  `:3969-3974`, slots released in a `finally` `:4198-4200`); a second request
+  gets `429`. `sendZipSelection` (`:3992-4201`) streams a stored ZIP
+  (method 0, no dependency): the preflight opens each file with
+  `openAccountFile` (`:3756-3788`) and closes the descriptor immediately
+  (`:4025-4030`), then each file is reopened just in time for its entry
+  (`:4075-4080`) and closed before the next one (O(1) descriptor; a reopen
+  failure destroys the response); CRC32 (`crc32Update` `:2040-2046`), local
+  headers with data descriptor and UTF-8 flags, DOS date/time
+  (`zipDosDateTime` `:2048-2055`), back-pressure (`writeZipChunk`
+  `:2072-2099`), central directory and EOCD; entry names re-checked
+  (`isSafeZipEntryName` `:2060-2069`, `:` rejected). Missing, symlink,
+  directory or unsafe entries are skipped and counted in `X-Files-Skipped`,
+  none left → `404`, total over `MAX_DOWNLOAD_TOTAL_BYTES` (`:114`, 100 MiB)
+  → `413` before any byte; the header is present on the `200` stream and on
+  the `404`/`413` JSON responses; `Content-Type: application/zip`,
+  `Content-Disposition` attachment (`atelier-fichiers.zip` /
+  `atelier-fichiers-comptes.zip`), no `Content-Length`; no new `auth.log`
+  event. Client `triggerBlobDownload` (`app.js:779-806`) and
+  `downloadSelectedFiles` (`app.js:808-900`) post JSON, redirect on `401`,
+  show errors in `#gallery-error` / `#admin-files-error` (`HTTP <status>`
+  fallback for a non-JSON body, ` M fichier(s) ignoré(s).` appended when the
+  header is `> 0`), read the filename and `X-Files-Skipped`, show
+  `N fichier(s) téléchargé(s).` (+ ` M fichier(s) ignoré(s).`), keep the
+  selection and restore the button; `app.css` unchanged (`.primary` and the
+  44 px mobile `button` rule). Tests `scripts/test-family-portal.mjs:2662-3158`
+  (ZIP parser, member/admin routes), `:3183-3328` (descriptor bounds, chunked
+  stream, client cut-off, per-account limit) and `:13935-14361` (markup, VM).
 - **Server-side deletion routes (0.14.6)**: `POST /api/me/files/delete`
   (`handleMeFilesDelete`, `family-portal.mjs:4075-4102`, routed
   at `family-portal.mjs:6792-6799` before the GET `/api/me/files/` download route) requires an

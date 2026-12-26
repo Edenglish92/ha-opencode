@@ -1,0 +1,25 @@
+{
+  "verdict": "PASS",
+  "hash": "0a8f0f00066a002290d63afe63459d37b01a0c835e67bf5639842bca865987a4",
+  "session": "ses_d4d438230ffeRy4sFfvw28jUuy",
+  "agent": "reviewer",
+  "created_at": "2026-12-26T14:28:17Z",
+  "findings": "Aucun défaut réel trouvé dans le delta relu (routes ZIP, écrivain ZIP en flux, client, tests, ADR/CHANGELOG et versions 0.25.0 cohérents avec le code et entre eux ; rien de contraire aux risques acceptés).\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "a31abb0c7bedd440bb2fb4fd5fc3cb312eb7d88d",
+    "docs/adr/0093-portal-download-selection.md": "c4266c2e315a96116fc0a88f983c7e4808836330",
+    "docs/adr/README.md": "f35e2913922fcd9b4886adc66ac8a2be660d9766",
+    "integrations/opencode_assist/manifest.json": "e3284883b3b139c2e765bebed0c5cd721dac589a",
+    "opencode_vscode/CHANGELOG.md": "a31abb0c7bedd440bb2fb4fd5fc3cb312eb7d88d",
+    "opencode_vscode/DOCS.md": "1bcfaeaa58b3127a958aa6754ee8135f0c8a0aa5",
+    "opencode_vscode/config.yaml": "2df2cf8c1344037aed0c78eea98a56dfebe30357",
+    "opencode_vscode/family-portal.mjs": "26ea71f33aa1af348c705b2bc830c563846e5060",
+    "opencode_vscode/family-portal/app.js": "73224c465b3f6edfb762998da65114b38ef9aee0",
+    "opencode_vscode_famille/CHANGELOG.md": "a31abb0c7bedd440bb2fb4fd5fc3cb312eb7d88d",
+    "opencode_vscode_famille/DOCS.md": "80cb1653bb48bb2aa19c958c6840d67c7fdc0d40",
+    "opencode_vscode_famille/config.yaml": "8cb9e64cc9b6cd8a7f6a8249ebbd64201d2cec50",
+    "opencode_vscode_ro/CHANGELOG.md": "a31abb0c7bedd440bb2fb4fd5fc3cb312eb7d88d",
+    "opencode_vscode_ro/config.yaml": "9487728bbdf7bf07ed8a38cd72b6af72fb939d9d",
+    "scripts/test-family-portal.mjs": "57f59a238582406d8f78091ee5ce1c0b404cd6a0"
+  }
+}
