@@ -490,6 +490,111 @@ function rawHttp(baseUrl, { method = 'GET', path: reqPath = '/', headers = {}, b
   });
 }
 
+// Requete brute JSON dont la reponse en flux peut etre suspendue (pour tenir un
+// creneau de telechargement) ou coupee en cours d'archive.
+function rawJsonPost(baseUrl, client, csrf, reqPath, json, { pause = false } = {}) {
+  const target = new URL(reqPath, baseUrl);
+  const payload = JSON.stringify(json);
+  const req = http.request({
+    hostname: target.hostname,
+    port: target.port,
+    path: target.pathname + target.search,
+    method: 'POST',
+    headers: {
+      Cookie: [...client.cookies.entries()]
+        .map(([k, v]) => `${k}=${v}`)
+        .join('; '),
+      Origin: baseUrl,
+      'X-CSRF-Token': csrf,
+      'Content-Type': 'application/json',
+      'Content-Length': Buffer.byteLength(payload),
+    },
+  });
+  const response = new Promise((resolve, reject) => {
+    req.once('response', (res) => {
+      if (pause) res.pause();
+      resolve(res);
+    });
+    req.once('error', reject);
+  });
+  req.end(payload);
+  return { req, response };
+}
+
+// Nombre de descripteurs ouverts dans le processus de test (le portail tourne
+// dans le meme processus) : un telechargement ne doit pas en laisser derriere
+// lui.
+function selfFdCount() {
+  return fs.readdirSync('/proc/self/fd').length;
+}
+
+// Trace des ouvertures/fermetures sous une racine (et via /proc/self/fd) :
+// mesure le nombre maximal de descripteurs ouverts en meme temps et ceux qui
+// restent ouverts a la fin.
+function installFdWatch(roots) {
+  const original = {
+    openSync: fs.openSync,
+    closeSync: fs.closeSync,
+    close: fs.close,
+    createReadStream: fs.createReadStream,
+  };
+  const active = new Map();
+  let maxActive = 0;
+  let opens = 0;
+  const tracked = (target) => {
+    const str = String(target);
+    return roots.some((root) => str.startsWith(root)) || str.startsWith('/proc/self/fd/');
+  };
+  const markClosed = (fd) => {
+    active.delete(fd);
+  };
+  fs.openSync = function (target, flags, ...args) {
+    const fd = original.openSync.call(fs, target, flags, ...args);
+    if (tracked(target)) {
+      opens += 1;
+      active.set(fd, String(target));
+      if (active.size > maxActive) maxActive = active.size;
+    }
+    return fd;
+  };
+  fs.closeSync = function (fd, ...args) {
+    markClosed(fd);
+    return original.closeSync.call(fs, fd, ...args);
+  };
+  fs.close = function (fd, ...args) {
+    markClosed(fd);
+    return original.close.call(fs, fd, ...args);
+  };
+  fs.createReadStream = function (target, options, ...args) {
+    const stream = original.createReadStream.call(fs, target, options, ...args);
+    if (options && typeof options.fd === 'number' && active.has(options.fd)) {
+      const fd = options.fd;
+      stream.once('close', () => markClosed(fd));
+    }
+    return stream;
+  };
+  return {
+    get maxActive() {
+      return maxActive;
+    },
+    get opens() {
+      return opens;
+    },
+    get activeCount() {
+      return active.size;
+    },
+    activeTargets() {
+      return [...active.values()];
+    },
+    restore() {
+      fs.openSync = original.openSync;
+      fs.closeSync = original.closeSync;
+      fs.close = original.close;
+      fs.createReadStream = original.createReadStream;
+    },
+  };
+}
+
 // --- Petits utilitaires ---------------------------------------------------
 
 function extractCsrf(html) {
@@ -2545,6 +2650,678 @@ test('suppression fichiers admin : 401/403/400, lot multi-comptes, absent, symli
     assert.ok(log.includes('"event":"admin_file_delete"'));
     assert.ok(log.includes('"actor":"admin"'));
     assert.ok(!log.includes('TOM-SECRET'));
+  } finally {
+    await harness.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 9d. Telechargement de la selection (ZIP en flux) : membre et admin
+// ---------------------------------------------------------------------------
+
+function testCrc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i += 1) {
+    c ^= buf[i];
+    for (let k = 0; k < 8; k += 1) {
+      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+// Relit une archive ZIP store produite par le portail : EOCD, repertoire
+// central, en-tetes locaux, data descriptors et contenu.
+function parseZipArchive(buf) {
+  assert.ok(buf.length >= 22, 'archive ZIP non vide');
+  const eocdOffset = buf.length - 22;
+  assert.equal(buf.readUInt32LE(eocdOffset), 0x06054b50, 'signature EOCD');
+  assert.equal(buf.readUInt16LE(eocdOffset + 4), 0, 'disque EOCD');
+  assert.equal(buf.readUInt16LE(eocdOffset + 6), 0, 'disque repertoire central');
+  const countDisk = buf.readUInt16LE(eocdOffset + 8);
+  const count = buf.readUInt16LE(eocdOffset + 10);
+  const cdSize = buf.readUInt32LE(eocdOffset + 12);
+  const cdOffset = buf.readUInt32LE(eocdOffset + 16);
+  const commentLen = buf.readUInt16LE(eocdOffset + 20);
+  assert.equal(countDisk, count, 'entrees sur ce disque');
+  assert.equal(commentLen, 0, 'commentaire EOCD vide');
+  assert.equal(cdOffset + cdSize, eocdOffset, 'repertoire central contigu a l EOCD');
+  const entries = [];
+  let pos = cdOffset;
+  for (let i = 0; i < count; i += 1) {
+    assert.equal(buf.readUInt32LE(pos), 0x02014b50, 'signature entree centrale');
+    const flags = buf.readUInt16LE(pos + 8);
+    const method = buf.readUInt16LE(pos + 10);
+    const crc = buf.readUInt32LE(pos + 16);
+    const compSize = buf.readUInt32LE(pos + 20);
+    const uncompSize = buf.readUInt32LE(pos + 24);
+    const nameLen = buf.readUInt16LE(pos + 28);
+    const extraLen = buf.readUInt16LE(pos + 30);
+    const commentLenEntry = buf.readUInt16LE(pos + 32);
+    const localOffset = buf.readUInt32LE(pos + 42);
+    const name = buf.subarray(pos + 46, pos + 46 + nameLen).toString('utf8');
+    assert.equal(buf.readUInt32LE(localOffset), 0x04034b50, 'signature en-tete local');
+    const localFlags = buf.readUInt16LE(localOffset + 6);
+    const localMethod = buf.readUInt16LE(localOffset + 8);
+    const localCrc = buf.readUInt32LE(localOffset + 14);
+    const localComp = buf.readUInt32LE(localOffset + 18);
+    const localUncomp = buf.readUInt32LE(localOffset + 22);
+    const localNameLen = buf.readUInt16LE(localOffset + 26);
+    const localExtraLen = buf.readUInt16LE(localOffset + 28);
+    const localName = buf
+      .subarray(localOffset + 30, localOffset + 30 + localNameLen)
+      .toString('utf8');
+    const dataStart = localOffset + 30 + localNameLen + localExtraLen;
+    const data = buf.subarray(dataStart, dataStart + compSize);
+    const descOffset = dataStart + compSize;
+    assert.equal(buf.readUInt32LE(descOffset), 0x08074b50, 'signature data descriptor');
+    const descCrc = buf.readUInt32LE(descOffset + 4);
+    const descComp = buf.readUInt32LE(descOffset + 8);
+    const descUncomp = buf.readUInt32LE(descOffset + 12);
+    entries.push({
+      name,
+      localName,
+      flags,
+      localFlags,
+      method,
+      localMethod,
+      crc,
+      compSize,
+      uncompSize,
+      localCrc,
+      localComp,
+      localUncomp,
+      descCrc,
+      descComp,
+      descUncomp,
+      data,
+      localOffset,
+    });
+    pos += 46 + nameLen + extraLen + commentLenEntry;
+  }
+  assert.equal(pos, cdOffset + cdSize, 'taille du repertoire central');
+  return { entries, count, cdOffset, cdSize };
+}
+
+function assertZipEntry(entry, expectedName, expectedData) {
+  assert.equal(entry.name, expectedName, 'nom dans le repertoire central');
+  assert.equal(entry.localName, expectedName, 'nom dans l en-tete local');
+  assert.equal(entry.method, 0, 'methode store');
+  assert.equal(entry.localMethod, 0, 'methode store locale');
+  assert.equal(entry.flags & 0x0808, 0x0808, 'drapeaux data descriptor + UTF-8');
+  assert.equal(entry.localFlags & 0x0808, 0x0808, 'drapeaux locaux');
+  assert.equal(entry.localCrc, 0, 'CRC nul dans l en-tete local');
+  assert.equal(entry.localComp, 0, 'taille compressee nulle dans l en-tete local');
+  assert.equal(entry.localUncomp, 0, 'taille reelle nulle dans l en-tete local');
+  assert.equal(entry.compSize, expectedData.length, 'taille compressee');
+  assert.equal(entry.uncompSize, expectedData.length, 'taille reelle');
+  assert.equal(entry.crc, testCrc32(expectedData), 'CRC32 central');
+  assert.equal(entry.descCrc, entry.crc, 'CRC32 data descriptor');
+  assert.equal(entry.descComp, expectedData.length, 'taille data descriptor');
+  assert.equal(entry.descUncomp, expectedData.length, 'taille reelle data descriptor');
+  assert.deepEqual(Buffer.from(entry.data), expectedData, 'contenu identique octet pour octet');
+}
+
+test('telechargement selection membre 0.25.0 : ZIP en flux, en-tetes, skipped, erreurs et plafond', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    assert.equal((await adminCreateMember(admin, 'tom', 'tom-password-12345', 'Tom')).status, 303);
+
+    const leaDir = path.join(harness.atelierRoot, 'lea');
+    const tomDir = path.join(harness.atelierRoot, 'tom');
+    fs.mkdirSync(leaDir, { recursive: true });
+    fs.mkdirSync(tomDir, { recursive: true });
+    const photo = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff]);
+    const note = Buffer.from('<p>Note</p>');
+    const accent = Buffer.from('PNG-ACCENTS');
+    const deck = Buffer.from('PPTX-BYTES');
+    const empty = Buffer.alloc(0);
+    fs.writeFileSync(path.join(leaDir, 'photo.png'), photo);
+    fs.writeFileSync(path.join(leaDir, 'note.html'), note);
+    fs.writeFileSync(path.join(leaDir, 'affiche été.png'), accent);
+    fs.writeFileSync(path.join(leaDir, 'deck.pptx'), deck);
+    fs.writeFileSync(path.join(leaDir, 'vide.png'), empty);
+    fs.writeFileSync(path.join(leaDir, 'keep.png'), 'KEEP');
+    fs.writeFileSync(path.join(leaDir, 'a:b.png'), Buffer.from('COLON'));
+    fs.mkdirSync(path.join(leaDir, 'subdir.png'));
+    const outside = path.join(harness.root, 'outside.png');
+    fs.writeFileSync(outside, 'OUTSIDE');
+    fs.symlinkSync(outside, path.join(leaDir, 'link.png'));
+    fs.writeFileSync(path.join(tomDir, 'secret.png'), 'TOM-SECRET');
+
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const csrf = await pageCsrf(lea);
+    const postDownload = (names, opts = {}) =>
+      lea.post('/api/me/files/download', {
+        json: opts.json !== undefined ? opts.json : { names },
+        csrf: opts.csrf === undefined ? csrf : opts.csrf,
+        origin: opts.origin,
+        headers: opts.headers,
+      });
+
+    // Sans session : 401.
+    const anon = makeClient(harness.baseUrl);
+    const anonRes = await anon.post('/api/me/files/download', {
+      json: { names: ['photo.png'] },
+      csrf: 'x',
+    });
+    assert.equal(anonRes.status, 401);
+
+    // Methode : 405 (GET et PUT), et la route n'est pas capturee comme nom.
+    assert.equal((await lea.get('/api/me/files/download')).status, 405);
+    assert.equal(
+      (await lea.request('/api/me/files/download', { method: 'PUT' })).status,
+      405,
+    );
+    assert.equal(
+      (await lea.post('/api/me/files/photo.png', { json: {}, csrf })).status,
+      405,
+    );
+
+    // CSRF ou Origin invalide : 403.
+    assert.equal((await postDownload(['photo.png'], { csrf: 'mauvais' })).status, 403);
+    assert.equal((await postDownload(['photo.png'], { csrf: '' })).status, 403);
+    assert.equal(
+      (await postDownload(['photo.png'], { origin: 'http://evil.test' })).status,
+      403,
+    );
+    assert.equal(
+      (await lea.post('/api/me/files/download', {
+        json: { names: ['photo.png'] },
+        csrf,
+        origin: null,
+      })).status,
+      403,
+    );
+
+    // Corps invalides : 400.
+    const tooMany = Array.from({ length: 101 }, (_, i) => `f${i}.png`);
+    const invalidBodies = [
+      { json: {} },
+      { json: { names: 'photo.png' } },
+      { json: { names: [] } },
+      { json: { names: tooMany } },
+      { json: { names: [42] } },
+      { json: { names: [null] } },
+      { json: { names: ['../photo.png'] } },
+      { json: { names: ['a/b.png'] } },
+      { json: { names: ['a\\b.png'] } },
+      { json: { names: ['.cache.png'] } },
+      { json: { names: ['bad..png'] } },
+      { json: { names: ['nul\u0000.png'] } },
+      { json: { names: ['ignore.txt'] } },
+      { json: { names: ['photo.png', 'photo.png'] } },
+      { json: { names: ['photo.png', '../photo.png'] } },
+    ];
+    for (const entry of invalidBodies) {
+      const res = await postDownload(null, entry);
+      assert.equal(res.status, 400, `corps invalide ${JSON.stringify(entry.json)}`);
+      assert.equal(res.data?.ok, false);
+    }
+
+    // Aucun fichier trouve : 404 JSON, comptage dans X-Files-Skipped.
+    const noneRes = await postDownload(['absent.png']);
+    assert.equal(noneRes.status, 404);
+    assert.deepEqual(noneRes.data, { ok: false, error: 'Fichier introuvable.' });
+    assert.equal(noneRes.headers.get('x-files-skipped'), '1', 'en-tete present sur le 404');
+    const noneMulti = await postDownload(['absent.png', 'link.png', 'subdir.png']);
+    assert.equal(noneMulti.status, 404);
+    assert.equal(noneMulti.headers.get('x-files-skipped'), '3');
+
+    // Journal inchange par les telechargements (comme le telechargement unitaire).
+    const logBefore = readLog(harness);
+
+    // Archive valide : en-tetes, contenu, ordre, noms accentues et vide.
+    const selected = ['photo.png', 'note.html', 'affiche été.png', 'deck.pptx', 'vide.png'];
+    const res = await postDownload(selected);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('content-type'), 'application/zip');
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    assert.equal(res.headers.get('x-files-skipped'), '0');
+    assert.equal(res.headers.get('content-length'), null, 'pas de Content-Length');
+    assert.equal(res.headers.get('transfer-encoding'), 'chunked', 'flux chunked');
+    assert.match(
+      res.headers.get('content-disposition') || '',
+      /^attachment; filename="atelier-fichiers\.zip"/,
+    );
+    const archive = parseZipArchive(res.bytes);
+    assert.equal(archive.count, selected.length);
+    assert.deepEqual(
+      archive.entries.map((entry) => entry.name),
+      selected,
+    );
+    assertZipEntry(archive.entries[0], 'photo.png', photo);
+    assertZipEntry(archive.entries[1], 'note.html', note);
+    assertZipEntry(archive.entries[2], 'affiche été.png', accent);
+    assertZipEntry(archive.entries[3], 'deck.pptx', deck);
+    assertZipEntry(archive.entries[4], 'vide.png', empty);
+
+    // Fichier absent ignore : X-Files-Skipped: 1, contenu reduit.
+    const partial = await postDownload(['absent.png', 'photo.png']);
+    assert.equal(partial.status, 200);
+    assert.equal(partial.headers.get('x-files-skipped'), '1');
+    const partialZip = parseZipArchive(partial.bytes);
+    assert.equal(partialZip.count, 1);
+    assertZipEntry(partialZip.entries[0], 'photo.png', photo);
+
+    // Symlink et repertoire refuses (ignores), jamais hors du dossier du compte.
+    const refused = await postDownload(['link.png', 'subdir.png', 'keep.png']);
+    assert.equal(refused.status, 200);
+    assert.equal(refused.headers.get('x-files-skipped'), '2');
+    const refusedZip = parseZipArchive(refused.bytes);
+    assert.equal(refusedZip.count, 1);
+    assertZipEntry(refusedZip.entries[0], 'keep.png', Buffer.from('KEEP'));
+    assert.ok(fs.existsSync(outside), 'cible du symlink intacte');
+
+    // Nom avec deux-points (prefixe de lecteur Windows) : refuse par
+    // isSafeZipEntryName, ignore, compte et absent de l'archive.
+    const colon = await postDownload(['a:b.png', 'photo.png']);
+    assert.equal(colon.status, 200);
+    assert.equal(colon.headers.get('x-files-skipped'), '1');
+    const colonZip = parseZipArchive(colon.bytes);
+    assert.equal(colonZip.count, 1);
+    assertZipEntry(colonZip.entries[0], 'photo.png', photo);
+    assert.ok(
+      !colonZip.entries.some((entry) => entry.name === 'a:b.png'),
+      'entree avec deux-points absente de l archive',
+    );
+    // Seul fichier refuse : 404, ignore et compte.
+    const colonOnly = await postDownload(['a:b.png']);
+    assert.equal(colonOnly.status, 404);
+    assert.equal(colonOnly.headers.get('x-files-skipped'), '1');
+
+    // Plafond total 100 Mio : 413 JSON avant tout octet (fichier creux).
+    const bigPath = path.join(leaDir, 'big.png');
+    fs.writeFileSync(bigPath, '');
+    fs.truncateSync(bigPath, 100 * 1024 * 1024 + 1);
+    const tooBig = await postDownload(['big.png']);
+    assert.equal(tooBig.status, 413);
+    assert.deepEqual(tooBig.data, {
+      ok: false,
+      error: 'Sélection trop volumineuse (max 100 Mo).',
+    });
+    assert.equal(tooBig.headers.get('x-files-skipped'), '0', 'en-tete present sur le 413');
+    const tooBigMixed = await postDownload(['absent.png', 'photo.png', 'big.png']);
+    assert.equal(tooBigMixed.status, 413);
+    assert.equal(tooBigMixed.data?.ok, false);
+    assert.equal(tooBigMixed.headers.get('x-files-skipped'), '1', 'comptage conserve sur le 413');
+    fs.rmSync(bigPath);
+
+    // Aucun nouvel evenement auth.log pour un telechargement.
+    assert.equal(readLog(harness), logBefore, 'aucun evenement auth.log ajoute');
+  } finally {
+    await harness.close();
+  }
+});
+
+test('telechargement selection admin 0.25.0 : 403 membre, multi-comptes, skipped, erreurs et plafond', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    assert.equal((await adminCreateMember(admin, 'tom', 'tom-password-12345', 'Tom')).status, 303);
+
+    const leaDir = path.join(harness.atelierRoot, 'lea');
+    const tomDir = path.join(harness.atelierRoot, 'tom');
+    fs.mkdirSync(leaDir, { recursive: true });
+    fs.mkdirSync(tomDir, { recursive: true });
+    const a = Buffer.from('A-BYTES');
+    const b = Buffer.from('<p>B</p>');
+    const c = Buffer.from('C-BYTES');
+    fs.writeFileSync(path.join(leaDir, 'a.png'), a);
+    fs.writeFileSync(path.join(leaDir, 'b.html'), b);
+    fs.writeFileSync(path.join(tomDir, 'c.png'), c);
+    fs.writeFileSync(path.join(tomDir, 'secret.png'), 'TOM-SECRET');
+    const outside = path.join(harness.root, 'outside.png');
+    fs.writeFileSync(outside, 'OUTSIDE');
+    fs.symlinkSync(outside, path.join(tomDir, 'link.png'));
+
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const leaCsrf = await pageCsrf(lea);
+
+    const adminPage = await admin.get('/admin');
+    assert.equal(adminPage.status, 200);
+    const adminCsrf = extractCsrf(adminPage.text);
+    const postAdminDownload = (items, opts = {}) =>
+      admin.post('/api/admin/files/download', {
+        json: opts.json !== undefined ? opts.json : { items },
+        csrf: opts.csrf === undefined ? adminCsrf : opts.csrf,
+        origin: opts.origin,
+        headers: opts.headers,
+      });
+
+    // Sans session : 401 ; membre non admin : 403.
+    const anon = makeClient(harness.baseUrl);
+    assert.equal(
+      (await anon.post('/api/admin/files/download', {
+        json: { items: [{ account: 'lea', name: 'a.png' }] },
+        csrf: 'x',
+      })).status,
+      401,
+    );
+    assert.equal(
+      (await lea.post('/api/admin/files/download', {
+        json: { items: [{ account: 'lea', name: 'a.png' }] },
+        csrf: leaCsrf,
+      })).status,
+      403,
+    );
+
+    // GET n'est pas intercepte par la route de telechargement : il retombe
+    // dans /api/admin/files* ; aucun compte download n'existe ici, d'ou 404 « Compte introuvable. » et 405 sur PUT/DELETE.
+    const getDownload = await admin.get('/api/admin/files/download');
+    assert.equal(getDownload.status, 404);
+    assert.deepEqual(getDownload.data, { ok: false, error: 'Compte introuvable.' });
+    // Les autres methodes que POST restent refusees par /api/admin/files*.
+    assert.equal(
+      (await admin.request('/api/admin/files/download', { method: 'PUT' })).status,
+      405,
+    );
+    assert.equal(
+      (await admin.request('/api/admin/files/download', { method: 'DELETE' })).status,
+      405,
+    );
+
+    // CSRF / Origin invalides : 403.
+    assert.equal(
+      (await postAdminDownload([{ account: 'lea', name: 'a.png' }], { csrf: 'mauvais' })).status,
+      403,
+    );
+    assert.equal(
+      (await postAdminDownload([{ account: 'lea', name: 'a.png' }], { origin: 'http://evil.test' }))
+        .status,
+      403,
+    );
+    assert.equal(
+      (await admin.post('/api/admin/files/download', {
+        json: { items: [{ account: 'lea', name: 'a.png' }] },
+        csrf: adminCsrf,
+        origin: null,
+      })).status,
+      403,
+    );
+
+    // Corps invalides : 400 (compte inconnu valide comme pour la suppression).
+    const tooMany = Array.from({ length: 101 }, (_, i) => ({
+      account: 'lea',
+      name: `f${i}.png`,
+    }));
+    const invalidBodies = [
+      { json: {} },
+      { json: { items: 'lea/a.png' } },
+      { json: { items: [] } },
+      { json: { items: tooMany } },
+      { json: { items: ['a.png'] } },
+      { json: { items: [{ account: 'inconnu', name: 'a.png' }] } },
+      { json: { items: [{ account: '../lea', name: 'a.png' }] } },
+      { json: { items: [{ account: 'lea', name: '../a.png' }] } },
+      { json: { items: [{ account: 'lea', name: 'a/b.png' }] } },
+      { json: { items: [{ account: 'lea', name: 'ignore.txt' }] } },
+      { json: { items: [{ account: 'lea', name: '.cache.png' }] } },
+      { json: { items: [{ account: 'lea', name: 42 }] } },
+      { json: { items: [{ account: 'lea' }] } },
+      { json: { items: [{ account: 'lea', name: 'a.png' }, { account: 'lea', name: 'a.png' }] } },
+      { json: { items: [{ account: 'lea', name: 'a.png' }, { account: 'inconnu', name: 'b.png' }] } },
+    ];
+    for (const entry of invalidBodies) {
+      const res = await postAdminDownload(null, entry);
+      assert.equal(res.status, 400, `corps invalide ${JSON.stringify(entry.json)}`);
+      assert.equal(res.data?.ok, false);
+    }
+
+    // Aucun fichier trouve : 404 JSON, comptage dans X-Files-Skipped.
+    const noneRes = await postAdminDownload([{ account: 'tom', name: 'absent.png' }]);
+    assert.equal(noneRes.status, 404);
+    assert.deepEqual(noneRes.data, { ok: false, error: 'Fichier introuvable.' });
+    assert.equal(noneRes.headers.get('x-files-skipped'), '1', 'en-tete present sur le 404');
+    const noneMulti = await postAdminDownload([
+      { account: 'tom', name: 'absent.png' },
+      { account: 'tom', name: 'link.png' },
+    ]);
+    assert.equal(noneMulti.status, 404);
+    assert.equal(noneMulti.headers.get('x-files-skipped'), '2');
+
+    const logBefore = readLog(harness);
+
+    // Archive multi-comptes : chemins <compte>/<nom>.
+    const items = [
+      { account: 'lea', name: 'a.png' },
+      { account: 'tom', name: 'c.png' },
+      { account: 'lea', name: 'b.html' },
+    ];
+    const res = await postAdminDownload(items);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('content-type'), 'application/zip');
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    assert.equal(res.headers.get('x-files-skipped'), '0');
+    assert.equal(res.headers.get('content-length'), null, 'pas de Content-Length');
+    assert.equal(res.headers.get('transfer-encoding'), 'chunked', 'flux chunked');
+    assert.match(
+      res.headers.get('content-disposition') || '',
+      /^attachment; filename="atelier-fichiers-comptes\.zip"/,
+    );
+    const archive = parseZipArchive(res.bytes);
+    assert.equal(archive.count, 3);
+    assert.deepEqual(
+      archive.entries.map((entry) => entry.name),
+      ['lea/a.png', 'tom/c.png', 'lea/b.html'],
+    );
+    assertZipEntry(archive.entries[0], 'lea/a.png', a);
+    assertZipEntry(archive.entries[1], 'tom/c.png', c);
+    assertZipEntry(archive.entries[2], 'lea/b.html', b);
+
+    // Fichier absent et symlink ignores : X-Files-Skipped: 2.
+    const partial = await postAdminDownload([
+      { account: 'tom', name: 'absent.png' },
+      { account: 'tom', name: 'link.png' },
+      { account: 'tom', name: 'secret.png' },
+    ]);
+    assert.equal(partial.status, 200);
+    assert.equal(partial.headers.get('x-files-skipped'), '2');
+    const partialZip = parseZipArchive(partial.bytes);
+    assert.equal(partialZip.count, 1);
+    assertZipEntry(partialZip.entries[0], 'tom/secret.png', Buffer.from('TOM-SECRET'));
+    assert.ok(fs.existsSync(outside), 'cible du symlink intacte');
+
+    // Plafond total 100 Mio : 413 JSON avant tout octet.
+    const bigPath = path.join(tomDir, 'big.png');
+    fs.writeFileSync(bigPath, '');
+    fs.truncateSync(bigPath, 100 * 1024 * 1024 + 1);
+    const tooBig = await postAdminDownload([{ account: 'tom', name: 'big.png' }]);
+    assert.equal(tooBig.status, 413);
+    assert.deepEqual(tooBig.data, {
+      ok: false,
+      error: 'Sélection trop volumineuse (max 100 Mo).',
+    });
+    assert.equal(tooBig.headers.get('x-files-skipped'), '0', 'en-tete present sur le 413');
+    const tooBigMixed = await postAdminDownload([
+      { account: 'tom', name: 'absent.png' },
+      { account: 'tom', name: 'big.png' },
+    ]);
+    assert.equal(tooBigMixed.status, 413);
+    assert.equal(tooBigMixed.headers.get('x-files-skipped'), '1', 'comptage conserve sur le 413');
+    fs.rmSync(bigPath);
+
+    // Aucun evenement auth.log ajoute.
+    assert.equal(readLog(harness), logBefore, 'aucun evenement auth.log ajoute');
+  } finally {
+    await harness.close();
+  }
+});
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function waitUntil(fn, message, timeoutMs = 4000) {
+  const start = Date.now();
+  let last = null;
+  while (Date.now() - start < timeoutMs) {
+    last = await fn();
+    if (last) return last;
+    await sleep(25);
+  }
+  assert.fail(`${message} (dernier resultat : ${JSON.stringify(last)})`);
+}
+
+async function waitForFdBase(expected, label, timeoutMs = 4000) {
+  const start = Date.now();
+  let count = selfFdCount();
+  while (count !== expected && Date.now() - start < timeoutMs) {
+    await sleep(25);
+    count = selfFdCount();
+  }
+  assert.equal(count, expected, `${label} : ${count} descripteurs au lieu de ${expected}`);
+}
+
+test('telechargement selection 0.25.0 : preflight sans descripteur conserve, O(1) dans le flux, aucun fd residuel', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const leaDir = path.join(harness.atelierRoot, 'lea');
+    fs.mkdirSync(leaDir, { recursive: true });
+    const names = [];
+    for (let i = 0; i < 12; i += 1) {
+      const name = `f${i}.png`;
+      names.push(name);
+      fs.writeFileSync(path.join(leaDir, name), Buffer.alloc(4096, 0x41 + i));
+    }
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const csrf = await pageCsrf(lea);
+    const adminCsrf = extractCsrf((await admin.get('/admin')).text);
+
+    // Prealable : stabiliser les sockets keep-alive avant la mesure de base.
+    assert.equal((await lea.get('/api/me/files')).status, 200);
+    assert.equal((await admin.get('/api/admin/files/lea')).status, 200);
+    const baseFds = selfFdCount();
+
+    const watch = installFdWatch([harness.atelierRoot]);
+    let member;
+    let adminRes;
+    try {
+      member = await lea.post('/api/me/files/download', { json: { names }, csrf });
+      assert.equal(member.status, 200);
+      assert.equal(member.headers.get('content-length'), null, 'pas de Content-Length');
+      assert.equal(member.headers.get('transfer-encoding'), 'chunked', 'flux chunked');
+      const memberZip = parseZipArchive(member.bytes);
+      assert.equal(memberZip.count, names.length);
+      assert.equal(
+        watch.maxActive <= 2,
+        true,
+        `au plus deux descripteurs a la fois (vu ${watch.maxActive})`,
+      );
+      assert.equal(watch.activeCount, 0, 'aucun descripteur ouvert entre deux requetes');
+      adminRes = await admin.post('/api/admin/files/download', {
+        json: { items: names.map((name) => ({ account: 'lea', name })) },
+        csrf: adminCsrf,
+      });
+      assert.equal(adminRes.status, 200);
+      assert.equal(adminRes.headers.get('content-length'), null, 'pas de Content-Length admin');
+      assert.equal(adminRes.headers.get('transfer-encoding'), 'chunked', 'flux chunked admin');
+      const adminZip = parseZipArchive(adminRes.bytes);
+      assert.equal(adminZip.count, names.length);
+      // Laisse passer les evenements 'close' des flux avant de conclure.
+      const until = Date.now();
+      while (watch.activeCount !== 0 && Date.now() - until < 1000) await sleep(10);
+    } finally {
+      watch.restore();
+    }
+    // Plancher large : chaque openAccountFile trace 3 ouvertures (racine, dossier,
+    // fichier), d'ou plus d'un passage par entree (preflight puis lecture) sur les deux requetes ; O(1) et absence de fuite = maxActive <= 2, activeCount === 0 et retour de /proc/self/fd a la base.
+    assert.ok(
+      watch.opens >= names.length * 4,
+      `relecture juste a temps (${watch.opens} ouvertures tracees)`,
+    );
+    assert.ok(watch.maxActive <= 2, `O(1) descripteurs (max ${watch.maxActive})`);
+    assert.equal(watch.activeCount, 0, 'tous les descripteurs traces sont fermes');
+
+    // Retour au niveau de base des descripteurs du processus.
+    await waitForFdBase(baseFds, 'apres telechargement ZIP membre et admin');
+  } finally {
+    await harness.close();
+  }
+});
+
+test('telechargement selection 0.25.0 : coupure client en cours d archive et 1 ZIP simultane par compte', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const leaDir = path.join(harness.atelierRoot, 'lea');
+    fs.mkdirSync(leaDir, { recursive: true });
+    const petit = Buffer.from('PETIT');
+    fs.writeFileSync(path.join(leaDir, 'petit.png'), petit);
+    // Plusieurs Mio : le serveur est bloque en back-pressure des que le client
+    // suspend la lecture, donc le creneau de telechargement reste tenu.
+    const gros = Buffer.alloc(16 * 1024 * 1024, 0x62);
+    fs.writeFileSync(path.join(leaDir, 'gros.png'), gros);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const csrf = await pageCsrf(lea);
+    assert.equal((await lea.get('/api/me/files')).status, 200);
+    const baseFds = selfFdCount();
+
+    // 1 ZIP simultane par compte.
+    const first = rawJsonPost(
+      harness.baseUrl,
+      lea,
+      csrf,
+      '/api/me/files/download',
+      { names: ['gros.png'] },
+      { pause: true },
+    );
+    const firstRes = await first.response;
+    firstRes.on('error', () => {});
+    assert.equal(firstRes.statusCode, 200);
+    assert.equal(firstRes.headers['content-length'], undefined);
+    assert.equal(firstRes.headers['transfer-encoding'], 'chunked');
+    const busy = await lea.post('/api/me/files/download', { json: { names: ['petit.png'] }, csrf });
+    assert.equal(busy.status, 429, 'second telechargement refuse pendant le premier');
+    assert.deepEqual(busy.data, {
+      ok: false,
+      error: "Un autre téléchargement d'archive est déjà en cours. Réessayez dans un instant.",
+    });
+
+    // Coupure du client apres les premiers octets de l archive.
+    let abortedBytes = 0;
+    const aborted = new Promise((resolve) => {
+      firstRes.once('data', (chunk) => {
+        abortedBytes = chunk.length;
+        firstRes.destroy();
+        first.req.destroy();
+        resolve();
+      });
+    });
+    firstRes.resume();
+    await aborted;
+    assert.ok(abortedBytes > 0, 'des octets avaient ete recus avant la coupure');
+
+    // Le serveur repond encore et le creneau est libere.
+    const resumed = await waitUntil(async () => {
+      const res = await lea.post('/api/me/files/download', {
+        json: { names: ['petit.png'] },
+        csrf,
+      });
+      return res.status === 200 ? res : null;
+    }, 'creneau libere apres coupure client');
+    const resumedZip = parseZipArchive(resumed.bytes);
+    assert.equal(resumedZip.count, 1);
+    assertZipEntry(resumedZip.entries[0], 'petit.png', petit);
+    const list = await lea.get('/api/me/files');
+    assert.equal(list.status, 200, 'le serveur repond encore apres la coupure');
+
+    // Aucun descripteur residuel apres la coupure.
+    await waitForFdBase(baseFds, 'apres coupure client en cours d archive');
   } finally {
     await harness.close();
   }
@@ -11971,6 +12748,10 @@ function createVmDom() {
         this.focused = true;
         doc.activeElement = this;
       },
+      click() {
+        this.clicked = (this.clicked || 0) + 1;
+        doc.lastClicked = this;
+      },
       contains(other) {
         if (!other) return false;
         if (other === this) return true;
@@ -12095,7 +12876,10 @@ function buildGalleryFixture() {
   const gallery = dom.el('section', {
     id: 'gallery',
     className: 'gallery',
-    attrs: { 'data-files-url': '/api/me/files' },
+    attrs: {
+      'data-files-url': '/api/me/files',
+      'data-download-url': '/api/me/files/download',
+    },
     parent: main,
   });
   const statusEl = dom.el('p', { id: 'gallery-status', className: 'status', text: 'Chargement…', parent: gallery });
@@ -12103,6 +12887,12 @@ function buildGalleryFixture() {
   const listEl = dom.el('ul', { id: 'gallery-list', className: 'files', parent: gallery });
   const selectAll = dom.el('input', { id: 'gallery-select-all', parent: main });
   const selectedCount = dom.el('span', { id: 'gallery-selected-count', text: '0 sélectionné', parent: main });
+  const downloadSelected = dom.el('button', {
+    id: 'gallery-download-selected',
+    className: 'primary',
+    disabled: true,
+    parent: main,
+  });
   const deleteSelected = dom.el('button', {
     id: 'gallery-delete-selected',
     className: 'danger',
@@ -12145,6 +12935,7 @@ function buildGalleryFixture() {
     listEl,
     selectAll,
     selectedCount,
+    downloadSelected,
     deleteSelected,
     actionStatus,
     typeEl,
@@ -12701,6 +13492,12 @@ function buildAdminFixture() {
   const sortEl = dom.el('select', { id: 'admin-files-sort', value: 'recent', parent: main });
   const selectAll = dom.el('input', { id: 'admin-files-select-all', parent: main });
   const selectedCount = dom.el('span', { id: 'admin-files-selected-count', text: '0 sélectionné', parent: main });
+  const downloadSelected = dom.el('button', {
+    id: 'admin-files-download-selected',
+    className: 'primary',
+    disabled: true,
+    parent: main,
+  });
   const deleteSelected = dom.el('button', {
     id: 'admin-files-delete-selected',
     className: 'danger',
@@ -12712,7 +13509,10 @@ function buildAdminFixture() {
   const errorEl = dom.el('p', { id: 'admin-files-error', parent: main });
   const root = dom.el('div', {
     id: 'admin-files',
-    attrs: { 'data-delete-url': '/api/admin/files/delete' },
+    attrs: {
+      'data-delete-url': '/api/admin/files/delete',
+      'data-download-url': '/api/admin/files/download',
+    },
     parent: main,
   });
 
@@ -12816,6 +13616,7 @@ function buildAdminFixture() {
     sortEl,
     selectAll,
     selectedCount,
+    downloadSelected,
     deleteSelected,
     actionStatus,
     statusEl,
@@ -13116,6 +13917,447 @@ test('Admin 0.14.6 (VM initAdminFiles) : filtre/tri par compte, selection multi-
   await flushPromises();
   assert.equal(fixture.sections.tom.emptyNone.hidden, false);
   assert.equal(fixture.statusEl.textContent, 'Aucun fichier.');
+});
+
+function vmHeaders(map) {
+  const lower = {};
+  for (const [key, value] of Object.entries(map || {})) {
+    lower[String(key).toLowerCase()] = String(value);
+  }
+  return {
+    get(name) {
+      const key = String(name).toLowerCase();
+      return Object.prototype.hasOwnProperty.call(lower, key) ? lower[key] : null;
+    },
+  };
+}
+
+test('Galerie/Admin 0.25.0 : markup bouton Telecharger la selection et data-download-url', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const leaDir = path.join(harness.atelierRoot, 'lea');
+    fs.mkdirSync(leaDir, { recursive: true });
+    fs.writeFileSync(path.join(leaDir, 'photo.png'), 'x');
+
+    const page = await admin.get('/app/files');
+    assert.equal(page.status, 200);
+    assert.equal(page.headers.get('content-security-policy'), CSP, 'CSP inchangee');
+    const downloadBtn =
+      '<button type="button" id="gallery-download-selected" class="primary" disabled>Télécharger la sélection</button>';
+    const deleteBtn =
+      '<button type="button" id="gallery-delete-selected" class="danger" disabled>Supprimer la sélection</button>';
+    assert.ok(page.text.includes(downloadBtn));
+    assert.ok(page.text.includes(deleteBtn));
+    assert.ok(
+      page.text.indexOf(downloadBtn) < page.text.indexOf(deleteBtn),
+      'bouton telecharger avant supprimer',
+    );
+    assert.ok(page.text.includes('data-download-url="/api/me/files/download"'));
+    assert.ok(!/<script(?![^>]*\bsrc=)[^>]*>/i.test(page.text), 'aucun script inline');
+
+    const adminFiles = await admin.get('/admin/files');
+    assert.equal(adminFiles.status, 200);
+    const adminDownload =
+      '<button type="button" id="admin-files-download-selected" class="primary" disabled>Télécharger la sélection</button>';
+    const adminDelete =
+      '<button type="button" id="admin-files-delete-selected" class="danger" disabled>Supprimer la sélection</button>';
+    assert.ok(adminFiles.text.includes(adminDownload));
+    assert.ok(adminFiles.text.includes(adminDelete));
+    assert.ok(
+      adminFiles.text.indexOf(adminDownload) < adminFiles.text.indexOf(adminDelete),
+      'bouton telecharger avant supprimer (admin)',
+    );
+    assert.ok(adminFiles.text.includes('data-download-url="/api/admin/files/download"'));
+    assert.ok(!/<script(?![^>]*\bsrc=)[^>]*>/i.test(adminFiles.text), 'aucun script inline');
+
+    const appSource = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'app.js'), 'utf8');
+    assert.ok(!appSource.includes('innerHTML'), 'aucun innerHTML dans app.js');
+    assert.match(appSource, /'\/api\/me\/files\/download'/);
+    assert.match(appSource, /'\/api\/admin\/files\/download'/);
+    assert.match(appSource, /Accept: 'application\/zip, application\/json'/);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('Galerie 0.25.0 (VM initGallery) : telechargement de la selection, en-tetes, skipped et erreurs', async () => {
+  const fixture = buildGalleryFixture();
+  const listFiles = [
+    { name: 'a.png', size: 100, modified: '2026-06-06T00:00:00.000Z', type: 'image/png' },
+    { name: 'b.html', size: 200, modified: '2026-06-05T00:00:00.000Z', type: 'text/html' },
+  ];
+  const fetchCalls = [];
+  let downloadImpl = null;
+  const windowMock = { location: { href: '' } };
+  const createdUrls = [];
+  const revokedUrls = [];
+  const timeouts = [];
+  const context = vm.createContext({
+    document: fixture.doc,
+    window: windowMock,
+    URL: {
+      createObjectURL(blob) {
+        const url = 'blob:mock-' + (createdUrls.length + 1);
+        createdUrls.push({ url, blob });
+        return url;
+      },
+      revokeObjectURL(url) {
+        revokedUrls.push(url);
+      },
+    },
+    setTimeout(fn, ms) {
+      timeouts.push({ fn, ms });
+      return timeouts.length;
+    },
+    fetch(url, options) {
+      fetchCalls.push({ url, options });
+      if (url === '/api/me/files') {
+        return Promise.resolve({
+          status: 200,
+          ok: true,
+          json: () => Promise.resolve({ files: listFiles }),
+        });
+      }
+      if (url === '/api/me/files/download') return downloadImpl(url, options);
+      return Promise.reject(new Error('fetch inattendu: ' + url));
+    },
+    formatSize: (bytes) => (typeof bytes === 'number' ? bytes + ' o' : ''),
+    formatDate: () => 'date',
+    iconFor: () => '📄',
+    isRasterName: (name) => /\.(png|jpe?g|webp|gif)$/i.test(name),
+    isRasterFile: () => false,
+  });
+  vm.runInContext(`${vmAppSource()}\nthis.__gallery = { initGallery };`, context);
+  context.__gallery.initGallery();
+  await flushPromises();
+
+  assert.equal(fixture.downloadSelected.disabled, true, 'desactive a selection vide');
+  fixture.selectAll.checked = true;
+  changeNode(fixture.selectAll);
+  assert.equal(fixture.downloadSelected.disabled, false, 'active avec selection');
+
+  const blob = { marker: 'zip' };
+  downloadImpl = () =>
+    Promise.resolve({
+      status: 200,
+      ok: true,
+      headers: vmHeaders({
+        'Content-Disposition': 'attachment; filename="atelier-fichiers.zip"',
+        'X-Files-Skipped': '0',
+      }),
+      blob: () => Promise.resolve(blob),
+    });
+  const before = fetchCalls.length;
+  clickNode(fixture.downloadSelected);
+  await flushPromises();
+  const call = fetchCalls.slice(before).find((c) => c.url === '/api/me/files/download');
+  assert.ok(call, 'POST telechargement envoye');
+  assert.equal(call.options.method, 'POST');
+  assert.equal(call.options.credentials, 'same-origin');
+  assert.equal(call.options.headers['Content-Type'], 'application/json');
+  assert.equal(call.options.headers.Accept, 'application/zip, application/json');
+  assert.equal(call.options.headers['X-CSRF-Token'], 'csrf-test');
+  assert.deepEqual(JSON.parse(call.options.body), { names: ['a.png', 'b.html'] });
+  assert.equal(createdUrls.length, 1);
+  assert.equal(createdUrls[0].blob, blob);
+  const anchor = fixture.doc.lastClicked;
+  assert.ok(anchor, 'ancre cliquee');
+  assert.equal(anchor.tagName, 'A');
+  assert.equal(anchor.href, 'blob:mock-1');
+  assert.equal(anchor.download, 'atelier-fichiers.zip');
+  assert.equal(anchor.clicked, 1);
+  assert.equal(fixture.body.children.includes(anchor), false, 'ancre retiree du DOM');
+  assert.equal(timeouts.length, 1);
+  assert.equal(timeouts[0].ms, 1000);
+  timeouts[0].fn();
+  assert.deepEqual(revokedUrls, ['blob:mock-1']);
+  assert.equal(fixture.actionStatus.textContent, '2 fichiers téléchargés.');
+  assert.equal(fixture.errorEl.textContent, '');
+  assert.equal(fixture.selectedCount.textContent, '2 sélectionnés', 'selection conservee');
+  assert.equal(fixture.downloadSelected.disabled, false, 'bouton restaure');
+
+  // Fichier ignore : X-Files-Skipped affiche, nom lu dans Content-Disposition.
+  downloadImpl = () =>
+    Promise.resolve({
+      status: 200,
+      ok: true,
+      headers: vmHeaders({
+        'Content-Disposition': 'attachment; filename="autre.zip"',
+        'X-Files-Skipped': '1',
+      }),
+      blob: () => Promise.resolve(blob),
+    });
+  clickNode(fixture.downloadSelected);
+  await flushPromises();
+  assert.equal(fixture.actionStatus.textContent, '1 fichier téléchargé. 1 fichier ignoré.');
+  assert.equal(fixture.doc.lastClicked.download, 'autre.zip');
+
+  // Repli sur le nom fixe sans Content-Disposition.
+  downloadImpl = () =>
+    Promise.resolve({
+      status: 200,
+      ok: true,
+      headers: vmHeaders({}),
+      blob: () => Promise.resolve(blob),
+    });
+  clickNode(fixture.downloadSelected);
+  await flushPromises();
+  assert.equal(fixture.doc.lastClicked.download, 'atelier-fichiers.zip');
+
+  // Bouton desactive pendant la preparation puis restaure.
+  let resolveDownload;
+  downloadImpl = () =>
+    new Promise((resolve) => {
+      resolveDownload = resolve;
+    });
+  clickNode(fixture.downloadSelected);
+  assert.equal(fixture.downloadSelected.disabled, true, 'desactive pendant la preparation');
+  resolveDownload({
+    status: 200,
+    ok: true,
+    headers: vmHeaders({}),
+    blob: () => Promise.resolve(blob),
+  });
+  await flushPromises();
+  assert.equal(fixture.downloadSelected.disabled, false, 'bouton restaure apres succes');
+
+  // Erreur HTTP : message dans #gallery-error, selection conservee.
+  fixture.errorEl.textContent = 'ancien';
+  downloadImpl = () =>
+    Promise.resolve({
+      status: 403,
+      ok: false,
+      json: () => Promise.resolve({ ok: false, error: 'Accès refusé.' }),
+    });
+  clickNode(fixture.downloadSelected);
+  await flushPromises();
+  assert.equal(fixture.errorEl.textContent, 'Téléchargement impossible. Accès refusé.');
+  assert.equal(fixture.downloadSelected.disabled, false);
+  assert.equal(fixture.selectedCount.textContent, '2 sélectionnés');
+
+  // Corps non JSON (500 texte) : repli HTTP <status>, aucune SyntaxError.
+  downloadImpl = () =>
+    Promise.resolve({
+      status: 500,
+      ok: false,
+      headers: vmHeaders({}),
+      json: () => Promise.reject(new SyntaxError('Unexpected token < in JSON')),
+    });
+  clickNode(fixture.downloadSelected);
+  await flushPromises();
+  assert.equal(fixture.errorEl.textContent, 'Téléchargement impossible. HTTP 500');
+
+  // 404 avec fichiers ignores : X-Files-Skipped ajoute au message d'erreur.
+  downloadImpl = () =>
+    Promise.resolve({
+      status: 404,
+      ok: false,
+      headers: vmHeaders({ 'X-Files-Skipped': '2' }),
+      json: () => Promise.resolve({ ok: false, error: 'Fichier introuvable.' }),
+    });
+  clickNode(fixture.downloadSelected);
+  await flushPromises();
+  assert.equal(
+    fixture.errorEl.textContent,
+    'Téléchargement impossible. Fichier introuvable. 2 fichiers ignorés.',
+  );
+
+  // 413 avec un fichier ignore (singulier).
+  downloadImpl = () =>
+    Promise.resolve({
+      status: 413,
+      ok: false,
+      headers: vmHeaders({ 'X-Files-Skipped': '1' }),
+      json: () => Promise.resolve({ ok: false, error: 'Sélection trop volumineuse (max 100 Mo).' }),
+    });
+  clickNode(fixture.downloadSelected);
+  await flushPromises();
+  assert.equal(
+    fixture.errorEl.textContent,
+    'Téléchargement impossible. Sélection trop volumineuse (max 100 Mo). 1 fichier ignoré.',
+  );
+
+  // Erreur reseau.
+  downloadImpl = () => Promise.reject(new Error('reseau'));
+  clickNode(fixture.downloadSelected);
+  await flushPromises();
+  assert.equal(fixture.errorEl.textContent, 'Téléchargement impossible. reseau');
+
+  // 401 -> /login.
+  windowMock.location.href = '';
+  downloadImpl = () =>
+    Promise.resolve({ status: 401, ok: false, json: () => Promise.resolve(null) });
+  clickNode(fixture.downloadSelected);
+  await flushPromises();
+  assert.equal(windowMock.location.href, '/login');
+});
+
+test('Admin 0.25.0 (VM initAdminFiles) : telechargement multi-comptes, skipped et erreurs', async () => {
+  const fixture = buildAdminFixture();
+  const fetchCalls = [];
+  let downloadImpl = null;
+  const windowMock = { location: { href: '' } };
+  const createdUrls = [];
+  const revokedUrls = [];
+  const timeouts = [];
+  const context = vm.createContext({
+    document: fixture.doc,
+    window: windowMock,
+    URL: {
+      createObjectURL(blob) {
+        const url = 'blob:admin-' + (createdUrls.length + 1);
+        createdUrls.push({ url, blob });
+        return url;
+      },
+      revokeObjectURL(url) {
+        revokedUrls.push(url);
+      },
+    },
+    setTimeout(fn, ms) {
+      timeouts.push({ fn, ms });
+      return timeouts.length;
+    },
+    fetch(url, options) {
+      fetchCalls.push({ url, options });
+      if (url === '/api/admin/files/download') return downloadImpl(url, options);
+      return Promise.reject(new Error('fetch inattendu: ' + url));
+    },
+    formatSize: (bytes) => (typeof bytes === 'number' ? bytes + ' o' : ''),
+    formatDate: () => 'date',
+    iconFor: () => '📄',
+    isRasterName: () => false,
+    isRasterFile: () => false,
+  });
+  vm.runInContext(`${vmAppSource()}\nthis.__admin = { initAdminFiles };`, context);
+  context.__admin.initAdminFiles();
+  await flushPromises();
+
+  assert.equal(fixture.downloadSelected.disabled, true, 'desactive a selection vide');
+  const boxLea = fixture.sections.lea.items['a.png'].box;
+  const boxTom = fixture.sections.tom.items['d.png'].box;
+  boxLea.checked = true;
+  changeNode(boxLea);
+  boxTom.checked = true;
+  changeNode(boxTom);
+  assert.equal(fixture.downloadSelected.disabled, false, 'active avec selection');
+  assert.equal(fixture.selectedCount.textContent, '2 sélectionnés');
+
+  const blob = { marker: 'zip-admin' };
+  downloadImpl = () =>
+    Promise.resolve({
+      status: 200,
+      ok: true,
+      headers: vmHeaders({
+        'Content-Disposition': 'attachment; filename="atelier-fichiers-comptes.zip"',
+        'X-Files-Skipped': '0',
+      }),
+      blob: () => Promise.resolve(blob),
+    });
+  const before = fetchCalls.length;
+  clickNode(fixture.downloadSelected);
+  await flushPromises();
+  const call = fetchCalls.slice(before).find((c) => c.url === '/api/admin/files/download');
+  assert.ok(call, 'POST telechargement admin envoye');
+  assert.equal(call.options.method, 'POST');
+  assert.equal(call.options.credentials, 'same-origin');
+  assert.equal(call.options.headers['Content-Type'], 'application/json');
+  assert.equal(call.options.headers.Accept, 'application/zip, application/json');
+  assert.equal(call.options.headers['X-CSRF-Token'], 'csrf-test');
+  assert.deepEqual(JSON.parse(call.options.body), {
+    items: [
+      { account: 'tom', name: 'd.png' },
+      { account: 'lea', name: 'a.png' },
+    ],
+  });
+  assert.equal(createdUrls.length, 1);
+  assert.equal(createdUrls[0].blob, blob);
+  const anchor = fixture.doc.lastClicked;
+  assert.ok(anchor, 'ancre cliquee');
+  assert.equal(anchor.tagName, 'A');
+  assert.equal(anchor.href, 'blob:admin-1');
+  assert.equal(anchor.download, 'atelier-fichiers-comptes.zip');
+  assert.equal(anchor.clicked, 1);
+  assert.equal(fixture.body.children.includes(anchor), false, 'ancre retiree du DOM');
+  assert.equal(timeouts.length, 1);
+  assert.equal(timeouts[0].ms, 1000);
+  timeouts[0].fn();
+  assert.deepEqual(revokedUrls, ['blob:admin-1']);
+  assert.equal(fixture.actionStatus.textContent, '2 fichiers téléchargés.');
+  assert.equal(fixture.errorEl.textContent, '');
+  assert.equal(fixture.selectedCount.textContent, '2 sélectionnés', 'selection conservee');
+  assert.equal(fixture.downloadSelected.disabled, false, 'bouton restaure');
+  assert.equal(boxLea.checked, true, 'case lea conservee');
+  assert.equal(boxTom.checked, true, 'case tom conservee');
+
+  // Fichier ignore.
+  downloadImpl = () =>
+    Promise.resolve({
+      status: 200,
+      ok: true,
+      headers: vmHeaders({ 'X-Files-Skipped': '1' }),
+      blob: () => Promise.resolve(blob),
+    });
+  clickNode(fixture.downloadSelected);
+  await flushPromises();
+  assert.equal(fixture.actionStatus.textContent, '1 fichier téléchargé. 1 fichier ignoré.');
+  assert.equal(fixture.doc.lastClicked.download, 'atelier-fichiers-comptes.zip');
+
+  // Erreur HTTP : message dans #admin-files-error.
+  downloadImpl = () =>
+    Promise.resolve({
+      status: 403,
+      ok: false,
+      json: () => Promise.resolve({ ok: false, error: 'Accès refusé.' }),
+    });
+  clickNode(fixture.downloadSelected);
+  await flushPromises();
+  assert.equal(fixture.errorEl.textContent, 'Téléchargement impossible. Accès refusé.');
+  assert.equal(fixture.downloadSelected.disabled, false);
+  assert.equal(fixture.selectedCount.textContent, '2 sélectionnés');
+
+  // Corps non JSON (500 texte) : repli HTTP <status>, aucune SyntaxError.
+  downloadImpl = () =>
+    Promise.resolve({
+      status: 500,
+      ok: false,
+      headers: vmHeaders({}),
+      json: () => Promise.reject(new SyntaxError('Unexpected token < in JSON')),
+    });
+  clickNode(fixture.downloadSelected);
+  await flushPromises();
+  assert.equal(fixture.errorEl.textContent, 'Téléchargement impossible. HTTP 500');
+
+  // 413 avec fichiers ignores : X-Files-Skipped ajoute au message d'erreur.
+  downloadImpl = () =>
+    Promise.resolve({
+      status: 413,
+      ok: false,
+      headers: vmHeaders({ 'X-Files-Skipped': '3' }),
+      json: () => Promise.resolve({ ok: false, error: 'Sélection trop volumineuse (max 100 Mo).' }),
+    });
+  clickNode(fixture.downloadSelected);
+  await flushPromises();
+  assert.equal(
+    fixture.errorEl.textContent,
+    'Téléchargement impossible. Sélection trop volumineuse (max 100 Mo). 3 fichiers ignorés.',
+  );
+
+  // Erreur reseau.
+  downloadImpl = () => Promise.reject(new Error('reseau'));
+  clickNode(fixture.downloadSelected);
+  await flushPromises();
+  assert.equal(fixture.errorEl.textContent, 'Téléchargement impossible. reseau');
+
+  // 401 -> /login.
+  windowMock.location.href = '';
+  downloadImpl = () =>
+    Promise.resolve({ status: 401, ok: false, json: () => Promise.resolve(null) });
+  clickNode(fixture.downloadSelected);
+  await flushPromises();
+  assert.equal(windowMock.location.href, '/login');
 });
 
 test('Galerie/Admin 0.14.6 (statique) : CSS 44 px, styles preserves, aucune ressource externe', () => {

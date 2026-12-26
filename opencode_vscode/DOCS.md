@@ -148,7 +148,13 @@ controls, multi-account selection and deletion to `/admin/files`
 `inert` background, focus restoration to an attached trigger or a stable
 neighbour (`opencode_vscode/family-portal.mjs:1559-1580,1736-1757,3244-3271,3273-3315`,
 `opencode_vscode/family-portal/app.js:532-1807`, `opencode_vscode/family-portal/app.css:1693-1776`,
-ADR-0069).
+ADR-0069). The 0.25.0 addition adds a `Télécharger la sélection` button and
+two POST routes (`POST /api/me/files/download`, `POST /api/admin/files/download`)
+that stream a stored ZIP of the selection (100 MiB cap, one ZIP at a time per
+account, `X-Files-Skipped` header on the stream and on the 404/413 refusals,
+no descriptor kept between entries, no new dependency;
+`opencode_vscode/family-portal.mjs:3992-4201,4472-4506`,
+`opencode_vscode/family-portal/app.js:779-900`, ADR-0093).
 
 ## Hardening
 

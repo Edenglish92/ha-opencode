@@ -111,7 +111,9 @@ const THREAD_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
 const MAX_UPLOAD_FILES = 100;
 const MAX_UPLOAD_TOTAL_BYTES = 100 * 1024 * 1024;
+const MAX_DOWNLOAD_TOTAL_BYTES = 100 * 1024 * 1024;
 const MAX_CONCURRENT_UPLOADS_PER_ACCOUNT = 1;
+const MAX_CONCURRENT_DOWNLOADS_PER_ACCOUNT = 1;
 const UPLOAD_BODY_TIMEOUT_MS = 15000;
 const TITLE_SYNC_BUDGET_MS = 800;
 const TITLE_SYNC_MAX_CALLS = 2;
@@ -1903,10 +1905,11 @@ function renderFilesPage({ account, csrf }) {
 <div class="gallery-selection">
 <label><input type="checkbox" id="gallery-select-all"> Tout sélectionner</label>
 <span id="gallery-selected-count" class="selection-count" aria-live="polite">0 sélectionné</span>
+<button type="button" id="gallery-download-selected" class="primary" disabled>Télécharger la sélection</button>
 <button type="button" id="gallery-delete-selected" class="danger" disabled>Supprimer la sélection</button>
 <span id="gallery-action-status" class="status" role="status"></span>
 </div>
-<section id="gallery" class="gallery" data-files-url="/api/me/files">
+<section id="gallery" class="gallery" data-files-url="/api/me/files" data-download-url="/api/me/files/download">
 <p id="gallery-status" class="status" role="status">Chargement…</p>
 <p id="gallery-error" class="error" role="alert"></p>
 <ul id="gallery-list" class="files"></ul>
@@ -2013,6 +2016,88 @@ function contentDisposition(disposition, name) {
   )}`;
 }
 
+// --- Archive ZIP en flux (methode store, sans dependance) ------------------
+
+const ZIP_LOCAL_SIG = 0x04034b50;
+const ZIP_DESCRIPTOR_SIG = 0x08074b50;
+const ZIP_CENTRAL_SIG = 0x02014b50;
+const ZIP_EOCD_SIG = 0x06054b50;
+// bit 3 (data descriptor) + bit 11 (noms UTF-8)
+const ZIP_FLAGS = 0x0808;
+
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    let c = i;
+    for (let k = 0; k < 8; k += 1) {
+      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32Update(crc, chunk) {
+  let c = (crc ^ 0xffffffff) >>> 0;
+  for (let i = 0; i < chunk.length; i += 1) {
+    c = CRC32_TABLE[(c ^ chunk[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function zipDosDateTime(mtime) {
+  const date = mtime instanceof Date && Number.isFinite(mtime.getTime()) ? mtime : new Date(0);
+  const year = Math.min(2107, Math.max(1980, date.getFullYear()));
+  const dosDate = ((year - 1980) << 9) | ((date.getMonth() + 1) << 5) | date.getDate();
+  const dosTime =
+    (date.getHours() << 11) | (date.getMinutes() << 5) | Math.floor(date.getSeconds() / 2);
+  return { date: dosDate & 0xffff, time: dosTime & 0xffff };
+}
+
+// Defense en profondeur sur le nom d'entree ZIP : ni separateur inverse, ni
+// deux-points (prefixe de lecteur Windows, « C:x »), ni segment vide/./..,
+// ni NUL, ni chemin absolu.
+function isSafeZipEntryName(name) {
+  if (typeof name !== 'string' || name.length === 0) return false;
+  if (name.includes('\u0000') || name.includes('\\') || name.includes(':')) return false;
+  if (name.startsWith('/')) return false;
+  const parts = name.split('/');
+  for (const part of parts) {
+    if (part === '' || part === '.' || part === '..') return false;
+  }
+  return true;
+}
+
+// Ecriture avec back-pressure : attend 'drain' quand write() renvoie false.
+function writeZipChunk(res, chunk) {
+  if (res.destroyed || res.writableEnded) {
+    return Promise.reject(new Error('reponse fermee'));
+  }
+  if (res.write(chunk)) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      res.removeListener('drain', onDrain);
+      res.removeListener('close', onClose);
+      res.removeListener('error', onError);
+    };
+    const onDrain = () => {
+      cleanup();
+      resolve();
+    };
+    const onClose = () => {
+      cleanup();
+      reject(new Error('reponse fermee'));
+    };
+    const onError = (err) => {
+      cleanup();
+      reject(err);
+    };
+    res.once('drain', onDrain);
+    res.once('close', onClose);
+    res.once('error', onError);
+  });
+}
+
 function renderAdminFilesPage({ account, csrf, groups }) {
   const sections = groups
     .map(({ item, files }) => {
@@ -2080,12 +2165,13 @@ function renderAdminFilesPage({ account, csrf, groups }) {
 <div class="gallery-selection admin-files-selection">
 <label><input type="checkbox" id="admin-files-select-all"> Tout sélectionner</label>
 <span id="admin-files-selected-count" class="selection-count" aria-live="polite">0 sélectionné</span>
+<button type="button" id="admin-files-download-selected" class="primary" disabled>Télécharger la sélection</button>
 <button type="button" id="admin-files-delete-selected" class="danger" disabled>Supprimer la sélection</button>
 <span id="admin-files-action-status" class="status" role="status"></span>
 </div>
 <p id="admin-files-status" class="status" role="status"></p>
 <p id="admin-files-error" class="error" role="alert"></p>
-<div id="admin-files" class="admin-files" data-delete-url="/api/admin/files/delete">
+<div id="admin-files" class="admin-files" data-delete-url="/api/admin/files/delete" data-download-url="/api/admin/files/download">
 ${sections || '<p class="muted">Aucun compte.</p>'}
 </div>
 <div id="admin-files-delete-dialog" class="modal" role="dialog" aria-modal="true" aria-labelledby="admin-files-delete-title" aria-describedby="admin-files-delete-text" hidden>
@@ -2897,6 +2983,7 @@ export function createPortal(options = {}) {
   const rateAccounts = new Map();
   const rateSockets = new Map();
   const uploadInFlight = new Map();
+  const downloadInFlight = new Map();
   const titleSyncFailures = new Map();
   const historyAttempts = new Map();
   const historyInFlight = new Map();
@@ -3879,6 +3966,240 @@ export function createPortal(options = {}) {
     stream.pipe(res);
   }
 
+  function acquireDownloadSlot(username) {
+    const current = downloadInFlight.get(username) || 0;
+    if (current >= MAX_CONCURRENT_DOWNLOADS_PER_ACCOUNT) return false;
+    downloadInFlight.set(username, current + 1);
+    return true;
+  }
+
+  function releaseDownloadSlot(username) {
+    const current = downloadInFlight.get(username) || 0;
+    if (current <= 1) downloadInFlight.delete(username);
+    else downloadInFlight.set(username, current - 1);
+  }
+
+  // Archive ZIP en flux (methode store) de la selection : chaque fichier est
+  // ouvert par openAccountFile (descripteur, O_NOFOLLOW, dossier du compte),
+  // les absents/refuses sont ignores et comptes dans X-Files-Skipped. Aucune
+  // lecture complete en memoire ; le total est plafonne avant le premier octet
+  // puis controle pendant le flux. Le preflight ouvre chaque fichier, releve
+  // ses stats et referme aussitot le descripteur : aucun fd n'est conserve
+  // entre deux entrees. Pendant le flux, chaque fichier est rouvert juste a
+  // temps puis referme avant l'entree suivante (O(1) fd par requete). Un
+  // fichier disparu entre le preflight et sa lecture interrompt le flux.
+  // Un seul telechargement ZIP simultane par compte (429 sinon).
+  async function sendZipSelection(res, entries, archiveName) {
+    const accounts = [...new Set(entries.map((entry) => entry.account))];
+    const acquired = [];
+    const releaseSlots = () => {
+      while (acquired.length > 0) releaseDownloadSlot(acquired.pop());
+    };
+    for (const username of accounts) {
+      if (!acquireDownloadSlot(username)) {
+        releaseSlots();
+        sendJson(res, 429, {
+          ok: false,
+          error:
+            "Un autre téléchargement d'archive est déjà en cours. Réessayez dans un instant.",
+        });
+        return;
+      }
+      acquired.push(username);
+    }
+    try {
+      // Preflight : stats de chaque entree, aucun descripteur conserve.
+      const selected = [];
+      let skipped = 0;
+      let totalBytes = 0;
+      for (const entry of entries) {
+        if (!isSafeZipEntryName(entry.entryName)) {
+          skipped += 1;
+          continue;
+        }
+        const file = openAccountFile(entry.account, entry.name);
+        if (!file.ok) {
+          skipped += 1;
+          continue;
+        }
+        const stats = file.stats;
+        try {
+          fs.closeSync(file.fd);
+        } catch {
+          /* ignore */
+        }
+        totalBytes += stats.size;
+        selected.push({
+          account: entry.account,
+          name: entry.name,
+          entryName: entry.entryName,
+          stats,
+        });
+      }
+      const skippedHeaders = { 'X-Files-Skipped': String(skipped) };
+      if (selected.length === 0) {
+        sendJson(res, 404, { ok: false, error: 'Fichier introuvable.' }, skippedHeaders);
+        return;
+      }
+      if (totalBytes > MAX_DOWNLOAD_TOTAL_BYTES) {
+        sendJson(
+          res,
+          413,
+          { ok: false, error: 'Sélection trop volumineuse (max 100 Mo).' },
+          skippedHeaders,
+        );
+        return;
+      }
+      res.writeHead(200, {
+        ...SECURITY_HEADERS,
+        'Content-Type': 'application/zip',
+        'Content-Disposition': contentDisposition('attachment', archiveName),
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'no-store',
+        'X-Files-Skipped': String(skipped),
+      });
+      let clientClosed = false;
+      const onResClose = () => {
+        clientClosed = true;
+      };
+      res.on('close', onResClose);
+      res.on('error', onResClose);
+      const central = [];
+      let offset = 0;
+      let dataWritten = 0;
+      try {
+        for (const item of selected) {
+          if (clientClosed || res.destroyed) throw new Error('reponse fermee');
+          // Reouverture juste a temps : le descripteur n'est ouvert que pour
+          // la duree de cette entree.
+          const reopened = openAccountFile(item.account, item.name);
+          if (!reopened.ok) throw new Error('fichier indisponible');
+          let fd = reopened.fd;
+          let stream;
+          try {
+            stream = fs.createReadStream(reopened.path, { fd, autoClose: true });
+            fd = null;
+          } catch (err) {
+            try {
+              fs.closeSync(fd);
+            } catch {
+              /* ignore */
+            }
+            throw err;
+          }
+          const nameBuf = Buffer.from(item.entryName, 'utf8');
+          const dos = zipDosDateTime(item.stats.mtime);
+          const localOffset = offset;
+          const local = Buffer.alloc(30);
+          local.writeUInt32LE(ZIP_LOCAL_SIG, 0);
+          local.writeUInt16LE(20, 4);
+          local.writeUInt16LE(ZIP_FLAGS, 6);
+          local.writeUInt16LE(0, 8);
+          local.writeUInt16LE(dos.time, 10);
+          local.writeUInt16LE(dos.date, 12);
+          local.writeUInt32LE(0, 14);
+          local.writeUInt32LE(0, 18);
+          local.writeUInt32LE(0, 22);
+          local.writeUInt16LE(nameBuf.length, 26);
+          local.writeUInt16LE(0, 28);
+          let crc = 0;
+          let size = 0;
+          const onStreamResClose = () => {
+            if (!stream.destroyed) stream.destroy();
+          };
+          res.once('close', onStreamResClose);
+          try {
+            await writeZipChunk(res, local);
+            await writeZipChunk(res, nameBuf);
+            offset += 30 + nameBuf.length;
+            for await (const chunk of stream) {
+              if (clientClosed || res.destroyed) throw new Error('reponse fermee');
+              crc = crc32Update(crc, chunk);
+              size += chunk.length;
+              dataWritten += chunk.length;
+              if (dataWritten > MAX_DOWNLOAD_TOTAL_BYTES) {
+                throw new Error('selection trop volumineuse');
+              }
+              await writeZipChunk(res, chunk);
+            }
+          } finally {
+            res.removeListener('close', onStreamResClose);
+            await new Promise((resolve) => {
+              if (stream.closed) {
+                resolve();
+                return;
+              }
+              let done = false;
+              const finish = () => {
+                if (done) return;
+                done = true;
+                resolve();
+              };
+              stream.once('close', finish);
+              try {
+                stream.destroy();
+              } catch {
+                finish();
+              }
+            });
+          }
+          offset += size;
+          const descriptor = Buffer.alloc(16);
+          descriptor.writeUInt32LE(ZIP_DESCRIPTOR_SIG, 0);
+          descriptor.writeUInt32LE(crc >>> 0, 4);
+          descriptor.writeUInt32LE(size >>> 0, 8);
+          descriptor.writeUInt32LE(size >>> 0, 12);
+          await writeZipChunk(res, descriptor);
+          offset += 16;
+          central.push({ nameBuf, dos, crc: crc >>> 0, size, localOffset });
+        }
+        const centralOffset = offset;
+        for (const entry of central) {
+          const header = Buffer.alloc(46);
+          header.writeUInt32LE(ZIP_CENTRAL_SIG, 0);
+          header.writeUInt16LE(20, 4);
+          header.writeUInt16LE(20, 6);
+          header.writeUInt16LE(ZIP_FLAGS, 8);
+          header.writeUInt16LE(0, 10);
+          header.writeUInt16LE(entry.dos.time, 12);
+          header.writeUInt16LE(entry.dos.date, 14);
+          header.writeUInt32LE(entry.crc, 16);
+          header.writeUInt32LE(entry.size, 20);
+          header.writeUInt32LE(entry.size, 24);
+          header.writeUInt16LE(entry.nameBuf.length, 28);
+          header.writeUInt16LE(0, 30);
+          header.writeUInt16LE(0, 32);
+          header.writeUInt16LE(0, 34);
+          header.writeUInt16LE(0, 36);
+          header.writeUInt32LE(0, 38);
+          header.writeUInt32LE(entry.localOffset, 42);
+          await writeZipChunk(res, header);
+          await writeZipChunk(res, entry.nameBuf);
+          offset += 46 + entry.nameBuf.length;
+        }
+        const centralSize = offset - centralOffset;
+        const eocd = Buffer.alloc(22);
+        eocd.writeUInt32LE(ZIP_EOCD_SIG, 0);
+        eocd.writeUInt16LE(0, 4);
+        eocd.writeUInt16LE(0, 6);
+        eocd.writeUInt16LE(central.length, 8);
+        eocd.writeUInt16LE(central.length, 10);
+        eocd.writeUInt32LE(centralSize, 12);
+        eocd.writeUInt32LE(centralOffset, 16);
+        eocd.writeUInt16LE(0, 20);
+        await writeZipChunk(res, eocd);
+        res.end();
+      } catch {
+        if (!res.destroyed) res.destroy();
+      } finally {
+        res.removeListener('close', onResClose);
+        res.removeListener('error', onResClose);
+      }
+    } finally {
+      releaseSlots();
+    }
+  }
+
   function handleFilesPageGet(req, res, sess) {
     const authed = requireAuthPage(sess, res);
     if (!authed) return;
@@ -4143,6 +4464,45 @@ export function createPortal(options = {}) {
       }
     }
     sendJson(res, 200, { ok: true, deleted, errors });
+  }
+
+  // Telechargement de la selection en archive ZIP (membre : son dossier ;
+  // admin : chemins <compte>/<nom>). Memes controles que les suppressions ;
+  // aucun evenement auth.log (comme le telechargement unitaire).
+  async function handleMeFilesDownload(req, res, sess) {
+    const authed = requireAuthApi(sess, res);
+    if (!authed) return;
+    const raw = await readBody(req, MAX_API_BYTES);
+    const data = parseBodyData(raw, req.headers['content-type']);
+    if (!guardOriginAndCsrfJson(req, res, authed, data)) return;
+    const checked = validateDeleteNames(data);
+    if (!checked.ok) {
+      sendJson(res, 400, { ok: false, error: checked.error });
+      return;
+    }
+    const entries = checked.names.map((name) => ({
+      account: authed.account.username,
+      name,
+      entryName: name,
+    }));
+    await sendZipSelection(res, entries, 'atelier-fichiers.zip');
+  }
+
+  async function handleAdminFilesDownload(req, res, sess) {
+    const raw = await readBody(req, MAX_API_BYTES);
+    const data = parseBodyData(raw, req.headers['content-type']);
+    if (!guardOriginAndCsrfJson(req, res, sess, data)) return;
+    const checked = validateAdminDeleteItems(data);
+    if (!checked.ok) {
+      sendJson(res, 400, { ok: false, error: checked.error });
+      return;
+    }
+    const entries = checked.items.map((item) => ({
+      account: item.account,
+      name: item.name,
+      entryName: `${item.account}/${item.name}`,
+    }));
+    await sendZipSelection(res, entries, 'atelier-fichiers-comptes.zip');
   }
 
   async function createOpencodeSessionFor(account) {
@@ -6672,6 +7032,12 @@ export function createPortal(options = {}) {
         await handleAdminFilesDelete(req, res, sess, ip);
         return;
       }
+      // Seul POST est intercepte ici : GET /api/admin/files/download reste
+      // traite par /api/admin/files* (compte nomme « download »).
+      if (pathname === '/api/admin/files/download' && method === 'POST') {
+        await handleAdminFilesDownload(req, res, sess);
+        return;
+      }
       if (pathname === '/api/admin/files' || pathname.startsWith('/api/admin/files/')) {
         if (method !== 'GET') {
           sendJson(res, 405, { ok: false, error: 'Méthode non autorisée.' });
@@ -6795,6 +7161,15 @@ export function createPortal(options = {}) {
         return;
       }
       await handleMeFilesDelete(req, res, sess, ip);
+      return;
+    }
+
+    if (pathname === '/api/me/files/download') {
+      if (method !== 'POST') {
+        sendJson(res, 405, { ok: false, error: 'Méthode non autorisée.' });
+        return;
+      }
+      await handleMeFilesDownload(req, res, sess);
       return;
     }
 
