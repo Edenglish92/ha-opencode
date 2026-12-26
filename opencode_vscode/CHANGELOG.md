@@ -1,5 +1,72 @@
 # Changelog
 
+## 0.27.0
+
+- **Atelier admin: bounded parallel usage series and raised budget (ADR-0095,
+  amending ADR-0091)**: the 30-day chart of `/admin` showed only « Évolution
+  indisponible (lecture des messages OpenCode incomplète ou en erreur). »
+  (`opencode_vscode/family-portal.mjs:2269`). `fetchOpencodeUsageSeries`
+  (`:3559-3689`) walked the mapped sessions **sequentially** under a 6 s
+  series budget (`min(6000 ms, 8000 ms − table read)`, the budget options
+  never being passed by `main()` `:7765-7774`), with an 80-page global cap that
+  a family above 81 sessions reached even when every session answered a short
+  page. Fix: the sessions are now read through a **bounded worker pool** of
+  `USAGE_SERIES_CONCURRENCY = 4` sessions in flight at most (`:73`, exported;
+  `worker` `:3591-3676`, `workerCount`/`Promise.all` `:3677-3678`), one
+  session per worker, the pages of a session staying sequential through the
+  cursor (`:3623-3624`, `:3667-3668`). Bounds kept strict under concurrency: a
+  global page slot is reserved before the request (`globalPages += 1`,
+  `:3616-3619`); the global deadline is checked before every request
+  (`:3611-3615`) with per-request timeout `min(requestTimeoutMs, remaining)`
+  (`:3629`); an `aborted` flag (`:3585-3586`) set by any error (`:3671-3674`),
+  page cap (`:3603-3610`), exhausted deadline (`:3612-3614`) or cursor loop
+  (`:3663-3666`) stops every worker from launching a new read (`:3592`,
+  `:3602`) while in-flight requests settle inside `Promise.all`; any
+  incomplete read still returns `{available:false, series:null}` with no
+  partial series and nothing cached (`:3679`, cache `:3024`, `:3560-3563`,
+  `:3687`). Semantics unchanged: stop on empty page, page under 200, oldest
+  `time.created` before the window or absent `cursor.next`
+  (`:3654-3662`), repeated cursor aborts, 8 pages per session (`:3603`),
+  200 messages per page, `type=assistant`, `order=desc` then cursor without
+  `order`, only `type`/`time.created`/five counters kept (`:3639-3649`), SVG
+  rendering `:2264-2419`, 60 s success-only cache, admin-only `/admin` route.
+  **Raised defaults** (the only value changes):
+  `USAGE_SERIES_MAX_PAGES` **80 → 200** (`:76`),
+  `DEFAULT_USAGE_SERIES_TIMEOUT_MS` **6000 → 12000** (`:70`),
+  `DEFAULT_ADMIN_USAGE_TOTAL_MS` **8000 → 16000** (`:71`); `usageTimeoutMs`
+  (4000 ms, `:58`), `USAGE_SERIES_MESSAGE_LIMIT` (200, `:74`),
+  `USAGE_SERIES_MAX_PAGES_PER_SESSION` (8, `:75`) unchanged. Worst case `/admin`
+  cold load ~16 s (table + series, series capped at 12 s) and up to 4
+  concurrent message payloads on OpenCode instead of 1; ADR-0095 gives the
+  bound calculation (`48 pages / 4 × ≈0.5 s ≈ 6 s` for 40 sessions from the
+  ADR-0091 latencies) and the rollback. Tests
+  `scripts/test-family-portal.mjs`: 0.24.0 default assertions updated to
+  12000/16000 (`:16490-16491`); new 0.27.0 block `:17278-17797` — constants
+  (`:17445-17450`), 85 mapped sessions (beyond the old 80-page cap) read in
+  full with legend and totals (`:17452-17498`), fake OpenCode with a
+  deterministic N-in-flight barrier (safety timeout armed at the first message
+  request only) proving `maxInFlight === USAGE_SERIES_CONCURRENCY` and real
+  parallelism, then a 250 ms series budget on 40 sessions × 100 ms pages
+  yielding « indisponible » with lower bounds (`total >=
+  USAGE_SERIES_CONCURRENCY`, `maxInFlight === USAGE_SERIES_CONCURRENCY`, no
+  request started more than 250 ms + margin after the first message request)
+  and bounded elapsed time (`:17500-17598`), parallel session error (a delayed
+  HTTP 500 on a non-first session while other reads are in flight; no request
+  left in flight when the page returns) returning `{available:false}` with no
+  partial SVG, no new session launched and no cache (next load retries,
+  `:17600-17677`), the 8-pages per-session cap exceeded returning indisponible
+  after exactly 8 pages and no cache (`:17679-17744`), and the 200-pages global
+  cap exceeded (201 sessions, exactly 200 pages served) returning indisponible
+  with no cache (`:17746-17797`); 153 tests green (`node
+  scripts/test-family-portal.mjs` and `node --check
+  opencode_vscode/family-portal.mjs`).
+- `opencode_vscode_famille/DOCS.md` documents the bounded concurrency, the
+  raised caps and the new tests; ADR-0095 added to `docs/adr/README.md`.
+  `opencode_vscode/DOCS.md` did not repeat the series section.
+- App version bumped to 0.27.0 in the three `config.yaml` files and
+  `integrations/opencode_assist/manifest.json`; the four CHANGELOG copies are
+  identical. ADR: 0095.
+
 ## 0.26.0
 
 - **Atelier: organisation of files and folders inside the account directory

@@ -1484,7 +1484,7 @@ at `:1214-1217`). CSP is unchanged, with
   (`opencode_vscode/family-portal/app.js:532-542,549,1173`) while `data-name`
   and displayed names carry the relative path. Inline Markdown images remain
   limited to root files (`markdown.js` unchanged; see the agent prompt).
-  Tests `scripts/test-family-portal.mjs:17552-17665` lower both caps and check
+  Tests `scripts/test-family-portal.mjs:18077-18190` lower both caps and check
   the bounded listings, the absent leaked descriptors and (with
   `opendirSync`/`readSync` counting) the stop mid-enumeration for member and
   admin listing.
@@ -1689,70 +1689,94 @@ Administrator-only pages (`family-portal.mjs:5125-5143`):
   `handleAdminPage` (`:6440-6478`, route `await` at `:6951`) passes the
   summary to `renderAdminPage` (`:2370-2445`). Admin only: same `/admin` gate
   (`requireAdminPage`, `:5125`), no new route, member `403`.
-- **Évolution des tokens sur 30 jours (0.24.0, ADR-0091)** — under the usage
-  table, `renderAdminUsageChart` (`:2157-2312`) renders a server-side SVG
+- **Évolution des tokens sur 30 jours (0.24.0, ADR-0091 ; lectures parallèles
+  bornées et plafonds relevés en 0.27.0, ADR-0095)** — under the usage
+  table, `renderAdminUsageChart` (`:2264-2419`) renders a server-side SVG
   figure (no library, no JS, CSP unchanged): `<figure class="admin-usage-chart">`
   with `<figcaption>`, `<svg class="admin-usage-svg" viewBox="0 0 380 250"
   role="img" aria-labelledby="usage-chart-title usage-chart-desc">`,
   `<title>`/`<desc>`, 30 `<g class="usage-chart-day" data-date>` columns and
   stacked `<rect class="usage-chart-seg chart-cN">` per account (day with no
   token = empty column), each rect carrying a `<title>` (day, account, tokens),
-  Y axis with **5 grid lines/ticks** (loop `step = 0..4`, `:2205-2215`):
+  Y axis with **5 grid lines/ticks** (loop `step = 0..4`, `:2313-2322`):
   minimum scale 4 and integer steps so the labels stay strictly increasing and
-  aligned on the grid (`usageChartAxisMax`, `:2124-2138`), formatted in short
-  k/M (`formatCompactTokens`, `:2111-2122`), X labels every 5 days and the
+  aligned on the grid (`usageChartAxisMax`, `:2231-2245`), formatted in short
+  k/M (`formatCompactTokens`, `:2218-2229`), X labels every 5 days and the
   last day, an `<ul class="admin-chart-legend">` (swatch + escaped account
   name + total) and a collapsible `<details class="admin-chart-data">` table
   (same `data-label` cards and explicit ARIA `role`s, see below). Beyond 8
   accounts the palette repeats but a distinct SVG hatch pattern is overlaid
   (8 colours × 1 solid + 6 hatches = 56 unique combinations; repeated beyond
-  56): `USAGE_CHART_PATTERNS` (`:74-83`), style mapping (`:2173-2178`),
-  `<defs><pattern id="usage-chart-p-N">` (`:2216-2223`), overlay `<rect
-  class="usage-chart-hatch-overlay" fill="url(#usage-chart-p-N)">` (`:2244`),
-  legend swatch with its own `usage-chart-legend-p-<index>` pattern (`:2279`),
+  56): `USAGE_CHART_PATTERNS` (`:81-88`), style mapping (`:2280-2285`),
+  `<defs><pattern id="usage-chart-p-N">` (`:2323-2330`), overlay `<rect
+  class="usage-chart-hatch-overlay" fill="url(#usage-chart-p-N)">` (`:2351`),
+  legend swatch with its own `usage-chart-legend-p-<index>` pattern (`:2386`),
   CSS hatch/swatch (`app.css:1737-1749`, `:1768-1784`). Palette
   `--chart-1..8` per theme, contrast AA (`app.css:36-43`, `:89-96`,
   `:141-148`); chart styles `app.css:1696-1806` (`max-width: 560px`,
   `width: 100%`, `height: auto`). If every account is 0 the figure shows
-  « Aucune consommation de tokens sur les 30 derniers jours. » (`:2189`) with no
+  « Aucune consommation de tokens sur les 30 derniers jours. » (`:2296`) with no
   SVG; a failed read shows « Évolution indisponible (lecture des messages
-  OpenCode incomplète ou en erreur). » (`:2162`) with no partial chart and the
-  table stays intact. `renderAdminUsageSection` passes the series at `:2319`
-  and inserts the figure after the table at `:2366`; POST error renders pass
-  no series and show no chart (`:2413`).
-  Aggregation (`buildUsageSeries`, `:806-872`) covers the 30 local calendar
-  days **Europe/Paris including today**: `usageWindowDays` (`:743-750`),
+  OpenCode incomplète ou en erreur). » (`:2269`) with no partial chart and the
+  table stays intact. `renderAdminUsageSection` passes the series at `:2426`
+  and inserts the figure after the table at `:2473`; error renders pass no
+  `series` to `renderAdminPage` (e.g. the admin POST error render
+  `:6864-6869`), so the chart helper returns no figure, and
+  `renderAdminUsageSection` returns `''` when `usage` is absent (`:2424`).
+  Aggregation (`buildUsageSeries`, `:819-885`) covers the 30 local calendar
+  days **Europe/Paris including today**: `usageWindowDays` (`:756-763`),
   `usageDayKey` via `Intl.DateTimeFormat` with `timeZone: 'Europe/Paris'`
-  (`:721-734`, same mechanism as `atelier-web.mjs:756-773`), `localDayStartMs`
-  by binary search over the day key so DST is exact (`:754-767`). Per account
+  (`:734-747`, same mechanism as `atelier-web.mjs:756-773`), `localDayStartMs`
+  by binary search over the day key so DST is exact (`:767-780`). Per account
   (visible + hidden, `opencodeSessionId` deduplicated, gone session ignored,
   unmapped session ignored) and per day, the metric is the sum of the five
   counters of each **assistant** message with a non-empty `finish` and a
-  `tokens` object (`parseOpencodeUsageMessage`, `:771-789`; in-progress
+  `tokens` object (`parseOpencodeUsageMessage`, `:784-802`; in-progress
   assistant without tokens/finish ignored). Only `type`, `time.created` and
   the counters are kept; content, title, model and cost are dropped (the
   message payload still carries `content`, never stored, displayed or logged).
-  Fetch (`fetchOpencodeUsageSeries`, `:3441-3548`): shares the session index
+  Fetch (`fetchOpencodeUsageSeries`, `:3559-3689`): shares the session index
   cache, keeps mapped sessions present in the index with
-  `time.updated >= startMs` (`:3450-3460`), requests
+  `time.updated >= startMs` (`:3569-3579`), requests
   `GET /api/session/<id>/message?order=desc&limit=200&type=assistant` then
-  cursor pages without `order` (`:3488-3498`; the API rejects `order` combined
-  with `cursor`), stops on empty page, page under 200, oldest `time.created`
-  before the window, or no next cursor (`:3515-3532`), with 8 pages max per
-  session, 80 pages total, and `usageSeriesTimeoutMs` default 6000 ms
-  (`:66`, option `:2878-2881`); the overall `/admin` usage budget
-  `adminUsageTotalMs` default 8000 ms (`:67`, option `:2882`, `:6459-6461`)
-  gives the series only the time left after the table read. Any error,
-  timeout, invalid payload, cursor loop, page cap or exhausted budget returns
-  `{available:false}` (no partial chart, never cached); a complete success is
-  cached separately for 60 s (`usageSeriesCache`, `:2910`, `:3443-3445`,
-  `:3546`). Same admin-only `/admin` route; no new endpoint.
-  Tests: `scripts/test-family-portal.mjs:15204-15990` (parsing, Paris day
+  cursor pages without `order` (`:3620-3631`, `:3623-3624`; the API rejects
+  `order` combined with `cursor`), stops on empty page, page under 200, oldest
+  `time.created` before the window, or no next cursor (`:3654-3662`), with 8
+  pages max per session (`:3603`), **200 pages total** (`:3607`,
+  `USAGE_SERIES_MAX_PAGES` `:76`), and `usageSeriesTimeoutMs` default
+  **12000 ms** (`:70`, option `:2985-2988`); the overall `/admin` usage budget
+  `adminUsageTotalMs` default **16000 ms** (`:71`, option `:2989`,
+  `handleAdminPage` `:7056`, `seriesBudget` `:7075`) gives the series only the
+  time left after the table read. **Bounded concurrency (0.27.0, ADR-0095)**:
+  sessions are read by a worker pool of `USAGE_SERIES_CONCURRENCY = 4` (`:73`)
+  sessions in flight at most (`worker` `:3591-3676`, `workerCount`/`Promise.all`
+  `:3677-3678`); the pages of one session stay sequential through the cursor
+  (`:3623-3624`, `:3667-3668`). A global page slot is reserved before the
+  request (`:3616-3619`) so the cap holds strictly under concurrency; the
+  global deadline is checked before every request (`:3611-3615`) and each
+  request timeout is `min(requestTimeoutMs, remaining)` (`:3629`). Once any
+  read fails or the deadline passes, `aborted` (`:3602`, `:3604`, `:3608`,
+  `:3613`, `:3664`, `:3672`) stops every worker from launching a new read.
+  Any error, timeout, invalid payload (`:3638`), cursor loop (`:3663-3666`),
+  page cap or exhausted budget makes the worker set `aborted = true` then
+  return (`:3664-3665`, `:3604-3605`, `:3608-3609`, `:3612-3614`,
+  `:3671-3673`); once the in-flight reads settle inside `Promise.all`, the one
+  `{available:false, series:null}` return (`:3679`) discards the partial
+  collection — no partial chart, never cached; a complete success is cached
+  separately for 60 s (`usageSeriesCache`, `:3024`, `:3560-3563`, `:3687`).
+  Same admin-only `/admin` route; no new endpoint.
+  Tests: `scripts/test-family-portal.mjs:16486-17797` (parsing, Paris day
   shift 23:30 UTC → next day, 30-day boundaries, visible+hidden+dedup+gone,
   incomplete assistant ignored, sum of 5 fields, SVG columns/segments/ratios/
   legend/escape/`<title>`/`<desc>`/empty state, HTTP pagination desc+cursor,
   cache/TTL, error/timeout/cursor loop degradation with table intact,
-  admin-only, 17-account pattern combinations and Y-axis scales 1–3/large).
+  admin-only, 17-account pattern combinations and Y-axis scales 1–3/large;
+  `:17278-17797` for 0.27.0/ADR-0095: 85 sessions beyond the old 80-page cap
+  with the series complete, fake OpenCode with an N-in-flight barrier proving
+  the concurrency bound and the deadline, a delayed parallel session error
+  returning `{available:false}` with no partial series and no cache, the 8-pages
+  per-session cap and the 200-pages global cap each returning indisponible with
+  at most 200 pages served and nothing cached).
 - **Mobile administration cards (0.24.0, ADR-0092)** — on
   `@media (max-width: 859px)` (`app.css:2714-2822`), both admin tables
   (`.admin-table` on Comptes `family-portal.mjs:2424-2427` and Usage

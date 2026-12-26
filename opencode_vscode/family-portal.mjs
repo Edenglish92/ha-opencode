@@ -63,12 +63,17 @@ const USAGE_MAX_PAGES = 10;
 // page, filtre `type=assistant`, ordre desc), arret des qu'un message sort de
 // la fenetre ou que la page est incomplete. Budget propre et pages plafonnees
 // par session et au total ; toute lecture incomplete -> `{available:false}`.
-export const DEFAULT_USAGE_SERIES_TIMEOUT_MS = 6000;
-export const DEFAULT_ADMIN_USAGE_TOTAL_MS = 8000;
+// ADR-0095 : lectures menees en parallele borne entre sessions (pool de
+// `USAGE_SERIES_CONCURRENCY` sessions en vol au plus, pages d'une meme session
+// restees sequentielles via le curseur) et plafonds releves (200 pages au
+// total, budget propre 12 s, budget /admin 16 s).
+export const DEFAULT_USAGE_SERIES_TIMEOUT_MS = 12000;
+export const DEFAULT_ADMIN_USAGE_TOTAL_MS = 16000;
 export const USAGE_SERIES_DAYS = 30;
+export const USAGE_SERIES_CONCURRENCY = 4;
 const USAGE_SERIES_MESSAGE_LIMIT = 200;
 const USAGE_SERIES_MAX_PAGES_PER_SESSION = 8;
-const USAGE_SERIES_MAX_PAGES = 80;
+export const USAGE_SERIES_MAX_PAGES = 200;
 const USAGE_SERIES_TIME_ZONE = 'Europe/Paris';
 const USAGE_CHART_COLORS = 8;
 // Motifs SVG surimposes au-dela de 8 comptes : 8 couleurs x (1 aplat + 6
@@ -3537,16 +3542,20 @@ export function createPortal(options = {}) {
     return { available: true, sessions };
   }
 
-  // Serie d'evolution 30 jours (ADR-0091) : pour les seules sessions
-  // rattachees a un compte (visible + masque, dedupliquees) et dont
-  // `time.updated >= debutFenetre`, lit les messages `type=assistant` en ordre
-  // desc (200 max par page, maximum 8 pages par session et 80 pages au total)
-  // et s'arrete des qu'un message sort de la fenetre ou que la page est
-  // incomplete. Aucun contenu/titre/modele/cout n'est conserve (le parseur ne
-  // retient que type, time.created et les 5 compteurs). Toute lecture
-  // incomplete (erreur, timeout, reponse invalide, curseur en boucle, plafond
-  // de pages, budget epuise) retourne `{available:false}` : pas de trace
-  // partiel trompeur, rien en cache. Succes complet mis en cache TTL.
+  // Serie d'evolution 30 jours (ADR-0091, concurrence bornee ADR-0095) : pour
+  // les seules sessions rattachees a un compte (visible + masque, dedupliquees)
+  // et dont `time.updated >= debutFenetre`, lit les messages `type=assistant` en
+  // ordre desc (200 max par page, maximum 8 pages par session et 200 pages au
+  // total) et s'arrete des qu'un message sort de la fenetre ou que la page est
+  // incomplete. Les sessions sont lues par un pool de `USAGE_SERIES_CONCURRENCY`
+  // workers (pages d'une meme session sequentielles via le curseur) ; une page
+  // reserve son creneau global avant la requete. Aucun contenu/titre/modele/
+  // cout n'est conserve (le parseur ne retient que type, time.created et les 5
+  // compteurs). Toute lecture incomplete (erreur, timeout, reponse invalide,
+  // curseur en boucle, plafond de pages, budget epuise) retourne
+  // `{available:false}` : pas de trace partiel trompeur, rien en cache, et plus
+  // aucune nouvelle lecture n'est lancee des qu'une a echoue ou que la deadline
+  // est passee. Succes complet mis en cache TTL.
   async function fetchOpencodeUsageSeries(accountsList, budgetMs) {
     const current = now();
     if (usageSeriesCache && current - usageSeriesCache.at < usageCacheMs) {
@@ -3574,77 +3583,100 @@ export function createPortal(options = {}) {
     if (ids.length > 0 && timeout <= 0) return { available: false, series: null };
     const deadline = Date.now() + timeout;
     let globalPages = 0;
+    let aborted = false;
+    let nextSession = 0;
     const messagesBySession = new Map();
-    try {
-      for (const id of ids) {
+    // Un worker traite des sessions entieres : les pages d'une meme session
+    // restent sequentielles (curseur), seules les sessions sont parallelisees.
+    const worker = async () => {
+      while (!aborted && nextSession < ids.length) {
+        const id = ids[nextSession];
+        nextSession += 1;
         const collected = [];
         let cursor = '';
         let pages = 0;
         let done = false;
         const seenCursors = new Set();
-        while (!done) {
-          if (pages >= USAGE_SERIES_MAX_PAGES_PER_SESSION) {
-            return { available: false, series: null };
-          }
-          if (globalPages >= USAGE_SERIES_MAX_PAGES) {
-            return { available: false, series: null };
-          }
-          const remaining = deadline - Date.now();
-          if (remaining <= 0) return { available: false, series: null };
-          const params = new URLSearchParams();
-          params.set('limit', String(USAGE_SERIES_MESSAGE_LIMIT));
-          params.set('type', 'assistant');
-          if (cursor) params.set('cursor', cursor);
-          else params.set('order', 'desc');
-          const payload = await opencodeRequest(
-            'GET',
-            `/api/session/${encodeURIComponent(id)}/message?${params.toString()}`,
-            {
-              timeoutMs: Math.max(1, Math.min(opencodeRequestTimeoutMs, remaining)),
-            },
-          );
-          const list =
-            payload && Array.isArray(payload.data)
-              ? payload.data
-              : Array.isArray(payload)
-                ? payload
-                : null;
-          if (!list) throw new OpencodeError('http', 'Reponse messages OpenCode invalide.');
-          globalPages += 1;
-          pages += 1;
-          let pageOldest = Infinity;
-          for (const raw of list) {
-            if (raw && raw.time && typeof raw.time.created === 'number') {
-              if (Number.isFinite(raw.time.created) && raw.time.created < pageOldest) {
-                pageOldest = raw.time.created;
-              }
+        try {
+          while (!done) {
+            if (aborted) return;
+            if (pages >= USAGE_SERIES_MAX_PAGES_PER_SESSION) {
+              aborted = true;
+              return;
             }
-            const parsed = parseOpencodeUsageMessage(raw);
-            if (!parsed) continue;
-            if (parsed.createdAt >= startMs) collected.push(parsed);
+            if (globalPages >= USAGE_SERIES_MAX_PAGES) {
+              aborted = true;
+              return;
+            }
+            const remaining = deadline - Date.now();
+            if (remaining <= 0) {
+              aborted = true;
+              return;
+            }
+            // Creneau global reserve avant la requete : le plafond tient
+            // strictement meme avec plusieurs workers en vol.
+            globalPages += 1;
+            pages += 1;
+            const params = new URLSearchParams();
+            params.set('limit', String(USAGE_SERIES_MESSAGE_LIMIT));
+            params.set('type', 'assistant');
+            if (cursor) params.set('cursor', cursor);
+            else params.set('order', 'desc');
+            const payload = await opencodeRequest(
+              'GET',
+              `/api/session/${encodeURIComponent(id)}/message?${params.toString()}`,
+              {
+                timeoutMs: Math.max(1, Math.min(opencodeRequestTimeoutMs, remaining)),
+              },
+            );
+            const list =
+              payload && Array.isArray(payload.data)
+                ? payload.data
+                : Array.isArray(payload)
+                  ? payload
+                  : null;
+            if (!list) throw new OpencodeError('http', 'Reponse messages OpenCode invalide.');
+            let pageOldest = Infinity;
+            for (const raw of list) {
+              if (raw && raw.time && typeof raw.time.created === 'number') {
+                if (Number.isFinite(raw.time.created) && raw.time.created < pageOldest) {
+                  pageOldest = raw.time.created;
+                }
+              }
+              const parsed = parseOpencodeUsageMessage(raw);
+              if (!parsed) continue;
+              if (parsed.createdAt >= startMs) collected.push(parsed);
+            }
+            const next =
+              payload && payload.cursor && typeof payload.cursor.next === 'string'
+                ? payload.cursor.next
+                : '';
+            if (
+              list.length === 0 ||
+              pageOldest < startMs ||
+              list.length < USAGE_SERIES_MESSAGE_LIMIT ||
+              !next
+            ) {
+              done = true;
+              break;
+            }
+            if (seenCursors.has(next)) {
+              aborted = true;
+              return;
+            }
+            seenCursors.add(next);
+            cursor = next;
           }
-          const next =
-            payload && payload.cursor && typeof payload.cursor.next === 'string'
-              ? payload.cursor.next
-              : '';
-          if (
-            list.length === 0 ||
-            pageOldest < startMs ||
-            list.length < USAGE_SERIES_MESSAGE_LIMIT ||
-            !next
-          ) {
-            done = true;
-            break;
-          }
-          if (seenCursors.has(next)) return { available: false, series: null };
-          seenCursors.add(next);
-          cursor = next;
+          messagesBySession.set(id, collected);
+        } catch {
+          aborted = true;
+          return;
         }
-        messagesBySession.set(id, collected);
       }
-    } catch {
-      return { available: false, series: null };
-    }
+    };
+    const workerCount = Math.min(USAGE_SERIES_CONCURRENCY, ids.length);
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+    if (aborted) return { available: false, series: null };
     const series = buildUsageSeries(
       accountsList,
       index.entries,

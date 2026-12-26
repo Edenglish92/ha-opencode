@@ -1,0 +1,23 @@
+{
+  "verdict": "PASS",
+  "hash": "1fd9a962314c52fe4c07380b2947fa85f23adcf5bb4fb9a4a35ce2aab2718c40",
+  "session": "ses_d4c38fe48ffeUIxxp6c0H83qWn",
+  "agent": "reviewer",
+  "created_at": "2026-12-26T19:18:22Z",
+  "findings": "- `docs/adr/0095-atelier-usage-series-budget.md:16-17` — **mineur** : l'ADR attribue les défauts 6000 ms / 8000 ms à `:70-71` « after this record » ; or après ce diff `opencode_vscode/family-portal.mjs:70-71` contient `12000` / `16000` (les 6000/8000 étaient en `:66-67` avant le diff). Cela compte car la référence de traçabilité envoyait vers des valeurs différentes, sans impact sur le comportement.\n\nAucun défaut de logique, de concurrence ou de permission trouvé dans le code du delta.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "30981400c3126b20e39e35f080f725f317b15108",
+    "docs/adr/0095-atelier-usage-series-budget.md": "1e1aa7742f6cd1f73e07f4522b7afc52667ee4d5",
+    "docs/adr/README.md": "546f97222d4e9d015ec5b7a6ca115d57c30d7315",
+    "integrations/opencode_assist/manifest.json": "0914302f3f09e0f7c29e9b1eccd4cd4738ff687b",
+    "opencode_vscode/CHANGELOG.md": "30981400c3126b20e39e35f080f725f317b15108",
+    "opencode_vscode/config.yaml": "49647041c8c124e730fba0afaf07e94aea4f1bf9",
+    "opencode_vscode/family-portal.mjs": "4c4a9cee402d19ac2507faf1eabcb82a421f620f",
+    "opencode_vscode_famille/CHANGELOG.md": "30981400c3126b20e39e35f080f725f317b15108",
+    "opencode_vscode_famille/DOCS.md": "ba476fa1d42c8e6d05a999fb71963a95a65fc4cb",
+    "opencode_vscode_famille/config.yaml": "8a52b06794e1073b058b5c5186a14b513e808990",
+    "opencode_vscode_ro/CHANGELOG.md": "30981400c3126b20e39e35f080f725f317b15108",
+    "opencode_vscode_ro/config.yaml": "c0079f1ddbe07b61b876bcf440a3ea43e81fd794",
+    "scripts/test-family-portal.mjs": "9cd17c041c394cc9ef202f4e52302697768caa63"
+  }
+}
