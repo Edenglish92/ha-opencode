@@ -2805,6 +2805,913 @@
     applyView();
   }
 
+  // --- Graphique d'usage 30 jours (ADR-0098) -----------------------------
+  // Enrichissement client du SVG serveur (repli sans JS conserve tel quel).
+  // Aucune injection HTML : tout passe par createElement/createElementNS et
+  // textContent. Le bloc JSON #admin-usage-chart-data fournit la serie.
+  var USAGE_PATTERN_SHAPES = [
+    [],
+    [{ tag: 'path', attrs: { d: 'M0 6 L6 0' } }],
+    [{ tag: 'path', attrs: { d: 'M0 6 L6 0 M0 0 L6 6' } }],
+    [{ tag: 'circle', attrs: { cx: '3', cy: '3', r: '1.1' } }],
+    [{ tag: 'path', attrs: { d: 'M0 3 H6' } }],
+    [{ tag: 'path', attrs: { d: 'M3 0 V6' } }],
+    [{ tag: 'path', attrs: { d: 'M0 0 L6 6' } }],
+  ];
+  // Motifs des courbes (au-dela de 8 comptes) : tirets distincts par motif.
+  var USAGE_LINE_DASHES = ['', '5 3', '2 2', '1.5 2.5', '8 2 2 2', '6 3', '3 3'];
+
+  function usageCount(value) {
+    var num = typeof value === 'number' ? value : Number(value);
+    return isFinite(num) && num > 0 ? Math.floor(num) : 0;
+  }
+
+  function formatUsageCount(value) {
+    return String(usageCount(value)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+  }
+
+  function formatCompactTokenCount(value) {
+    var n = usageCount(value);
+    if (n < 1000) return String(n);
+    function trim(v) {
+      var digits = v >= 100 ? 0 : v >= 10 ? 1 : 2;
+      var parts = v.toFixed(digits).split('.');
+      var frac = parts[1] ? parts[1].replace(/0+$/, '') : '';
+      return frac ? parts[0] + ',' + frac : parts[0];
+    }
+    if (n < 1000000) return trim(n / 1000) + ' k';
+    return trim(n / 1000000) + ' M';
+  }
+
+  function usageScaleMax(max) {
+    var min = 4;
+    if (!(max > min)) return min;
+    var exp = Math.floor(Math.log10(max));
+    var base = Math.pow(10, exp);
+    var frac = max / base;
+    var nice = frac <= 1 ? 1 : frac <= 2 ? 2 : frac <= 5 ? 5 : 10;
+    var axis = nice * base;
+    if (axis < min) axis = min;
+    var step = axis / 4;
+    if (!Number.isInteger(step)) axis = Math.ceil(step) * 4;
+    return axis;
+  }
+
+  function chartDayShort(dateKey) {
+    var parts = String(dateKey || '').split('-');
+    return parts.length === 3 ? parts[2] + '/' + parts[1] : String(dateKey || '');
+  }
+
+  function chartDayFull(dateKey) {
+    var parts = String(dateKey || '').split('-');
+    return parts.length === 3
+      ? parts[2] + '/' + parts[1] + '/' + parts[0]
+      : String(dateKey || '');
+  }
+
+  function chartRound(value) {
+    return Math.round(value * 100) / 100;
+  }
+
+  function initAdminUsageChart() {
+    var dataEl = document.getElementById('admin-usage-chart-data');
+    if (!dataEl) return;
+    var figure = dataEl.parentNode;
+    if (!figure) return;
+    var payload = null;
+    try {
+      payload = JSON.parse(dataEl.textContent || '');
+    } catch (e) {
+      return;
+    }
+    if (!payload || typeof payload !== 'object') return;
+    var svg = collectByClass(figure, 'admin-usage-svg')[0];
+    if (!svg) return;
+
+    var rawDays = Array.isArray(payload.days) ? payload.days : [];
+    var days = [];
+    for (var di = 0; di < rawDays.length; di += 1) {
+      var rawDay = rawDays[di];
+      if (!rawDay || typeof rawDay !== 'object') continue;
+      days.push({
+        date: typeof rawDay.date === 'string' ? rawDay.date : '',
+        total: usageCount(rawDay.total),
+        byAccount:
+          rawDay.byAccount && typeof rawDay.byAccount === 'object' ? rawDay.byAccount : {},
+      });
+    }
+    if (!days.length) return;
+
+    var rawAccounts = Array.isArray(payload.accounts) ? payload.accounts : [];
+    var accounts = [];
+    var seen = Object.create(null);
+    for (var ai = 0; ai < rawAccounts.length; ai += 1) {
+      var rawAccount = rawAccounts[ai];
+      if (!rawAccount || typeof rawAccount.name !== 'string' || rawAccount.name === '') continue;
+      if (seen[rawAccount.name]) continue;
+      seen[rawAccount.name] = true;
+      var color = Number(rawAccount.color);
+      if (!Number.isInteger(color) || color < 1 || color > 8) color = (accounts.length % 8) + 1;
+      var pattern = Number(rawAccount.pattern);
+      if (!Number.isInteger(pattern) || pattern < 0 || pattern > 6) pattern = 0;
+      accounts.push({
+        name: rawAccount.name,
+        color: color,
+        pattern: pattern,
+        total: usageCount(rawAccount.total),
+      });
+    }
+    if (!accounts.length) return;
+
+    var visible = Object.create(null);
+    for (var vi = 0; vi < accounts.length; vi += 1) visible[accounts[vi].name] = true;
+    var mode = 'bars';
+    var activeFocus = [];
+
+    var width = 380;
+    var height = 250;
+    var left = 44;
+    var right = 6;
+    var top = 10;
+    var bottom = 34;
+    var plotW = width - left - right;
+    var plotH = height - top - bottom;
+    var baseY = top + plotH;
+
+    function chartPrefersReducedMotion() {
+      return (
+        typeof window !== 'undefined' &&
+        window &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      );
+    }
+
+    function clearNode(node) {
+      if (!node) return;
+      if (typeof node.replaceChildren === 'function') {
+        node.replaceChildren();
+        return;
+      }
+      while (node.firstChild) node.removeChild(node.firstChild);
+    }
+
+    var svgNs = typeof SVG_NS === 'string' ? SVG_NS : 'http://www.w3.org/2000/svg';
+
+    function svgNode(tag, attrs) {
+      var node = document.createElementNS(svgNs, tag);
+      if (attrs) {
+        for (var key in attrs) {
+          if (Object.prototype.hasOwnProperty.call(attrs, key) && attrs[key] !== null) {
+            node.setAttribute(key, String(attrs[key]));
+          }
+        }
+      }
+      return node;
+    }
+
+    function appendTo(parent, child) {
+      if (parent && child) parent.appendChild(child);
+      return child;
+    }
+
+    function insertBefore(parent, child, ref) {
+      if (!parent || !child) return;
+      if (ref && typeof parent.insertBefore === 'function') {
+        parent.insertBefore(child, ref);
+      } else {
+        parent.appendChild(child);
+      }
+    }
+
+    function appendPatternShapes(patternNode, kind) {
+      var shapes = USAGE_PATTERN_SHAPES[kind] || [];
+      for (var i = 0; i < shapes.length; i += 1) {
+        var shape = svgNode(shapes[i].tag, shapes[i].attrs);
+        shape.setAttribute(
+          'class',
+          shapes[i].tag === 'circle' ? 'usage-chart-hatch-dot' : 'usage-chart-hatch',
+        );
+        patternNode.appendChild(shape);
+      }
+    }
+
+    function buildSwatch(account, index) {
+      var swatch = document.createElement('span');
+      swatch.className = 'admin-chart-swatch chart-c' + account.color;
+      swatch.setAttribute('aria-hidden', 'true');
+      if (account.pattern > 0) {
+        swatch.className += ' admin-chart-swatch-pattern';
+        var patternId = 'usage-chart-legend-c' + index + '-p' + account.pattern;
+        var inline = svgNode('svg', {
+          viewBox: '0 0 10 10',
+          'aria-hidden': 'true',
+          focusable: 'false',
+        });
+        var defs = svgNode('defs');
+        var pattern = svgNode('pattern', {
+          id: patternId,
+          patternUnits: 'userSpaceOnUse',
+          width: '6',
+          height: '6',
+        });
+        appendPatternShapes(pattern, account.pattern);
+        defs.appendChild(pattern);
+        inline.appendChild(defs);
+        inline.appendChild(
+          svgNode('rect', {
+            width: '10',
+            height: '10',
+            fill: 'url(#' + patternId + ')',
+          }),
+        );
+        swatch.appendChild(inline);
+      }
+      return swatch;
+    }
+
+    function countFor(day, name) {
+      if (!day || !day.byAccount) return 0;
+      return usageCount(day.byAccount[name]);
+    }
+
+    function findAccount(name) {
+      for (var i = 0; i < accounts.length; i += 1) {
+        if (accounts[i].name === name) return accounts[i];
+      }
+      return null;
+    }
+
+    // Selecteur de mode accessible (Barres par defaut / Courbes).
+    var toolbar = collectByClass(figure, 'usage-chart-toolbar')[0] || null;
+    if (!toolbar) {
+      toolbar = document.createElement('div');
+      toolbar.className = 'usage-chart-toolbar';
+      var modes = document.createElement('div');
+      modes.className = 'usage-chart-modes';
+      modes.setAttribute('role', 'group');
+      modes.setAttribute('aria-label', 'Type de graphique');
+      toolbar.appendChild(modes);
+      insertBefore(figure, toolbar, svg);
+    }
+    var modesGroup = collectByClass(toolbar, 'usage-chart-modes')[0] || toolbar;
+    var barsBtn = collectByClass(modesGroup, 'usage-chart-mode')[0] || null;
+    var linesBtn = null;
+    if (!barsBtn) {
+      barsBtn = document.createElement('button');
+      barsBtn.setAttribute('type', 'button');
+      barsBtn.className = 'usage-chart-mode';
+      barsBtn.setAttribute('data-mode', 'bars');
+      barsBtn.setAttribute('aria-pressed', 'true');
+      barsBtn.textContent = 'Barres';
+      modesGroup.appendChild(barsBtn);
+      linesBtn = document.createElement('button');
+      linesBtn.setAttribute('type', 'button');
+      linesBtn.className = 'usage-chart-mode';
+      linesBtn.setAttribute('data-mode', 'lines');
+      linesBtn.setAttribute('aria-pressed', 'false');
+      linesBtn.textContent = 'Courbes';
+      modesGroup.appendChild(linesBtn);
+    } else {
+      var modeButtons = collectByClass(modesGroup, 'usage-chart-mode');
+      linesBtn = modeButtons.length > 1 ? modeButtons[1] : null;
+    }
+    if (!linesBtn) return;
+
+    var tooltip = collectByClass(figure, 'usage-chart-tooltip')[0] || null;
+    if (!tooltip) {
+      tooltip = document.createElement('div');
+      tooltip.className = 'usage-chart-tooltip';
+      tooltip.setAttribute('aria-hidden', 'true');
+      tooltip.hidden = true;
+      figure.appendChild(tooltip);
+    }
+
+    var announcer = collectByClass(figure, 'usage-chart-announce')[0] || null;
+    if (!announcer) {
+      announcer = document.createElement('p');
+      announcer.className = 'usage-chart-announce sr-only';
+      announcer.setAttribute('aria-live', 'polite');
+      announcer.setAttribute('aria-atomic', 'true');
+      figure.appendChild(announcer);
+    }
+
+    var emptyMsg = collectByClass(figure, 'usage-chart-empty')[0] || null;
+    if (!emptyMsg) {
+      emptyMsg = document.createElement('p');
+      emptyMsg.className = 'usage-chart-empty muted';
+      emptyMsg.hidden = true;
+      insertBefore(figure, emptyMsg, svg);
+    }
+
+    function announce(text) {
+      announcer.textContent = String(text || '');
+    }
+
+    var legend = collectByClass(figure, 'admin-chart-legend')[0] || null;
+    if (!legend) {
+      legend = document.createElement('ul');
+      legend.className = 'admin-chart-legend';
+      figure.appendChild(legend);
+    }
+    var legendEntries = [];
+    clearNode(legend);
+    for (var li = 0; li < accounts.length; li += 1) {
+      var account = accounts[li];
+      var item = document.createElement('li');
+      item.setAttribute('data-account', account.name);
+      var button = document.createElement('button');
+      button.setAttribute('type', 'button');
+      button.className = 'usage-chart-legend-item';
+      button.setAttribute('data-account', account.name);
+      button.setAttribute('aria-pressed', 'true');
+      button.appendChild(buildSwatch(account, li));
+      var nameEl = document.createElement('span');
+      nameEl.className = 'usage-chart-legend-name';
+      nameEl.textContent = account.name;
+      button.appendChild(nameEl);
+      var totalEl = document.createElement('span');
+      totalEl.className = 'usage-chart-legend-total';
+      totalEl.textContent = '(' + formatUsageCount(account.total) + ' tokens)';
+      button.appendChild(totalEl);
+      item.appendChild(button);
+      legend.appendChild(item);
+      legendEntries.push({ account: account, button: button, item: item });
+      (function (entry) {
+        button.addEventListener('click', function () {
+          toggleAccount(entry.account.name);
+        });
+      })(legendEntries[legendEntries.length - 1]);
+    }
+
+    function updateLegendStates() {
+      for (var i = 0; i < legendEntries.length; i += 1) {
+        var entry = legendEntries[i];
+        var shown = Boolean(visible[entry.account.name]);
+        entry.button.setAttribute('aria-pressed', shown ? 'true' : 'false');
+        if (entry.button.classList) entry.button.classList.toggle('is-hidden', !shown);
+        if (entry.item.classList) entry.item.classList.toggle('is-hidden', !shown);
+      }
+    }
+
+    function anyVisible() {
+      for (var i = 0; i < accounts.length; i += 1) {
+        if (visible[accounts[i].name]) return true;
+      }
+      return false;
+    }
+
+    function visibleAccounts() {
+      var out = [];
+      for (var i = 0; i < accounts.length; i += 1) {
+        if (visible[accounts[i].name]) out.push(accounts[i]);
+      }
+      return out;
+    }
+
+    function hideTooltip() {
+      tooltip.hidden = true;
+      for (var i = 0; i < activeFocus.length; i += 1) {
+        if (activeFocus[i].el.classList) activeFocus[i].el.classList.remove('is-active');
+      }
+    }
+
+    function placeTooltip(dayIndex) {
+      if (!tooltip.style) return;
+      // Position reelle de la colonne dans le SVG (viewBox 380).
+      var column = plotW / days.length;
+      var x = left + dayIndex * column + column / 2;
+      var pct = (x / width) * 100;
+      if (pct < 0) pct = 0;
+      if (pct > 100) pct = 100;
+      var tipW = tooltip.offsetWidth;
+      var figW = 0;
+      var center = null;
+      var svgRect =
+        typeof svg.getBoundingClientRect === 'function' ? svg.getBoundingClientRect() : null;
+      var figRect =
+        typeof figure.getBoundingClientRect === 'function'
+          ? figure.getBoundingClientRect()
+          : null;
+      if (
+        svgRect &&
+        figRect &&
+        typeof svgRect.left === 'number' &&
+        typeof svgRect.width === 'number' &&
+        typeof figRect.left === 'number' &&
+        typeof figRect.width === 'number' &&
+        svgRect.width > 0 &&
+        figRect.width > 0
+      ) {
+        // Le SVG est centre (max-width 560px, margin auto) : ancrer sur ses
+        // mesures reelles par rapport a la figure.
+        figW = figRect.width;
+        center = svgRect.left - figRect.left + (x / width) * svgRect.width;
+      } else if (typeof figure.clientWidth === 'number' && figure.clientWidth > 0) {
+        figW = figure.clientWidth;
+        center = (x / width) * figW;
+      }
+      if (figW > 0 && center !== null && typeof tipW === 'number' && tipW > 0) {
+        if (tipW + 8 > figW) {
+          // Boite plus large que la figure : CSS la borne a 100 %, bord gauche.
+          tooltip.style.left = '0';
+          tooltip.style.transform = 'none';
+        } else {
+          // Centrer sur la colonne puis borner la boite en px.
+          var min = tipW / 2 + 4;
+          var max = figW - tipW / 2 - 4;
+          if (center < min) center = min;
+          if (center > max) center = max;
+          tooltip.style.left = chartRound(center) + 'px';
+          tooltip.style.transform = 'translateX(-50%)';
+        }
+      } else {
+        // Repli deterministe sans mesures : pourcentage borne, translate
+        // proportionnel qui garde la boite dans [0, 100 %] de la figure.
+        var pctText = pct.toFixed(1);
+        tooltip.style.left = pctText + '%';
+        tooltip.style.transform = 'translateX(-' + pctText + '%)';
+      }
+      tooltip.style.top = '8%';
+    }
+
+    function showDay(dayIndex) {
+      var day = days[dayIndex];
+      if (!day) return;
+      var shown = visibleAccounts();
+      var lines = [chartDayFull(day.date)];
+      var total = 0;
+      for (var i = 0; i < shown.length; i += 1) {
+        var value = countFor(day, shown[i].name);
+        total += value;
+        lines.push(shown[i].name + ' : ' + formatUsageCount(value) + ' tokens');
+      }
+      lines.push('Total : ' + formatUsageCount(total) + ' tokens');
+      tooltip.textContent = lines.join('\n');
+      tooltip.hidden = false;
+      placeTooltip(dayIndex);
+      for (var f = 0; f < activeFocus.length; f += 1) {
+        var focus = activeFocus[f];
+        var focusValue = visible[focus.name] ? countFor(day, focus.name) : 0;
+        if (focusValue > 0 && focus.xs[dayIndex] !== undefined && focus.ys[dayIndex] !== undefined) {
+          focus.el.setAttribute('cx', String(focus.xs[dayIndex]));
+          focus.el.setAttribute('cy', String(focus.ys[dayIndex]));
+          if (focus.el.classList) focus.el.classList.add('is-active');
+        } else if (focus.el.classList) {
+          focus.el.classList.remove('is-active');
+        }
+      }
+    }
+
+    function bindDayHover(node, dayIndex) {
+      if (!node || !node.addEventListener) return;
+      node.addEventListener('pointerenter', function () {
+        showDay(dayIndex);
+      });
+      node.addEventListener('pointermove', function () {
+        showDay(dayIndex);
+      });
+      node.addEventListener('pointerleave', hideTooltip);
+      node.addEventListener('mouseenter', function () {
+        showDay(dayIndex);
+      });
+      node.addEventListener('mouseleave', hideTooltip);
+    }
+
+    function setMode(next) {
+      if (next !== 'bars' && next !== 'lines') return;
+      if (mode === next) return;
+      mode = next;
+      barsBtn.setAttribute('aria-pressed', mode === 'bars' ? 'true' : 'false');
+      linesBtn.setAttribute('aria-pressed', mode === 'lines' ? 'true' : 'false');
+      renderChart();
+      announce(mode === 'bars' ? 'Graphique en barres empilées.' : 'Graphique en courbes.');
+    }
+
+    barsBtn.addEventListener('click', function () {
+      setMode('bars');
+    });
+    linesBtn.addEventListener('click', function () {
+      setMode('lines');
+    });
+
+    function toggleAccount(name) {
+      if (!findAccount(name)) return;
+      var next = !visible[name];
+      visible[name] = next;
+      updateLegendStates();
+      renderChart();
+      if (next) {
+        announce('Compte ' + name + ' affiché.');
+      } else if (anyVisible()) {
+        announce('Compte ' + name + ' masqué.');
+      } else {
+        announce('Compte ' + name + ' masqué. Aucun compte sélectionné.');
+      }
+    }
+
+    function roundedBarPath(x, y, w, h, r) {
+      var y2 = y + h;
+      var x2 = x + w;
+      return (
+        'M' + chartRound(x) + ' ' + chartRound(y2) +
+        ' L' + chartRound(x) + ' ' + chartRound(y + r) +
+        ' Q' + chartRound(x) + ' ' + chartRound(y) + ' ' + chartRound(x + r) + ' ' + chartRound(y) +
+        ' L' + chartRound(x2 - r) + ' ' + chartRound(y) +
+        ' Q' + chartRound(x2) + ' ' + chartRound(y) + ' ' + chartRound(x2) + ' ' + chartRound(y + r) +
+        ' L' + chartRound(x2) + ' ' + chartRound(y2) + ' Z'
+      );
+    }
+
+    function monotonePath(points) {
+      var n = points.length;
+      if (!n) return '';
+      if (n === 1) return 'M' + chartRound(points[0].x) + ' ' + chartRound(points[0].y);
+      var h = [];
+      var delta = [];
+      var i;
+      for (i = 0; i < n - 1; i += 1) {
+        h[i] = points[i + 1].x - points[i].x;
+        delta[i] = h[i] ? (points[i + 1].y - points[i].y) / h[i] : 0;
+      }
+      var m = new Array(n);
+      m[0] = delta[0];
+      m[n - 1] = delta[n - 2];
+      for (i = 1; i < n - 1; i += 1) {
+        if (delta[i - 1] * delta[i] <= 0) {
+          m[i] = 0;
+        } else {
+          var w1 = 2 * h[i] + h[i - 1];
+          var w2 = h[i] + 2 * h[i - 1];
+          m[i] = (w1 + w2) / (w1 / delta[i - 1] + w2 / delta[i]);
+        }
+      }
+      function limitSlope(slope, run) {
+        if (!run) return 0;
+        var bound = 3 * run;
+        if (slope > bound) return bound;
+        if (slope < -bound) return -bound;
+        return slope;
+      }
+      for (i = 0; i < n - 1; i += 1) {
+        m[i] = limitSlope(m[i], delta[i]);
+        m[i + 1] = limitSlope(m[i + 1], delta[i]);
+        if (delta[i] === 0) {
+          m[i] = 0;
+          m[i + 1] = 0;
+        }
+      }
+      var d = 'M' + chartRound(points[0].x) + ' ' + chartRound(points[0].y);
+      for (i = 0; i < n - 1; i += 1) {
+        var step = h[i] / 3;
+        var c1x = points[i].x + step;
+        var c1y = points[i].y + m[i] * step;
+        var c2x = points[i + 1].x - step;
+        var c2y = points[i + 1].y - m[i + 1] * step;
+        d +=
+          ' C' + chartRound(c1x) + ' ' + chartRound(c1y) +
+          ' ' + chartRound(c2x) + ' ' + chartRound(c2y) +
+          ' ' + chartRound(points[i + 1].x) + ' ' + chartRound(points[i + 1].y);
+      }
+      return d;
+    }
+
+    function renderChart() {
+      hideTooltip();
+      activeFocus = [];
+      var shown = visibleAccounts();
+      var reduced = chartPrefersReducedMotion();
+      if (figure.classList) figure.classList.toggle('usage-chart-reduced', reduced);
+
+      var selectionMax = 0;
+      var visibleTotals = [];
+      for (var d = 0; d < days.length; d += 1) {
+        var dayTotal = 0;
+        for (var a = 0; a < shown.length; a += 1) {
+          var v = countFor(days[d], shown[a].name);
+          dayTotal += v;
+          if (mode === 'lines' && v > selectionMax) selectionMax = v;
+        }
+        visibleTotals.push(dayTotal);
+        if (mode === 'bars' && dayTotal > selectionMax) selectionMax = dayTotal;
+      }
+      var totalVisible = 0;
+      for (var t = 0; t < visibleTotals.length; t += 1) totalVisible += visibleTotals[t];
+      var axisMax = usageScaleMax(selectionMax);
+      var ratio = axisMax > 0 ? plotH / axisMax : 0;
+      var range = days.length
+        ? chartDayFull(days[0].date) + ' – ' + chartDayFull(days[days.length - 1].date)
+        : '';
+      var hatchUsed = false;
+      for (var h = 0; h < shown.length; h += 1) {
+        if (shown[h].pattern > 0) hatchUsed = true;
+      }
+      var modeLabel =
+        mode === 'lines'
+          ? 'Courbes lissées par compte'
+          : 'Barres empilées par jour';
+      var names = [];
+      for (var n = 0; n < shown.length; n += 1) names.push(shown[n].name);
+      var svgTitle = 'Évolution des tokens par jour et par compte du ' + range;
+      var svgDesc =
+        shown.length === 0
+          ? 'Aucun compte sélectionné. ' + modeLabel + ' sur 30 jours.'
+          : modeLabel +
+            ' sur 30 jours, une couleur par compte' +
+            (hatchUsed ? ' et un motif au-delà de huit comptes' : '') +
+            ' (' + names.join(', ') + '). Total ' + formatUsageCount(totalVisible) +
+            ' tokens, maximum ' + formatUsageCount(selectionMax) + ' tokens' +
+            ' (échelle ' + formatCompactTokenCount(axisMax) + ').';
+
+      clearNode(svg);
+      var titleEl = svgNode('title', { id: 'usage-chart-title' });
+      titleEl.textContent = svgTitle;
+      svg.appendChild(titleEl);
+      var descEl = svgNode('desc', { id: 'usage-chart-desc' });
+      descEl.textContent = svgDesc;
+      svg.appendChild(descEl);
+      svg.setAttribute('viewBox', '0 0 ' + width + ' ' + height);
+      svg.setAttribute('role', 'img');
+      svg.setAttribute('aria-labelledby', 'usage-chart-title usage-chart-desc');
+
+      if (shown.length === 0) {
+        svg.setAttribute('hidden', '');
+        emptyMsg.textContent = 'Aucun compte sélectionné.';
+        emptyMsg.hidden = false;
+        return;
+      }
+      svg.removeAttribute('hidden');
+      emptyMsg.hidden = true;
+      emptyMsg.textContent = '';
+
+      var defs = svgNode('defs');
+      for (var g = 0; g < shown.length; g += 1) {
+        var grad = svgNode('linearGradient', {
+          id: 'usage-chart-grad-' + (g + 1),
+          x1: '0',
+          y1: '0',
+          x2: '0',
+          y2: '1',
+        });
+        grad.appendChild(
+          svgNode('stop', {
+            offset: '0%',
+            'class': 'usage-chart-stop chart-stop-' + shown[g].color,
+            'stop-opacity': '0.95',
+          }),
+        );
+        grad.appendChild(
+          svgNode('stop', {
+            offset: '100%',
+            'class': 'usage-chart-stop chart-stop-' + shown[g].color,
+            'stop-opacity': '0.65',
+          }),
+        );
+        defs.appendChild(grad);
+      }
+      if (mode === 'bars') {
+        var usedKinds = [];
+        for (var u = 0; u < shown.length; u += 1) {
+          if (shown[u].pattern > 0 && usedKinds.indexOf(shown[u].pattern) === -1) {
+            usedKinds.push(shown[u].pattern);
+          }
+        }
+        for (var p = 0; p < usedKinds.length; p += 1) {
+          var patternEl = svgNode('pattern', {
+            id: 'usage-chart-p-' + usedKinds[p],
+            patternUnits: 'userSpaceOnUse',
+            width: '6',
+            height: '6',
+          });
+          appendPatternShapes(patternEl, usedKinds[p]);
+          defs.appendChild(patternEl);
+        }
+      }
+      svg.appendChild(defs);
+
+      var plot = svgNode('g', { class: 'usage-chart-plot' });
+      svg.appendChild(plot);
+
+      for (var step = 0; step <= 4; step += 1) {
+        var tick = Math.round((axisMax * step) / 4);
+        var gridY = chartRound(baseY - tick * ratio);
+        plot.appendChild(
+          svgNode('line', {
+            class: 'usage-chart-grid',
+            x1: left,
+            y1: gridY,
+            x2: left + plotW,
+            y2: gridY,
+          }),
+        );
+        var yLabel = svgNode('text', {
+          class: 'usage-chart-y-label',
+          x: left - 5,
+          y: gridY,
+          'text-anchor': 'end',
+          dy: '3',
+        });
+        yLabel.textContent = formatCompactTokenCount(tick);
+        plot.appendChild(yLabel);
+      }
+      plot.appendChild(
+        svgNode('line', {
+          class: 'usage-chart-axis',
+          x1: left,
+          y1: top,
+          x2: left,
+          y2: baseY,
+        }),
+      );
+      plot.appendChild(
+        svgNode('line', {
+          class: 'usage-chart-axis',
+          x1: left,
+          y1: baseY,
+          x2: left + plotW,
+          y2: baseY,
+        }),
+      );
+
+      var column = days.length > 0 ? plotW / days.length : plotW;
+
+      if (mode === 'bars') {
+        var barW = Math.max(2, column * 0.68);
+        for (var dayIndex = 0; dayIndex < days.length; dayIndex += 1) {
+          var day = days[dayIndex];
+          var dayGroup = svgNode('g', {
+            class: 'usage-chart-day',
+            'data-date': day.date,
+          });
+          var x = left + dayIndex * column + (column - barW) / 2;
+          var segments = [];
+          var cumulativePx = 0;
+          for (var s = 0; s < shown.length; s += 1) {
+            var segValue = countFor(day, shown[s].name);
+            if (segValue <= 0) continue;
+            // Empilement sur les hauteurs RENDUES (plancher 0,4 px inclus) :
+            // aucun segment du dessus ne recouvre le bas du precedent.
+            var segH = chartRound(Math.max(0.4, segValue * ratio));
+            var segY = chartRound(baseY - cumulativePx - segH);
+            segments.push({
+              account: shown[s],
+              gradient: 'usage-chart-grad-' + (s + 1),
+              y: segY,
+              h: segH,
+            });
+            cumulativePx = chartRound(cumulativePx + segH);
+          }
+          for (var seg = 0; seg < segments.length; seg += 1) {
+            var itemSeg = segments[seg];
+            var isTop = seg === segments.length - 1;
+            var radius = Math.min(2.4, barW / 2, Math.max(0, itemSeg.h / 2));
+            var attrs = {
+              class: 'usage-chart-bar' + (isTop ? ' usage-chart-bar-top' : ''),
+              fill: 'url(#' + itemSeg.gradient + ')',
+              'data-account': itemSeg.account.name,
+              'data-date': day.date,
+            };
+            var shapeNode;
+            if (isTop) {
+              attrs.d = roundedBarPath(x, itemSeg.y, barW, itemSeg.h, radius);
+              shapeNode = svgNode('path', attrs);
+            } else {
+              attrs.x = chartRound(x);
+              attrs.y = chartRound(itemSeg.y);
+              attrs.width = chartRound(barW);
+              attrs.height = chartRound(itemSeg.h);
+              shapeNode = svgNode('rect', attrs);
+            }
+            dayGroup.appendChild(shapeNode);
+            if (itemSeg.account.pattern > 0) {
+              var overlayAttrs = {
+                class: 'usage-chart-bar usage-chart-hatch-overlay',
+                fill: 'url(#usage-chart-p-' + itemSeg.account.pattern + ')',
+                'data-account': itemSeg.account.name,
+                'data-date': day.date,
+                'data-pattern': 'usage-chart-p-' + itemSeg.account.pattern,
+              };
+              var overlayNode;
+              if (isTop) {
+                overlayAttrs.d = roundedBarPath(x, itemSeg.y, barW, itemSeg.h, radius);
+                overlayNode = svgNode('path', overlayAttrs);
+              } else {
+                overlayAttrs.x = chartRound(x);
+                overlayAttrs.y = chartRound(itemSeg.y);
+                overlayAttrs.width = chartRound(barW);
+                overlayAttrs.height = chartRound(itemSeg.h);
+                overlayNode = svgNode('rect', overlayAttrs);
+              }
+              dayGroup.appendChild(overlayNode);
+            }
+          }
+          var hit = svgNode('rect', {
+            class: 'usage-chart-hit',
+            x: chartRound(left + dayIndex * column),
+            y: top,
+            width: chartRound(column),
+            height: plotH,
+            fill: 'transparent',
+            'data-date': day.date,
+            'data-index': dayIndex,
+          });
+          bindDayHover(hit, dayIndex);
+          dayGroup.appendChild(hit);
+          plot.appendChild(dayGroup);
+        }
+      } else {
+        // Courbes lissees monotones (Fritsch-Carlson, sans depassement).
+        for (var lineIndex = 0; lineIndex < shown.length; lineIndex += 1) {
+          var acc = shown[lineIndex];
+          var colorClass = 'chart-stroke-' + acc.color;
+          var points = [];
+          var xs = [];
+          var ys = [];
+          for (var ld = 0; ld < days.length; ld += 1) {
+            var lx = left + ld * column + column / 2;
+            var ly = baseY - countFor(days[ld], acc.name) * ratio;
+            points.push({ x: lx, y: ly });
+            xs.push(chartRound(lx));
+            ys.push(chartRound(ly));
+          }
+          var dash = acc.pattern > 0 ? USAGE_LINE_DASHES[acc.pattern] || '' : '';
+          var pathAttrs = {
+            class:
+              'usage-chart-line ' +
+              colorClass +
+              (dash ? ' usage-chart-line-fade' : ' usage-chart-line-draw'),
+            d: monotonePath(points),
+            fill: 'none',
+            'data-account': acc.name,
+          };
+          if (dash) pathAttrs['stroke-dasharray'] = dash;
+          else pathAttrs.pathLength = '1';
+          plot.appendChild(svgNode('path', pathAttrs));
+
+          for (var pd = 0; pd < days.length; pd += 1) {
+            if (countFor(days[pd], acc.name) <= 0) continue;
+            var point = svgNode('circle', {
+              class: 'usage-chart-point chart-c' + acc.color,
+              cx: xs[pd],
+              cy: ys[pd],
+              r: '1.7',
+              'data-account': acc.name,
+              'data-date': days[pd].date,
+            });
+            bindDayHover(point, pd);
+            plot.appendChild(point);
+          }
+          var focusCircle = svgNode('circle', {
+            class: 'usage-chart-point-focus chart-c' + acc.color,
+            cx: xs[0],
+            cy: ys[0],
+            r: '3.4',
+          });
+          plot.appendChild(focusCircle);
+          activeFocus.push({
+            el: focusCircle,
+            name: acc.name,
+            xs: xs,
+            ys: ys,
+          });
+        }
+        for (var hitDay = 0; hitDay < days.length; hitDay += 1) {
+          var lineHit = svgNode('rect', {
+            class: 'usage-chart-hit',
+            x: chartRound(left + hitDay * column),
+            y: top,
+            width: chartRound(column),
+            height: plotH,
+            fill: 'transparent',
+            'data-date': days[hitDay].date,
+            'data-index': hitDay,
+          });
+          bindDayHover(lineHit, hitDay);
+          plot.appendChild(lineHit);
+        }
+      }
+
+      var xIndexes = [];
+      for (var xi = 0; xi < days.length; xi += 5) xIndexes.push(xi);
+      if (days.length > 0 && xIndexes.indexOf(days.length - 1) === -1) {
+        xIndexes.push(days.length - 1);
+      }
+      for (var lbl = 0; lbl < xIndexes.length; lbl += 1) {
+        var idx = xIndexes[lbl];
+        var xText = svgNode('text', {
+          class: 'usage-chart-x-label',
+          x: chartRound(left + idx * column + column / 2),
+          y: baseY + 15,
+          'text-anchor': 'middle',
+        });
+        xText.textContent = chartDayShort(days[idx].date);
+        plot.appendChild(xText);
+      }
+    }
+
+    renderChart();
+  }
+
   function initChat() {
     var chat = document.getElementById('chat');
     if (!chat) return;
@@ -4835,4 +5742,5 @@
   initChat();
   initGallery();
   initAdminFiles();
+  initAdminUsageChart();
 })();

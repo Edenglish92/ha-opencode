@@ -241,6 +241,18 @@ function escapeHtml(value) {
   });
 }
 
+// JSON sur pour un bloc <script type="application/json"> : aucun <, > ou &
+// brut ne peut fermer la balise ou etre reinterprete ; JSON.parse restitue
+// exactement les valeurs d'origine.
+function escapeJsonForScript(value) {
+  return JSON.stringify(value)
+    .replace(/&/g, '\\u0026')
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
 function safeEqualStr(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string') return false;
   const ba = Buffer.from(a, 'utf8');
@@ -2426,13 +2438,19 @@ export function renderAdminUsageChart(series) {
   const columnParts = days.map((day, dayIndex) => {
     const x = roundChart(left + dayIndex * column + (column - barW) / 2);
     const segments = [];
-    let cumulative = 0;
+    let cumulativePx = 0;
     accountStyles.forEach((style) => {
       const username = style.username;
       const value = day && day.byAccount ? nonNegativeCount(day.byAccount[username]) : 0;
       if (value <= 0) return;
-      const y = roundChart(baseY - (cumulative + value) * ratio);
-      const h = roundChart(value * ratio);
+      // Plancher 0,4 px (même règle que le client) : un petit compte positif
+      // reste visible même avec un maxDay très grand (sinon height="0").
+      // Empilement sur les HAUTEURS RENDUES (plancher inclus) : le haut vaut
+      // baseY - cumulPx - h, donc le bas d'un segment du dessus touche
+      // exactement le haut du segment du dessous ; le cumul des données n'est
+      // pas modifié.
+      const h = roundChart(Math.max(0.4, value * ratio));
+      const y = roundChart(baseY - cumulativePx - h);
       const color = `chart-c${style.color}`;
       const patternAttr = style.patternKind
         ? ` data-pattern="usage-chart-p-${style.patternKind}"`
@@ -2446,7 +2464,7 @@ export function renderAdminUsageChart(series) {
           `<rect class="usage-chart-hatch-overlay" data-account="${escapeHtml(username)}" data-date="${escapeHtml(day.date)}" data-pattern="usage-chart-p-${style.patternKind}" x="${x}" y="${y}" width="${roundChart(barW)}" height="${h}" fill="url(#usage-chart-p-${style.patternKind})"></rect>`,
         );
       }
-      cumulative += value;
+      cumulativePx = roundChart(cumulativePx + h);
     });
     return `<g class="usage-chart-day" data-date="${escapeHtml(day.date)}">${segments.join('')}</g>`;
   });
@@ -2505,10 +2523,42 @@ ${xLabels}
 <thead role="rowgroup"><tr role="row">${headerCells}</tr></thead>
 <tbody role="rowgroup">${dataRows}</tbody>
 </table></div></details>`;
+  // Serie embarquee pour l'enrichissement client (ADR-0098) : bloc JSON non
+  // execute, inoffensif, le SVG serveur ci-dessus reste le repli sans JS.
+  const chartDays = days.map((day) => {
+    const byAccount = {};
+    accountStyles.forEach((style) => {
+      Object.defineProperty(byAccount, style.username, {
+        value: nonNegativeCount(day && day.byAccount ? day.byAccount[style.username] : 0),
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
+    });
+    return {
+      date: day && typeof day.date === 'string' ? day.date : '',
+      total: nonNegativeCount(day && day.total),
+      byAccount,
+    };
+  });
+  const chartAccounts = accountStyles.map((style) => ({
+    name: style.username,
+    color: style.color,
+    pattern: style.patternKind,
+    total: nonNegativeCount(data.accountTotals ? data.accountTotals[style.username] : 0),
+  }));
+  const chartPayload = escapeJsonForScript({
+    days: chartDays,
+    accounts: chartAccounts,
+    total: nonNegativeCount(data.total),
+    maxDay: nonNegativeCount(data.maxDay),
+  });
+  const chartJson = `<script type="application/json" id="admin-usage-chart-data">${chartPayload}</script>`;
   return `<figure class="admin-usage-chart">
 <figcaption>${caption}</figcaption>
 ${svg}
 ${legend}
+${chartJson}
 ${details}
 </figure>`;
 }
@@ -2517,14 +2567,16 @@ function renderAdminUsageSection(usage, series = null) {
   // `usage` absent (rendus d'erreur des POST admin, qui n'appellent pas
   // fetchOpencodeUsage) : aucune section, pas de faux diagnostic de panne.
   if (!usage || typeof usage !== 'object') return '';
-  const heading = `<h2 id="admin-usage-title">Usage par compte</h2>`;
+  const summaryLine = `<summary><h2 id="admin-usage-title" class="admin-section-title">Usage par compte</h2><span class="admin-section-badge">30 jours</span></summary>`;
   const chartHtml = renderAdminUsageChart(series);
   if (!usage.available || !usage.summary) {
-    return `<section class="admin-usage" aria-labelledby="admin-usage-title">
-${heading}
+    return `<details class="admin-section">
+${summaryLine}
+<section class="admin-usage" aria-labelledby="admin-usage-title">
 <p class="muted" role="status">Usage OpenCode indisponible (serveur injoignable ou réponse invalide).</p>
 ${chartHtml}
-</section>`;
+</section>
+</details>`;
   }
   const summary = usage.summary;
   const usernameList = Object.keys(summary.accounts).sort((a, b) => a.localeCompare(b));
@@ -2556,8 +2608,9 @@ ${chartHtml}
 <td role="cell" data-label="Cache écrit">${formatUsageNumber(t.cacheWrite)}</td>
 <td role="cell" data-label="Total">${formatUsageNumber(summary.total.total)}</td>
 </tr>`;
-  return `<section class="admin-usage" aria-labelledby="admin-usage-title">
-${heading}
+  return `<details class="admin-section">
+${summaryLine}
+<section class="admin-usage" aria-labelledby="admin-usage-title">
 <p class="muted">Sessions OpenCode et tokens consommés, cumulés depuis la création de chaque session (fils visibles et masqués).</p>
 <div class="table-wrap admin-table-wrap"><table class="admin-table" role="table">
 <caption class="muted">Compteurs de tokens déclarés par l'API OpenCode, aucun contenu de message.</caption>
@@ -2566,7 +2619,8 @@ ${heading}
 <tfoot role="rowgroup">${totalRow}</tfoot>
 </table></div>
 ${chartHtml}
-</section>`;
+</section>
+</details>`;
 }
 
 function renderAdminPage({ account, csrf, accounts, notice = '', error = '', usage = null, series = null }) {
@@ -2613,6 +2667,7 @@ function renderAdminPage({ account, csrf, accounts, notice = '', error = '', usa
     ? `<p class="error" role="alert">${escapeHtml(error)}</p>`
     : '';
   const usageHtml = renderAdminUsageSection(usage, series);
+  const accountCount = list.length;
   return layout({
     title: 'Administration',
     csrf,
@@ -2621,15 +2676,21 @@ function renderAdminPage({ account, csrf, accounts, notice = '', error = '', usa
     content: `<h1>Administration</h1>
 ${noticeHtml}
 ${errorHtml}
-<p><a href="/admin/sessions">Voir les sessions OpenCode</a></p>
-<h2>Comptes</h2>
+<p class="admin-sessions-link"><a href="/admin/sessions">Voir les sessions OpenCode</a></p>
+<details class="admin-section">
+<summary><h2 class="admin-section-title">Gestion des comptes</h2><span class="admin-section-badge">${accountCount} compte${accountCount === 1 ? '' : 's'}</span></summary>
+<div class="admin-section-body">
 <div class="table-wrap admin-table-wrap"><table class="admin-table" role="table">
 <caption class="muted">Comptes du portail familial et actions d'administration.</caption>
 <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Compte</th><th scope="col" role="columnheader">Rôle</th><th scope="col" role="columnheader">État</th><th scope="col" role="columnheader">MFA</th><th scope="col" role="columnheader">Discussions</th><th scope="col" role="columnheader">Actions</th></tr></thead>
 <tbody role="rowgroup">${rows}</tbody>
 </table></div>
+</div>
+</details>
 ${usageHtml}
-<h2>Créer un compte membre</h2>
+<details class="admin-section">
+<summary><h2 class="admin-section-title">Créer un compte membre</h2><span class="admin-section-badge">Accès membre</span></summary>
+<div class="admin-section-body">
 <form method="post" action="/admin/accounts" class="card">
 <input type="hidden" name="_csrf" value="${escapeHtml(csrf)}">
 <label>Identifiant (a-z, 0-9, _ et -, 2 à 32 caractères)
@@ -2642,7 +2703,10 @@ ${usageHtml}
 <input type="password" name="password" minlength="${MIN_MEMBER_PASSWORD}" maxlength="${MAX_PASSWORD_CHARS}" required>
 </label>
 <button type="submit">Créer le compte</button>
-</form>`,
+</form>
+</div>
+</details>
+<script src="/static/app.js" defer></script>`,
   });
 }
 
