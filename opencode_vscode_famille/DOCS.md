@@ -893,7 +893,9 @@ Its four shell rules are the exact literals `/etc/atelier-create.sh`,
 — clarify, brief plan, create, `preview` (mandatory for `pptx` and for `html`
 structured or `content`, optional for `svg`/`image`, not needed for `chart`
 whose PNG is read directly with `read`), read the `REPORT:` line and re-read
-the PNGs only when `preview` ran, correct with a new request if needed, list
+the PNGs only when `preview` ran, applying the 8-axis visual review grid and
+noting PASS, FAIL or n/a per axis (`atelier-agent.json:191`, ADR-0099),
+correct with a new request if needed, list
 the produced files — a « Question simple ou création » rule (a simple question
 gets an illustrated text answer by default — 3 relevant web images, maximum
 4, through the web `image` type — without creating a document or calling the
@@ -916,7 +918,21 @@ in « Question simple ou création » and in the « Images du web » default rul
 both pointing to « Style de la réponse »), a
 « Pièces jointes » section telling it to read attached images and text
 documents with `read`, cite their names and leave them in the session
-directory, a « Génération d'images » section (request
+directory, a « Grille de relecture visuelle (8 axes) » section
+(`atelier-agent.json:191`, ADR-0099) applied to every `preview` review — an
+axis is judged only on evidence seen in the PNG (no assumed defect, no taste
+correction): readability and contrast (body text ≥ 4.5:1, large text and UI
+elements ≥ 3:1, no pale text on a light background or the reverse), hierarchy
+(title read first, then the single focal point), grid and alignment, overflows
+(no clipped text, no covered image or label, no horizontal scrollbar), states
+and focus (interactive HTML only; PPTX and document: not applicable — hover,
+visible keyboard focus, active, disabled, loading, empty, error, any touch
+target ≥ 40×40 px), motion (no animation under `prefers-reduced-motion`,
+never `transition: all`, 150–250 ms micro-interactions), consistency (same
+colour roles and type scale across slides, pages and documents), export and
+print (stable margins, clean pagination, nothing clipped); a FAIL means one
+localised correction, a new request and a new preview, re-captured before
+declaring PASS — and a « Génération d'images » section (request
 `{"type":"image","prompt":"…","name":"…"}`, description only, no personal
 data, `.atelier-image-request.json`, only `/etc/atelier-image.sh`, read the
 PNG with `read`, used for a new or imagined image **only on the user's
@@ -974,15 +990,18 @@ inspect with `glob`/`read` first and finish by listing relative paths. Inline
 Markdown images stay limited to root files `/api/me/files/<nom>`; a nested
 file uses the segment-encoded gallery/download URL
 `/api/me/files/dossier/image-web.png` (`:191`).
-`scripts/check-writer-agents.sh:1386-1387,1504-1531` asserts `steps == 90`
-and the key substrings of those sections in the prompt (including the image placement
-clauses, batch prompt and recursive `rmdir` clauses at `:1504-1531`, ADR-0086, the style section at `:1447-1473`, the heading layout
-checks at `:1474-1482` — `\n\n## Style de la réponse\n\n`, clean separation
-before `## Protocole`, no glued heading and no triple blank line — and the
-scope coherence checks at `:1483-1503` asserting inside the extracted
-« Question simple ou création », « Images du web » and « Style de la réponse »
-sections the plain-text exception, `texte brut strict`, no web `image` call and
-the pointer to « Style de la réponse », ADR-0088).
+`scripts/check-writer-agents.sh:1386-1387` asserts `steps == 90` and
+`:1388-1537` asserts the key substrings of those sections in the prompt (including
+the image placement clauses at `:1435-1441`, ADR-0086, the batch prompt and
+recursive `rmdir` clauses at `:1510-1537`, the style section at `:1447-1473`,
+the heading layout checks at `:1474-1482` — `\n\n## Style de la réponse\n\n`,
+clean separation before `## Protocole`, no glued heading and no triple blank
+line — the 8-axis visual review grid checks at `:1483-1488` (`## Grille de
+relecture visuelle`, its application at step 6 « Relire » and `40×40`,
+ADR-0099) and the scope coherence checks at `:1489-1509` asserting inside the
+extracted « Question simple ou création », « Images du web » and « Style de la
+réponse » sections the plain-text exception, `texte brut strict`, no web
+`image` call and the pointer to « Style de la réponse », ADR-0088).
 
 The four wrappers take **no argument** and read a JSON request in the current
 directory of the session (`.atelier-request.json`, `.atelier-image-request.json`,

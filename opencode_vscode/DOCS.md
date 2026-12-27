@@ -733,7 +733,7 @@ count grows (`countOpenFds`, `:259-265`), so a batch containing recursive
 prefix (`atelier-files.sh:161-164,230-232`). The agent `atelier` runs with
 `steps: 90` (`opencode_vscode/config/atelier-agent.json:4`, ADR-0096) with the
 `batch` and recursive `rmdir` schemas, examples and explicit-request warning
-in its prompt (`:191`, ADR-0097); `scripts/check-writer-agents.sh:1504-1531`
+in its prompt (`:191`, ADR-0097); `scripts/check-writer-agents.sh:1510-1537`
 asserts the new substrings.
 
 ## Security

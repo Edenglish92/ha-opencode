@@ -1,0 +1,25 @@
+{
+  "verdict": "PASS",
+  "hash": "e5a87d26fdc60db7827ac949237761df296c4f0c1dada559d5d19f0dc9e71c85",
+  "session": "ses_d4624d9c5ffeFiREoDx4ok89Vh",
+  "agent": "reviewer",
+  "created_at": "2026-12-27T23:36:49Z",
+  "findings": "- `opencode_vscode/config/atelier-agent.json:191` — **à corriger** — La grille impose de juger « sur une preuve vue dans le PNG » les états hover/focus/loading/error, le mouvement (`prefers-reduced-motion`, durée) et la pagination d'impression, ainsi que des ratios de contraste et 40×40 px. Or `preview` produit un PNG statique avec JavaScript désactivé (`opencode_vscode_famille/DOCS.md:1085-1087`) et l'agent n'a que `read` (magick/identify/python interdits) : sur un HTML interactif, l'étape 6 ne peut ni capturer ces états ni mesurer ces valeurs, donc il doit soit marquer FAIL sans preuve (contraire à la règle de preuve) soit s.o. hors périmètre.\n- `docs/adr/0099-atelier-visual-review-grid.md:146` — **mineur** — Le rollback demande de « delete this record with its row in `docs/adr/README.md` » ; `docs/adr/README.md:33` interdit toute suppression de fichier ADR (« No file is deleted »). Suivre ce rollback après la release 0.31.0 supprime un ADR accepté et sa ligne d'index, contrairement à la politique du dépôt.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "7b55ed7dbea2ecbe6c307e3f175ad939c6a9ec7f",
+    "docs/adr/0099-atelier-visual-review-grid.md": "46cad1abf2f357f5a473153e0b2af5b4923fbba8",
+    "docs/adr/README.md": "e228b0bb75768a8b3fc13c29654a51e43711d40e",
+    "integrations/opencode_assist/manifest.json": "42740add533993e4c5d523453483e4df7dabac44",
+    "opencode_vscode/CHANGELOG.md": "7b55ed7dbea2ecbe6c307e3f175ad939c6a9ec7f",
+    "opencode_vscode/DOCS.md": "3e3033893a16f187b7643fb92d07bd9bc2e2cf09",
+    "opencode_vscode/config.yaml": "2c813898fdbb25e29849fd6ab2174ad695f039f3",
+    "opencode_vscode/config/atelier-agent.json": "7cbfbe3a50dff4540e8514bd0ccbf6b8b5ba6b92",
+    "opencode_vscode_famille/CHANGELOG.md": "7b55ed7dbea2ecbe6c307e3f175ad939c6a9ec7f",
+    "opencode_vscode_famille/DOCS.md": "9f6cb9fb36e2dab5936d398e16dfcb6e280088da",
+    "opencode_vscode_famille/README.md": "b075cfedfe3792be2e69e128710ff8b0dc5e0b90",
+    "opencode_vscode_famille/config.yaml": "46c0e11e0f69db84141268bae77184e0e907a329",
+    "opencode_vscode_ro/CHANGELOG.md": "7b55ed7dbea2ecbe6c307e3f175ad939c6a9ec7f",
+    "opencode_vscode_ro/config.yaml": "821b7199ed269276c374c6ef13ee494acfca9548",
+    "scripts/check-writer-agents.sh": "ab06c633df9cca937a0c09d113fed1a148ba5699"
+  }
+}

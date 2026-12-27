@@ -1480,6 +1480,12 @@ if [ "$fail" -eq 0 ]; then
     and ((.system | test("(?<![#\\n`])#{2,3} ")) | not)
     and ((.system | contains("\n\n\n")) | not)' "$atelier" >/dev/null \
     || err "atelier: format des titres casse (saut de ligne avant ## Style de la réponse, separation avant ## Protocole, titre colle ou lignes vides en trop)"
+  # Grille de relecture visuelle a 8 axes (ADR-0099) : section dediee dans le
+  # prompt systeme, application a l'etape 6 (Relire) et cible tactile 40x40.
+  jq -e '(.system | contains("## Grille de relecture visuelle"))
+    and (.system | contains("applique la grille des 8 axes ci-dessous"))
+    and (.system | contains("40×40"))' "$atelier" >/dev/null \
+    || err "atelier: grille de relecture visuelle a 8 axes absente du system prompt (section, etape Relire, cible tactile 40×40)"
   # Coherence de portee (ADR-0088) : l'exception texte simple est rappelee
   # dans « Question simple ou création » et dans « Images du web » (section
   # extraite par decoupage, pas une sous-chaine isolee) et renvoie a la

@@ -73,7 +73,7 @@ portal on port `4097` (browser access HTTPS only, through the Cloudflare route).
   organisation, one operation or a `batch` of 1 to 50, including recursive
   `rmdir` with `recursive: true` on explicit user request only; ADR-0097)
   (`opencode_vscode/config/atelier-agent.json:184-187`,
-  `scripts/check-writer-agents.sh:1534-1537`). The agent has a 90-step budget
+  `scripts/check-writer-agents.sh:1540-1543`). The agent has a 90-step budget
   (`opencode_vscode/config/atelier-agent.json:4`) and a 15-minute turn
   (`opencode_vscode/family-portal.mjs:36`), with a « Budget d'étapes
   (impératif) » prompt section (at most 4 web calls per reply, exact request
