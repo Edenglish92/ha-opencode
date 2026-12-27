@@ -1,0 +1,25 @@
+{
+  "verdict": "PASS",
+  "hash": "9dc1b9f386ec255d87ddcebc275c6ec7966bab5588b15bd93a5b50c18e0b3e31",
+  "session": "ses_d464cdce0ffex4JHFFMAIwR4ej",
+  "agent": "reviewer",
+  "created_at": "2026-12-27T22:55:28Z",
+  "findings": "- **à corriger** — `opencode_vscode/family-portal.mjs:2452-2453` et `opencode_vscode/family-portal/app.js:3554-3562` : le plancher de 0,4 px est ajouté à chaque segment sans borne supérieure, alors que le cumul `cumulativePx` n'est jamais renormalisé sur `plotH`/`top`. Exemple exécutable : `maxDay = 1000`, dix comptes à 1 token et un à 990 tokens le même jour (`axisMax = 1000`, `ratio = 206/1000`) donnent `cumulativePx = 4` puis `y = round(216 - 4 - 203.94) = 8.06 < top (10)` ; avec ~52 petits comptes le haut passe sous `y = 0` et est rogné par le `viewBox`. Le document promet seulement que le bas reste sur `baseY` et que les segments se touchent, mais ce cas limite fait sortir la pile de la zone de tracé sans que les tests le couvrent.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "bee3568274db4a5771a7c1f6120b1a9130c99d82",
+    "docs/adr/0098-atelier-admin-usage-interactive.md": "09c166f90f20aded27b40f2485c452316088ac3c",
+    "docs/adr/README.md": "c423a3b9a327a2c75412f7ee96a4009ff0d1177b",
+    "integrations/opencode_assist/manifest.json": "b8f7652ef13f7d8a95c89f808be441aa4c9b6fd0",
+    "opencode_vscode/CHANGELOG.md": "bee3568274db4a5771a7c1f6120b1a9130c99d82",
+    "opencode_vscode/config.yaml": "2702682ed19fa030c399a87a4c519a8126a4fd42",
+    "opencode_vscode/family-portal.mjs": "93094c94f668d231b81971cb77006f9e549162da",
+    "opencode_vscode/family-portal/app.css": "8f4bf2228c8fe167adfc277b3cc52862a172d0ff",
+    "opencode_vscode/family-portal/app.js": "cc1cc0b5efefd5ec528875e4ce000f40171dec19",
+    "opencode_vscode_famille/CHANGELOG.md": "bee3568274db4a5771a7c1f6120b1a9130c99d82",
+    "opencode_vscode_famille/DOCS.md": "200c4356c7ece4e9d45f255e4fb04845c169d3a1",
+    "opencode_vscode_famille/config.yaml": "8059212f7480be91d3b516380440bbd753484788",
+    "opencode_vscode_ro/CHANGELOG.md": "bee3568274db4a5771a7c1f6120b1a9130c99d82",
+    "opencode_vscode_ro/config.yaml": "4fc904374a9750885c3ad5254588ab1b24c3e1d9",
+    "scripts/test-family-portal.mjs": "50e0e898bc9b5173073c5bc999277d1c6ea1c34e"
+  }
+}

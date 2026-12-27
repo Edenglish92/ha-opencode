@@ -1,5 +1,96 @@
 # Changelog
 
+## 0.30.0
+
+- **Family portal: `/admin` interactive 30-day usage chart and collapsible
+  sections (ADR-0098; amends ADR-0091)**: the page wraps its three blocks in
+  closed-by-default `<details class="admin-section">` with accessible
+  `<summary>` headings and badges — « Gestion des comptes » (account count),
+  « Usage par compte » (30 jours, `#admin-usage-title` preserved),
+  « Créer un compte membre » — while notices/errors and the « Voir les
+  sessions OpenCode » link stay above
+  (`opencode_vscode/family-portal.mjs:2566-2624,2679-2709`).
+  `renderAdminUsageChart` keeps the server SVG as no-JS fallback (same
+  `viewBox="0 0 380 250"`, `<title>/<desc>`, stacked segments, 5 ticks,
+  `--chart-1..8`, hatch patterns, data table), adds a 0.4 px height floor
+  and stacks on the **rendered heights** (floor included):
+  `h = roundChart(Math.max(0.4, value * ratio))`,
+  `y = roundChart(baseY - cumulativePx - h)`,
+  `cumulativePx = roundChart(cumulativePx + h)` (`:2446-2467`), overlay
+  reusing the same `y`/`h` (`:2462-2465`), so the segment above touches
+  the top of the one below, the pile bottom stays on `baseY` and the 100/25
+  geometry is unchanged without the floor. It also embeds the series in a
+  non-executed `<script type="application/json"
+  id="admin-usage-chart-data">` escaped by `escapeJsonForScript` (`<`,
+  `>`, `&`, U+2028/2029 → `\uXXXX`; `:247-255,2528-2556`). `/admin` now
+  loads `<script src="/static/app.js" defer></script>` (`:2709`); CSP
+  unchanged. `initAdminUsageChart` (`opencode_vscode/family-portal/app.js:2876-3713`,
+  helpers from `:2808`, called at `:5745`) exits when the block is absent
+  and rebuilds the figure with `createElement`/`createElementNS`/
+  `textContent` only (no `innerHTML`): accessible Barres (default,
+  stacked) / Courbes (monotone cubic, no overshoot) buttons with
+  `aria-pressed` (`:3046-3078,3281-3289,3326-3377`), clickable legend
+  buttons per account (swatch + name + total, `aria-pressed`, greyed when
+  hidden, `aria-live` announcement; `:3111-3155,3147-3155,3298-3311`),
+  automatic Y scale recomputed on every mode/selection change (bars = max
+  daily sum of visible accounts, curves = max daily visible account, floor 4,
+  5 strictly increasing integer ticks, `formatCompactTokenCount`;
+  `:2833-2858,3379-3401`), « Aucun compte sélectionné. » when all accounts
+  are hidden with the SVG hidden through its `hidden` attribute
+  (`setAttribute('hidden','')` / `removeAttribute('hidden')`,
+  `:3437-3443`), rounded-top bars with per-account vertical
+  `<linearGradient>` stops mapped to `--chart-N` (`:3448-3471`), smooth
+  lines with subtle points and an accent hover point
+  (`:3326-3377,3637-3649,3651-3663,3664-3677`), hover day zones
+  (`:3608-3619,3678-3691`) and HTML `.usage-chart-tooltip` (date + visible
+  accounts + total, `aria-hidden`, `textContent`;
+  `:3081-3088,3172-3177,3179-3236,3238-3264,3379-3380`; `renderChart`
+  starts with `hideTooltip()`; `placeTooltip` targets the real column
+  centre `x = left + dayIndex * column + column / 2` and anchors on the
+  centred SVG rects (`svg.getBoundingClientRect()` /
+  `figure.getBoundingClientRect()`): `center = svgRect.left - figRect.left +
+  (x / width) * svgRect.width`, clamp width `figRect.width`, fallback
+  `figure.clientWidth` then `left: pct%` + `translateX(-pct%)` clamped
+  0..100; clamp `[tipW/2 + 4, figW - tipW/2 - 4]` with `translateX(-50%)`,
+  or `left: 0; transform: none` when `tipW + 8 > figW`),
+  hatches beyond 8 accounts kept in bars (`<pattern>` + overlay) and mapped
+  to distinct `stroke-dasharray` on curves (`USAGE_PATTERN_SHAPES`,
+  `USAGE_LINE_DASHES`; `:2812-2822,3588-3606,3637-3648`; overlay
+  `x/y/width/height` identical to its segment), updated
+  `<title>/<desc>` (visible accounts, total, selection max;
+  `:3415-3432`) and entry/hover animations disabled under
+  `prefers-reduced-motion` (JS class `usage-chart-reduced`
+  `:2942-2948,3383-3384`; CSS `app.css:2162-2172,3356-3373`). The client
+  bar floor stacks on rendered heights too
+  (`segH = chartRound(Math.max(0.4, segValue * ratio))`,
+  `segY = chartRound(baseY - cumulativePx - segH)`,
+  `cumulativePx = chartRound(cumulativePx + segH)`, `app.js:3548-3563`;
+  overlay same `itemSeg.y`/`itemSeg.h` at `:3588-3606`): bottom of pile
+  on `baseY` (216), no overlap between stacked segments. CSS adds card
+  relief, animated chevron and chart controls
+  (`opencode_vscode/family-portal/app.css:1809-2172`): `.admin-section`
+  and `main > .admin-section` carry `flex-shrink: 0` without
+  `overflow: hidden` (`:1810-1823`), summary keyboard focus uses
+  `outline-offset: -2px` (`:1848-1850`), legend buttons/names/total wrap
+  (`button.usage-chart-legend-item`: `min-width: 0; max-width: 100%`,
+  `:1993-2008`; `.usage-chart-legend-name`: `min-width: 0; max-width: 100%;
+  overflow-wrap: anywhere`, `:2027-2031`; total: `flex: 0 1 auto;
+  min-width: 0; overflow-wrap: anywhere`, `:2033-2039`), tooltip wraps and is bounded
+  (`min-width: 0; max-width: min(250px, 100%); overflow-wrap: anywhere`,
+  `:2136-2155`; default `left: 50%; transform: translateX(-50%)`), and the
+  preserved ADR-0092 block (`@media (max-width: 859px)`, `:3233-3354`)
+  gives the new chart buttons `min-height: 44px` (`:3342-3345`), keeps
+  `.admin-usage-svg { max-width: 100%; }` (`:3338-3340`) and the session
+  link `:3351-3353`. No route, query, budget, cache or privacy change, no
+  dependency, no persistent state. Tests:
+  `scripts/test-family-portal.mjs:20330-20991` adds 4 tests (JSON
+  escaping/inertness and hostile names, `/admin` three closed sections +
+  `app.js` + JSON + CSS/JS without `innerHTML` and flex/focus/wrap checks,
+  VM client bars/curves/legend/auto scale/tooltip anchoring on SVG rects,
+  clamp and wide-box case/hiding/empty state with SVG `hidden` attribute,
+  stacking/occlusion with aligned overlay and zero/huge values,
+  patterns/reduced motion/guard); full suite green.
+
 ## 0.29.0
 
 - **Family portal: confirmed recursive folder deletion in `Ma galerie` and

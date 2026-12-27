@@ -17175,8 +17175,8 @@ test('usage 0.24.0 : /admin mobile — data-label, thead conserve, CSS cartes 85
     assert.match(usageSection, /<th scope="row" role="rowheader" data-label="Compte">Total<\/th>/);
     // Aucune cellule admin sans role explicite, aucun conflit avec scope.
     const adminBody = page.text.slice(
-      page.text.indexOf('<h2>Comptes</h2>'),
-      page.text.indexOf('<h2>Créer un compte membre</h2>'),
+      page.text.indexOf('<h2 class="admin-section-title">Gestion des comptes</h2>'),
+      page.text.indexOf('<h2 class="admin-section-title">Créer un compte membre</h2>'),
     );
     assert.equal([...adminBody.matchAll(/<th scope="col">/g)].length, 0);
     assert.equal([...adminBody.matchAll(/<th scope="col" role="columnheader">/g)].length, 14);
@@ -17268,6 +17268,24 @@ test('usage 0.24.0 : graphique au-dela de 8 comptes, motifs SVG distincts', () =
   assert.equal(overlays.length, 9);
   assert.equal(overlays.filter((m) => m[2] === 'usage-chart-p-1').length, 8);
   assert.equal(overlays.filter((m) => m[2] === 'usage-chart-p-2').length, 1);
+  // Surimpressions alignees sur leur segment (mêmes x/y/width/height).
+  const segGeom = new Map(
+    [
+      ...html.matchAll(
+        /<rect class="usage-chart-seg [^"]*" data-account="([^"]*)" data-date="([^"]*)"[^>]* x="([^"]*)" y="([^"]*)" width="([^"]*)" height="([^"]*)"/g,
+      ),
+    ].map((m) => [`${m[1]}|${m[2]}`, [m[3], m[4], m[5], m[6]]]),
+  );
+  for (const matchOverlay of html.matchAll(
+    /<rect class="usage-chart-hatch-overlay" data-account="([^"]*)" data-date="([^"]*)" data-pattern="[^"]*" x="([^"]*)" y="([^"]*)" width="([^"]*)" height="([^"]*)"/g,
+  )) {
+    const key = `${matchOverlay[1]}|${matchOverlay[2]}`;
+    assert.deepEqual(
+      [matchOverlay[3], matchOverlay[4], matchOverlay[5], matchOverlay[6]],
+      segGeom.get(key),
+      `surimpression alignee ${key}`,
+    );
+  }
   const byUser = Object.fromEntries(
     baseSegments.map((m) => [m[2], { color: m[1], pattern: m[3] || '' }]),
   );
@@ -20185,4 +20203,789 @@ test('atelier 0.29.0 (VM initAdminFiles) : suppression de dossier par compte, DO
   assert.equal(zoe.items['seul/x.png'].li.parentNode, null);
   assert.equal(zoe.emptyNone.hidden, false, 'etat vide affiche');
   assert.equal(fixture.doc.activeElement, fixture.selectAll, 'focus de repli');
+});
+
+// ---------------------------------------------------------------------------
+// 0.30.0 — ADR-0098 : graphique d'usage interactif (client) et sections
+// repliables de /admin.
+// ---------------------------------------------------------------------------
+
+function usageChartTestDates() {
+  const dates = [];
+  for (let i = 0; i < 30; i += 1) {
+    dates.push(new Date(Date.UTC(2026, 10, 26 + i)).toISOString().slice(0, 10));
+  }
+  return dates;
+}
+
+function usageChartTestPayload({ extraAccounts = 0 } = {}) {
+  const dates = usageChartTestDates();
+  const accounts = [
+    { name: 'lea', color: 1, pattern: 0, total: 10 },
+    { name: 'tom', color: 2, pattern: 0, total: 6 },
+  ];
+  for (let i = 0; i < extraAccounts; i += 1) {
+    accounts.push({ name: `u${i}`, color: 1, pattern: 1, total: 1 });
+  }
+  const days = dates.map((date, index) => {
+    const byAccount = {};
+    if (index === 0) {
+      byAccount.lea = 4;
+      byAccount.tom = 5;
+    } else if (index === 1) {
+      byAccount.lea = 5;
+    } else if (index === 2) {
+      byAccount.lea = 1;
+      byAccount.tom = 1;
+    }
+    for (let i = 0; i < extraAccounts; i += 1) {
+      if (index === 3) byAccount[`u${i}`] = 1;
+    }
+    const total = Object.values(byAccount).reduce((sum, value) => sum + value, 0);
+    return { date, total, byAccount };
+  });
+  const total = accounts.reduce((sum, account) => sum + account.total, 0);
+  const maxDay = days.reduce((max, day) => Math.max(max, day.total), 0);
+  return { days, accounts, total, maxDay };
+}
+
+function buildUsageChartFixture(payload, options = {}) {
+  const dom = createVmDom();
+  const doc = dom.doc;
+  doc.createElementNS = (ns, tag) => dom.makeNode(tag);
+  const figure = dom.el('figure', { className: 'admin-usage-chart', parent: dom.body });
+  dom.el('figcaption', { text: 'Évolution des tokens sur 30 jours', parent: figure });
+  const svg = dom.el('svg', { className: 'admin-usage-svg', parent: figure });
+  svg.setAttribute('viewBox', '0 0 380 250');
+  svg.setAttribute('role', 'img');
+  svg.setAttribute('aria-labelledby', 'usage-chart-title usage-chart-desc');
+  dom.el('ul', { className: 'admin-chart-legend', parent: figure });
+  const data = dom.el('script', { id: 'admin-usage-chart-data', parent: figure });
+  data.textContent = JSON.stringify(payload);
+  dom.el('details', { className: 'admin-chart-data', parent: figure });
+  const windowMock = {
+    location: { href: '' },
+    matchMedia(query) {
+      return {
+        matches: Boolean(options.reducedMotion) && String(query).includes('prefers-reduced-motion'),
+      };
+    },
+  };
+  const context = vm.createContext({ document: doc, window: windowMock });
+  vm.runInContext(
+    `${vmAppSource()}\nthis.__usageChart = { initAdminUsageChart };`,
+    context,
+  );
+  return {
+    ...dom,
+    figure,
+    svg,
+    data,
+    context,
+    windowMock,
+    init() {
+      context.__usageChart.initAdminUsageChart();
+    },
+  };
+}
+
+function walkNodes(root, visit) {
+  for (const child of root.children || []) {
+    visit(child);
+    walkNodes(child, visit);
+  }
+}
+
+function nodesByClass(root, cls) {
+  const out = [];
+  walkNodes(root, (node) => {
+    if (String(node.className || '').split(/\s+/).includes(cls)) out.push(node);
+  });
+  return out;
+}
+
+function nodesByTag(root, tag) {
+  const wanted = String(tag).toUpperCase();
+  const out = [];
+  walkNodes(root, (node) => {
+    if (node.tagName === wanted) out.push(node);
+  });
+  return out;
+}
+
+function nodeText(root) {
+  let text = String(root.textContent || '');
+  for (const child of root.children || []) text += nodeText(child);
+  return text;
+}
+
+function fireNodeEvent(node, type) {
+  (node.listeners[type] || []).forEach((fn) => fn({ target: node }));
+}
+
+function yLabelsOf(svg) {
+  return nodesByClass(svg, 'usage-chart-y-label').map((node) => node.textContent);
+}
+
+test('admin 0.30.0 : bloc JSON du graphique inoffensif et structure', () => {
+  const now = Date.parse('2026-12-25T12:00:00Z');
+  const hostile = 'lea<script>"&</script>\u2028\u2029';
+  const escapedHostile = hostile
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+  const accountsList = [
+    { username: hostile, threads: [{ opencodeSessionId: 's1' }], hiddenThreads: [] },
+    { username: 'tom', threads: [{ opencodeSessionId: 's2' }], hiddenThreads: [] },
+  ];
+  const entries = new Map([
+    ['s1', { id: 's1', tokens: {}, time: { created: now, updated: now } }],
+    ['s2', { id: 's2', tokens: {}, time: { created: now, updated: now } }],
+  ]);
+  const mk = (ms, total) =>
+    parseOpencodeUsageMessage({
+      type: 'assistant',
+      finish: 'stop',
+      time: { created: ms },
+      tokens: { input: total },
+    });
+  const today = Date.parse('2026-12-25T09:00:00Z');
+  const series = buildUsageSeries(
+    accountsList,
+    entries,
+    new Map([
+      ['s1', [mk(today, 25)]],
+      ['s2', [mk(today, 100)]],
+    ]),
+    now,
+  );
+  const html = renderAdminUsageChart({ available: true, series });
+  const match = html.match(
+    /<script type="application\/json" id="admin-usage-chart-data">([\s\S]*?)<\/script>/,
+  );
+  assert.ok(match, 'bloc JSON present');
+  const raw = match[1];
+  assert.ok(!raw.includes('<'), 'aucun < brut dans le bloc JSON');
+  assert.ok(!raw.includes('>'), 'aucun > brut dans le bloc JSON');
+  assert.ok(!raw.includes('&'), 'aucun & brut dans le bloc JSON');
+  assert.ok(raw.includes('\\u003c'), 'echappe en \\u003c');
+  assert.ok(raw.includes('\\u0026'), 'echappe en \\u0026');
+  assert.ok(raw.includes('\\u2028'), 'U+2028 echappe en \\u2028');
+  assert.ok(raw.includes('\\u2029'), 'U+2029 echappe en \\u2029');
+  assert.ok(!raw.includes('\u2028') && !raw.includes('\u2029'), 'aucun U+2028/U+2029 brut');
+  assert.ok(!raw.includes('</script>'), 'aucune fermeture de script brute');
+  // Le nom hostile reste echappe partout dans le HTML serveur.
+  assert.ok(html.includes(`data-account="${escapedHostile}"`), 'data-account echappe');
+  assert.ok(html.includes(` · ${escapedHostile} : 25 tokens`), 'titre de segment echappe');
+  assert.ok(html.includes(`<desc id="usage-chart-desc">`), 'desc presente');
+  assert.ok(html.slice(html.indexOf('<desc id="usage-chart-desc">')).includes(escapedHostile), 'desc echappee');
+  assert.ok(html.includes(`<li data-account="${escapedHostile}"`), 'legende echappee');
+  assert.ok(html.includes(`<th scope="col" role="columnheader">${escapedHostile}</th>`), 'en-tete tableau echappe');
+  assert.ok(html.includes(`data-label="${escapedHostile}"`), 'cellule data-label echappee');
+  assert.ok(!html.includes('lea<script>'), 'aucune balise script brute');
+  assert.equal([...html.matchAll(/<script/gi)].length, 1, 'un seul bloc script (JSON)');
+  assert.equal([...html.matchAll(/<\/script>/gi)].length, 1, 'une seule fermeture de script');
+
+  const payload = JSON.parse(raw);
+  assert.equal(payload.days.length, 30);
+  assert.equal(payload.accounts.length, 2);
+  const hostileEntry = payload.accounts.find((account) => account.name === hostile);
+  assert.ok(hostileEntry, 'nom hostile restitue par JSON.parse');
+  assert.equal(hostileEntry.color, 1);
+  assert.equal(hostileEntry.pattern, 0);
+  assert.equal(hostileEntry.total, 25);
+  assert.equal(payload.accounts.find((account) => account.name === 'tom').total, 100);
+  assert.equal(payload.total, 125);
+  assert.equal(payload.maxDay, 125);
+  const lastDay = payload.days[payload.days.length - 1];
+  assert.equal(lastDay.date, '2026-12-25');
+  assert.equal(lastDay.byAccount[hostile], 25);
+  assert.equal(lastDay.byAccount.tom, 100);
+  // Repli sans JS : SVG serveur, legende, tableau conserves.
+  assert.match(html, /<svg class="admin-usage-svg" viewBox="0 0 380 250" role="img"/);
+  assert.match(html, /<ul class="admin-chart-legend">/);
+  assert.match(html, /<details class="admin-chart-data">/);
+  // Etats sans graphique : aucun bloc JSON.
+  assert.ok(
+    !renderAdminUsageChart({ available: false, series: null }).includes('admin-usage-chart-data'),
+  );
+  // 30 jours a zero : etat vide, aucun SVG.
+  const zeroSeries = buildUsageSeries(accountsList, entries, new Map(), now);
+  const zeroHtml = renderAdminUsageChart({ available: true, series: zeroSeries });
+  assert.match(zeroHtml, /Aucune consommation de tokens sur les 30 derniers jours/);
+  assert.ok(!zeroHtml.includes('<svg'));
+  // Tres grands nombres : un segment positif minuscule garde 0,4 px de haut.
+  const hugeEntries = new Map([
+    ['s1', { id: 's1', tokens: {}, time: { created: now, updated: now } }],
+    ['s2', { id: 's2', tokens: {}, time: { created: now, updated: now } }],
+  ]);
+  const hugeSeries = buildUsageSeries(
+    [
+      { username: 'a_petit', threads: [{ opencodeSessionId: 's1' }], hiddenThreads: [] },
+      { username: 'gros', threads: [{ opencodeSessionId: 's2' }], hiddenThreads: [] },
+    ],
+    hugeEntries,
+    new Map([
+      ['s1', [mk(today, 1)]],
+      ['s2', [mk(today, 2000000000)]],
+    ]),
+    now,
+  );
+  const hugeHtml = renderAdminUsageChart({ available: true, series: hugeSeries });
+  const segRects = [
+    ...hugeHtml.matchAll(
+      /<rect class="usage-chart-seg[^>]*data-account="([^"]*)"[^>]*\by="([^"]*)"[^>]*height="([^"]*)"/g,
+    ),
+  ].map((matchSeg) => ({
+    account: matchSeg[1],
+    y: Number(matchSeg[2]),
+    h: Number(matchSeg[3]),
+  }));
+  assert.ok(segRects.length >= 2, 'segments presents');
+  assert.ok(
+    segRects.every((seg) => seg.h >= 0.4),
+    `hauteurs plancher 0,4: ${segRects.map((seg) => seg.h)}`,
+  );
+  assert.ok(segRects.some((seg) => seg.h < 1), 'petit segment au plancher');
+  // Plancher sans depassement : bas des barres <= baseY (216) et petit = 216.
+  assert.ok(
+    segRects.every((seg) => Math.round((seg.y + seg.h) * 100) / 100 <= 216),
+    `bas <= 216: ${segRects.map((seg) => seg.y + seg.h)}`,
+  );
+  const petitSeg = segRects.find((seg) => seg.account === 'a_petit');
+  assert.ok(petitSeg, 'segment petit present (premier = bas de pile)');
+  assert.equal(
+    Math.round((petitSeg.y + petitSeg.h) * 100) / 100,
+    216,
+    'bas du petit segment sur baseY serveur',
+  );
+  // Occlusion : le segment du dessus commence exactement au haut du petit.
+  const grosSeg = segRects.find((seg) => seg.account === 'gros');
+  assert.ok(grosSeg, 'segment gros present');
+  assert.ok(grosSeg.h > 1, 'gros segment non plancher');
+  const round2 = (value) => Math.round(value * 100) / 100;
+  assert.equal(
+    round2(grosSeg.y + grosSeg.h),
+    round2(petitSeg.y),
+    'bas du segment du dessus == haut du petit segment (serveur)',
+  );
+});
+
+test('admin 0.30.0 : trois sections repliables, app.js et bloc JSON sur /admin', async () => {
+  const harness = await startPortal({ portal: { usageCacheMs: 1000 } });
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    await createThread(lea);
+    const leaSession = readAccounts(harness).accounts.lea.threads[0].opencodeSessionId;
+    const now = harness.clock.time;
+    harness.fake.sessionList = () => ({
+      data: [
+        {
+          id: leaSession,
+          time: { created: now - 1000, updated: now },
+          tokens: { input: 42, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        },
+      ],
+      cursor: { previous: '', next: '' },
+    });
+    harness.fake.messageHandler = (sessionId) =>
+      sessionId === leaSession
+        ? {
+            status: 200,
+            body: {
+              data: [
+                {
+                  type: 'assistant',
+                  finish: 'stop',
+                  time: { created: now - 500, completed: now - 400 },
+                  tokens: { input: 42, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+                },
+              ],
+              cursor: { previous: '', next: '' },
+            },
+          }
+        : { status: 404, body: { error: 'unexpected session' } };
+    harness.clock.time += 1001;
+    const page = await admin.get('/admin');
+    assert.equal(page.status, 200);
+    assert.equal(page.headers.get('content-security-policy'), CSP, 'CSP inchangee');
+    const detailsOpen = [...page.text.matchAll(/<details class="admin-section"/g)];
+    assert.equal(detailsOpen.length, 3, 'trois sections repliables');
+    assert.ok(
+      !/<details class="admin-section"[^>]*\bopen\b/.test(page.text),
+      'sections fermees par defaut',
+    );
+    assert.ok(
+      page.text.includes(
+        '<summary><h2 class="admin-section-title">Gestion des comptes</h2><span class="admin-section-badge">2 comptes</span></summary>',
+      ),
+    );
+    assert.ok(
+      page.text.includes(
+        '<summary><h2 id="admin-usage-title" class="admin-section-title">Usage par compte</h2><span class="admin-section-badge">30 jours</span></summary>',
+      ),
+    );
+    assert.ok(
+      page.text.includes(
+        '<summary><h2 class="admin-section-title">Créer un compte membre</h2><span class="admin-section-badge">Accès membre</span></summary>',
+      ),
+    );
+    assert.match(
+      page.text,
+      /<section class="admin-usage" aria-labelledby="admin-usage-title">/,
+    );
+    assert.ok(
+      page.text.indexOf(
+        '<p class="admin-sessions-link"><a href="/admin/sessions">Voir les sessions OpenCode</a></p>',
+      ) < page.text.indexOf('<details class="admin-section">'),
+      'lien sessions visible avant les sections',
+    );
+    assert.ok(page.text.includes('<script src="/static/app.js" defer></script>'));
+    assert.ok(
+      page.text.lastIndexOf('</details>') <
+        page.text.indexOf('<script src="/static/app.js" defer></script>'),
+      'script apres le contenu',
+    );
+    const jsonMatch = page.text.match(
+      /<script type="application\/json" id="admin-usage-chart-data">([\s\S]*?)<\/script>/,
+    );
+    assert.ok(jsonMatch, 'bloc JSON present');
+    assert.ok(!/<\/?script/i.test(jsonMatch[1]), 'aucune balise script dans le JSON');
+    assert.ok(!jsonMatch[1].includes('<') && !jsonMatch[1].includes('&'), 'JSON inoffensif');
+    const payload = JSON.parse(jsonMatch[1]);
+    assert.equal(payload.days.length, 30);
+    assert.equal(payload.accounts.length, 1);
+    assert.equal(payload.accounts[0].name, 'lea');
+    assert.equal(payload.accounts[0].total, 42);
+    assert.equal(payload.total, 42);
+    assert.equal(payload.accounts[0].color, 1);
+    assert.equal(payload.accounts[0].pattern, 0);
+    assert.equal(typeof payload.days[0].byAccount, 'object');
+    // Repli serveur toujours present.
+    assert.match(page.text, /<svg class="admin-usage-svg" viewBox="0 0 380 250" role="img"/);
+    assert.match(page.text, /<title id="usage-chart-title">/);
+    assert.match(page.text, /<desc id="usage-chart-desc">/);
+    assert.match(page.text, /<details class="admin-chart-data">/);
+    // CSS : sections, controles du graphique et reduced motion.
+    const cssText = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'app.css'), 'utf8');
+    for (const needle of [
+      '.admin-section {',
+      '.admin-section[open] > summary::after',
+      '.admin-section-badge {',
+      '.admin-sessions-link a {',
+      '.usage-chart-modes {',
+      '.usage-chart-legend-item[aria-pressed="false"]',
+      '.usage-chart-tooltip {',
+      '.usage-chart-bar {',
+      '.usage-chart-line-draw {',
+      '.usage-chart-point-focus.is-active',
+      '.chart-stop-1 { stop-color: var(--chart-1); }',
+      '.chart-stroke-1 { stroke: var(--chart-1); }',
+      '.usage-chart-reduced .usage-chart-bar',
+      '@media (prefers-reduced-motion: reduce)',
+    ]) {
+      assert.ok(cssText.includes(needle), `CSS ${needle}`);
+    }
+    // Defenses flex, focus et debordement de la legende.
+    const sectionRule = cssText.slice(
+      cssText.indexOf('.admin-section {'),
+      cssText.indexOf('}', cssText.indexOf('.admin-section {')),
+    );
+    assert.match(sectionRule, /flex-shrink: 0;/, 'flex-shrink sur .admin-section');
+    assert.ok(!/overflow:\s*hidden/.test(sectionRule), 'pas d overflow hidden sur .admin-section');
+    assert.match(cssText, /main > \.admin-section \{\n  flex-shrink: 0;\n\}/);
+    assert.match(
+      cssText,
+      /\.admin-section > summary:focus-visible \{\n  outline-offset: -2px;\n\}/,
+    );
+    assert.match(
+      cssText,
+      /button\.usage-chart-legend-item \{[\s\S]*?min-width: 0;[\s\S]*?max-width: 100%;/,
+    );
+    assert.match(
+      cssText,
+      /\.usage-chart-legend-name \{[\s\S]*?overflow-wrap: anywhere;/,
+    );
+    assert.ok(
+      !cssText.includes('usage-chart-reduced.admin-section'),
+      'selecteur reduced-motion mort retire',
+    );
+    assert.match(
+      cssText,
+      /\.usage-chart-tooltip \{[\s\S]*?left: 50%;[\s\S]*?transform: translateX\(-50%\);/,
+    );
+    const tooltipRule = cssText.slice(
+      cssText.indexOf('.usage-chart-tooltip {'),
+      cssText.indexOf('}', cssText.indexOf('.usage-chart-tooltip {')),
+    );
+    assert.match(tooltipRule, /min-width: 0;/);
+    assert.match(tooltipRule, /max-width: min\(250px, 100%\);/);
+    assert.match(tooltipRule, /overflow-wrap: anywhere;/);
+    const legendTotalRule = cssText.slice(
+      cssText.indexOf('.usage-chart-legend-total {'),
+      cssText.indexOf('}', cssText.indexOf('.usage-chart-legend-total {')),
+    );
+    assert.match(legendTotalRule, /flex: 0 1 auto;/);
+    assert.match(legendTotalRule, /min-width: 0;/);
+    assert.match(legendTotalRule, /overflow-wrap: anywhere;/);
+    const appSource = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'app.js'), 'utf8');
+    assert.ok(!appSource.includes('innerHTML'), 'aucun innerHTML dans app.js');
+    assert.ok(!cssText.includes('innerHTML'), 'aucun innerHTML dans app.css');
+    assert.match(
+      appSource,
+      /function initAdminUsageChart\(\) \{[\s\S]*?var dataEl = document\.getElementById\('admin-usage-chart-data'\);\s*if \(!dataEl\) return;/,
+    );
+    assert.match(appSource, /initAdminUsageChart\(\);/);
+    assert.match(appSource, /usage-chart-legend-item/);
+    assert.match(appSource, /aria-pressed/);
+    assert.match(appSource, /prefers-reduced-motion: reduce/);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('admin 0.30.0 (VM initAdminUsageChart) : barres, courbes, legende, echelle auto, infobulle', () => {
+  const fixture = buildUsageChartFixture(usageChartTestPayload());
+  fixture.init();
+  const { svg, figure } = fixture;
+
+  // Mode par defaut : barres empilees, selecteur et legende accessibles.
+  const modeButtons = nodesByClass(figure, 'usage-chart-mode');
+  assert.equal(modeButtons.length, 2);
+  assert.equal(modeButtons[0].getAttribute('type'), 'button');
+  assert.equal(modeButtons[1].getAttribute('type'), 'button');
+  assert.equal(modeButtons[0].getAttribute('aria-pressed'), 'true');
+  assert.equal(modeButtons[1].getAttribute('aria-pressed'), 'false');
+  assert.equal(modeButtons[0].textContent, 'Barres');
+  assert.equal(modeButtons[1].textContent, 'Courbes');
+  const legendButtons = nodesByClass(figure, 'usage-chart-legend-item');
+  assert.equal(legendButtons.length, 2);
+  assert.ok(legendButtons.every((button) => button.getAttribute('type') === 'button'));
+  assert.ok(legendButtons.every((button) => button.getAttribute('aria-pressed') === 'true'));
+  assert.ok(nodeText(legendButtons[0]).includes('lea'));
+  assert.ok(nodeText(legendButtons[1]).includes('tom'));
+  assert.ok(nodeText(legendButtons[0]).includes('(10 tokens)'));
+  // Titre et desc mis a jour.
+  const titleNodes = nodesByTag(svg, 'title');
+  const descNodes = nodesByTag(svg, 'desc');
+  assert.equal(titleNodes.length, 1);
+  assert.equal(titleNodes[0].getAttribute('id'), 'usage-chart-title');
+  assert.equal(descNodes[0].getAttribute('id'), 'usage-chart-desc');
+  assert.ok(titleNodes[0].textContent.includes('26/11/2026'));
+  assert.ok(descNodes[0].textContent.includes('Barres empilées par jour'));
+  assert.ok(descNodes[0].textContent.includes('lea, tom'));
+  assert.ok(descNodes[0].textContent.includes('Total 16 tokens'));
+  assert.ok(descNodes[0].textContent.includes('maximum 9 tokens'));
+  // Echelle barres empilees : max quotidien de la somme = 9 -> 12.
+  assert.deepEqual(yLabelsOf(svg), ['0', '3', '6', '9', '12']);
+  assert.equal(nodesByClass(svg, 'usage-chart-grid').length, 5);
+  assert.equal(nodesByClass(svg, 'usage-chart-axis').length, 2);
+  assert.ok(nodesByClass(svg, 'usage-chart-bar').length >= 2);
+  assert.ok(nodesByClass(svg, 'usage-chart-bar-top').some((node) => node.tagName === 'PATH'));
+  assert.equal(nodesByTag(svg, 'lineargradient').length, 2);
+  assert.ok(nodesByClass(svg, 'chart-stop-1').length >= 1);
+  assert.ok(nodesByClass(svg, 'chart-stop-2').length >= 1);
+  const bars = nodesByClass(svg, 'usage-chart-bar');
+  assert.ok(
+    bars.some((node) => String(node.getAttribute('fill')).startsWith('url(#usage-chart-grad-')),
+  );
+  assert.equal(nodesByClass(svg, 'usage-chart-hit').length, 30);
+  assert.equal(nodesByClass(svg, 'usage-chart-x-label').length, 7);
+
+  // Infobulle au survol d'une colonne (jour 0 : lea 4 + tom 5).
+  const tooltip = nodesByClass(figure, 'usage-chart-tooltip')[0];
+  assert.ok(tooltip);
+  assert.equal(tooltip.getAttribute('aria-hidden'), 'true');
+  assert.equal(tooltip.hidden, true);
+  tooltip.style = {};
+  const hits = nodesByClass(svg, 'usage-chart-hit');
+  fireNodeEvent(hits[0], 'pointerenter');
+  assert.equal(tooltip.hidden, false);
+  assert.ok(tooltip.textContent.includes('26/11/2026'));
+  assert.ok(tooltip.textContent.includes('lea : 4 tokens'));
+  assert.ok(tooltip.textContent.includes('tom : 5 tokens'));
+  assert.ok(tooltip.textContent.includes('Total : 9 tokens'));
+  // Repli sans mesures : colonne reelle (x=44+col/2 -> 13,0 %) et bornes.
+  assert.equal(tooltip.style.left, '13.0%');
+  assert.equal(tooltip.style.transform, 'translateX(-13.0%)');
+  fireNodeEvent(hits[29], 'pointerenter');
+  assert.equal(tooltip.style.left, '97.0%');
+  assert.equal(tooltip.style.transform, 'translateX(-97.0%)');
+  // Navigateur reel : centrage en px sur la colonne puis clamp [tipW/2+4, figW-tipW/2-4].
+  figure.clientWidth = 358;
+  tooltip.offsetWidth = 200;
+  fireNodeEvent(hits[0], 'pointerenter');
+  assert.equal(tooltip.style.left, '104px');
+  assert.equal(tooltip.style.transform, 'translateX(-50%)');
+  fireNodeEvent(hits[29], 'pointerenter');
+  assert.equal(tooltip.style.left, '254px');
+  for (const hit of hits) {
+    fireNodeEvent(hit, 'pointerenter');
+    const leftPx = Number(String(tooltip.style.left).replace('px', ''));
+    assert.ok(leftPx >= 104 && leftPx <= 254, `infobulle bornee: ${tooltip.style.left}`);
+  }
+  delete figure.clientWidth;
+  delete tooltip.offsetWidth;
+  // SVG centre dans une figure plus large (> 560 px) : ancrage sur les rects
+  // reels du SVG, pas sur la largeur de la figure.
+  svg.getBoundingClientRect = () => ({ left: 200, top: 0, width: 560, height: 340 });
+  figure.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 400 });
+  tooltip.offsetWidth = 200;
+  fireNodeEvent(hits[0], 'pointerenter');
+  assert.equal(tooltip.style.left, '272.95px', 'centre sur la colonne du SVG centre');
+  assert.equal(tooltip.style.transform, 'translateX(-50%)');
+  fireNodeEvent(hits[29], 'pointerenter');
+  assert.equal(tooltip.style.left, '743.05px');
+  // Boite plus large que la figure : left 0 + transform none, bornee par CSS.
+  figure.getBoundingClientRect = () => ({ left: 0, top: 0, width: 200, height: 400 });
+  svg.getBoundingClientRect = () => ({ left: 10, top: 0, width: 180, height: 340 });
+  tooltip.offsetWidth = 200;
+  fireNodeEvent(hits[0], 'pointerenter');
+  assert.equal(tooltip.style.left, '0');
+  assert.equal(tooltip.style.transform, 'none');
+  // Meme regle avec le repli figure.clientWidth.
+  delete svg.getBoundingClientRect;
+  delete figure.getBoundingClientRect;
+  figure.clientWidth = 200;
+  tooltip.offsetWidth = 200;
+  fireNodeEvent(hits[0], 'pointerenter');
+  assert.equal(tooltip.style.left, '0');
+  assert.equal(tooltip.style.transform, 'none');
+  delete figure.clientWidth;
+  delete tooltip.offsetWidth;
+  fireNodeEvent(hits[0], 'pointerleave');
+  assert.equal(tooltip.hidden, true);
+  // L'infobulle ouverte est masquee par un changement de mode.
+  fireNodeEvent(hits[0], 'pointerenter');
+  assert.equal(tooltip.hidden, false);
+  clickNode(modeButtons[1]);
+  assert.equal(tooltip.hidden, true, 'infobulle masquee au changement de mode');
+
+  // Courbes : echelle sur le max quotidien d'un compte visible = 5 -> 8.
+  clickNode(modeButtons[1]);
+  assert.equal(modeButtons[0].getAttribute('aria-pressed'), 'false');
+  assert.equal(modeButtons[1].getAttribute('aria-pressed'), 'true');
+  assert.equal(nodesByClass(svg, 'usage-chart-bar').length, 0);
+  assert.deepEqual(yLabelsOf(svg), ['0', '2', '4', '6', '8']);
+  const lines = nodesByClass(svg, 'usage-chart-line');
+  assert.equal(lines.length, 2);
+  assert.ok(lines.some((line) => line.className.includes('chart-stroke-1')));
+  assert.ok(lines.some((line) => line.className.includes('chart-stroke-2')));
+  assert.ok(lines.every((line) => /\sC/.test(String(line.getAttribute('d')))), 'trace lisse');
+  assert.ok(nodesByClass(svg, 'usage-chart-point').length >= 4);
+  const focusPoints = nodesByClass(svg, 'usage-chart-point-focus');
+  assert.equal(focusPoints.length, 2);
+  assert.ok(focusPoints.every((node) => !node.classList.contains('is-active')));
+  assert.ok(nodesByTag(svg, 'desc')[0].textContent.includes('Courbes lissées par compte'));
+  // Survol d'un point / colonne : point accentue actif.
+  fireNodeEvent(nodesByClass(svg, 'usage-chart-hit')[0], 'pointerenter');
+  assert.ok(focusPoints.every((node) => node.classList.contains('is-active')));
+  fireNodeEvent(nodesByClass(svg, 'usage-chart-hit')[0], 'pointerleave');
+  assert.ok(focusPoints.every((node) => !node.classList.contains('is-active')));
+
+  // Retour barres puis masquage de tom : echelle recalculee sur le max de lea (5 -> 8).
+  clickNode(modeButtons[0]);
+  assert.equal(modeButtons[0].getAttribute('aria-pressed'), 'true');
+  assert.deepEqual(yLabelsOf(svg), ['0', '3', '6', '9', '12']);
+  const tomButton = nodesByClass(figure, 'usage-chart-legend-item').find(
+    (button) => button.getAttribute('data-account') === 'tom',
+  );
+  fireNodeEvent(nodesByClass(svg, 'usage-chart-hit')[0], 'pointerenter');
+  assert.equal(tooltip.hidden, false);
+  clickNode(tomButton);
+  assert.equal(tooltip.hidden, true, 'infobulle masquee au clic legende');
+  assert.equal(tomButton.getAttribute('aria-pressed'), 'false');
+  assert.ok(tomButton.classList.contains('is-hidden'));
+  assert.deepEqual(yLabelsOf(svg), ['0', '2', '4', '6', '8']);
+  assert.ok(!nodesByTag(svg, 'desc')[0].textContent.includes('tom'));
+  assert.ok(nodesByTag(svg, 'desc')[0].textContent.includes('maximum 5 tokens'));
+  const segAccounts = new Set(
+    nodesByClass(svg, 'usage-chart-bar').map((node) => node.getAttribute('data-account')),
+  );
+  assert.ok(segAccounts.has('lea'));
+  assert.ok(!segAccounts.has('tom'));
+
+  // Tous masques : message dans la figure, annonce aria-live, reafficher.
+  const leaButton = nodesByClass(figure, 'usage-chart-legend-item').find(
+    (button) => button.getAttribute('data-account') === 'lea',
+  );
+  clickNode(leaButton);
+  const emptyMsg = nodesByClass(figure, 'usage-chart-empty')[0];
+  const announcer = nodesByClass(figure, 'usage-chart-announce')[0];
+  assert.ok(emptyMsg);
+  assert.equal(emptyMsg.hidden, false);
+  assert.equal(emptyMsg.textContent, 'Aucun compte sélectionné.');
+  assert.equal(svg.getAttribute('hidden'), '', 'attribut hidden SVG present');
+  assert.equal(announcer.getAttribute('aria-live'), 'polite');
+  assert.ok(announcer.textContent.includes('Aucun compte sélectionné.'));
+  assert.ok(nodesByTag(svg, 'desc')[0].textContent.includes('Aucun compte sélectionné.'));
+  clickNode(leaButton);
+  assert.equal(leaButton.getAttribute('aria-pressed'), 'true');
+  assert.equal(emptyMsg.hidden, true);
+  assert.equal(svg.getAttribute('hidden'), null, 'attribut hidden SVG retire');
+  assert.ok(announcer.textContent.includes('affiché'));
+
+  // 30 jours a zero : plancher d'echelle 4, aucune barre.
+  const zeroPayload = {
+    days: usageChartTestDates().map((date) => ({ date, total: 0, byAccount: {} })),
+    accounts: [{ name: 'lea', color: 1, pattern: 0, total: 0 }],
+    total: 0,
+    maxDay: 0,
+  };
+  const zeroFixture = buildUsageChartFixture(zeroPayload);
+  zeroFixture.init();
+  assert.deepEqual(yLabelsOf(zeroFixture.svg), ['0', '1', '2', '3', '4']);
+  assert.equal(nodesByClass(zeroFixture.svg, 'usage-chart-bar').length, 0);
+
+  // Tres grands nombres : echelle compacte et plancher de hauteur client.
+  const hugePayload = {
+    days: usageChartTestDates().map((date, index) => ({
+      date,
+      total: index === 0 ? 2000000000 : index === 1 ? 1 : 0,
+      byAccount:
+        index === 0 ? { big: 2000000000 } : index === 1 ? { small: 1 } : {},
+    })),
+    accounts: [
+      { name: 'big', color: 1, pattern: 0, total: 2000000000 },
+      { name: 'small', color: 2, pattern: 0, total: 1 },
+    ],
+    total: 2000000001,
+    maxDay: 2000000000,
+  };
+  const hugeFixture = buildUsageChartFixture(hugePayload);
+  hugeFixture.init();
+  const hugeLabels = yLabelsOf(hugeFixture.svg);
+  assert.equal(hugeLabels.length, 5);
+  assert.equal(hugeLabels[0], '0');
+  assert.ok(hugeLabels[4].includes('M'), `libelle compact M: ${hugeLabels.join(', ')}`);
+  const smallBar = nodesByClass(hugeFixture.svg, 'usage-chart-bar-top').find(
+    (node) => node.getAttribute('data-account') === 'small',
+  );
+  assert.ok(smallBar, 'barre du petit compte presente');
+  const smallPath = String(smallBar.getAttribute('d') || '');
+  const smallStart = /^M[^ ]+ ([^ ]+)/.exec(smallPath);
+  assert.ok(smallStart, 'chemin de barre lisible');
+  assert.equal(
+    Number(smallStart[1]),
+    216,
+    'plancher 0,4 px sans depassement sous baseY (serveur et client = 216)',
+  );
+  assert.ok(!smallPath.includes('216.4'), 'plus de depassement sous l axe');
+  const hugeLegend = nodeText(nodesByClass(hugeFixture.figure, 'usage-chart-legend-item')[0]);
+  assert.ok(hugeLegend.includes('2 000 000 000 tokens'), `total extreme lisible: ${hugeLegend}`);
+  const smallTooltip = nodesByClass(hugeFixture.figure, 'usage-chart-tooltip')[0];
+  smallTooltip.style = {};
+  fireNodeEvent(nodesByClass(hugeFixture.svg, 'usage-chart-hit')[0], 'pointerenter');
+  assert.ok(smallTooltip.textContent.includes('2 000 000 000 tokens'));
+  // Identifiant long non cassable : present tel quel dans legende et infobulle
+  // (la cesure est assuree par CSS overflow-wrap: anywhere, verifie plus haut).
+  const longName = 'x'.repeat(32);
+  const longFixture = buildUsageChartFixture({
+    days: usageChartTestDates().map((date, index) => ({
+      date,
+      total: index === 0 ? 1 : 0,
+      byAccount: index === 0 ? { [longName]: 1 } : {},
+    })),
+    accounts: [{ name: longName, color: 1, pattern: 0, total: 1 }],
+    total: 1,
+    maxDay: 1,
+  });
+  longFixture.init();
+  assert.equal(
+    nodesByClass(longFixture.figure, 'usage-chart-legend-name')[0].textContent,
+    longName,
+  );
+  const longTooltip = nodesByClass(longFixture.figure, 'usage-chart-tooltip')[0];
+  longTooltip.style = {};
+  fireNodeEvent(nodesByClass(longFixture.svg, 'usage-chart-hit')[0], 'pointerenter');
+  assert.ok(longTooltip.textContent.includes(longName + ' : 1 tokens'));
+  assert.equal(longTooltip.style.transform, 'translateX(-13.0%)');
+
+  // Pile avec plancher : petit segment (motif) sous un gros segment. Le haut
+  // du segment du dessus touche le haut du petit, le bas de pile reste baseY
+  // et la surimpression est alignee sur son segment.
+  const stackSmall = 'a_small';
+  const stackFixture = buildUsageChartFixture({
+    days: usageChartTestDates().map((date, index) => ({
+      date,
+      total: index === 0 ? 2000000001 : 0,
+      byAccount: index === 0 ? { [stackSmall]: 1, big: 2000000000 } : {},
+    })),
+    accounts: [
+      { name: stackSmall, color: 1, pattern: 1, total: 1 },
+      { name: 'big', color: 2, pattern: 0, total: 2000000000 },
+    ],
+    total: 2000000001,
+    maxDay: 2000000001,
+  });
+  stackFixture.init();
+  const stackBars = nodesByClass(stackFixture.svg, 'usage-chart-bar').filter(
+    (node) => node.getAttribute('data-account') === stackSmall,
+  );
+  const smallBase = stackBars.find(
+    (node) => !String(node.className).includes('usage-chart-hatch-overlay'),
+  );
+  const smallOverlay = stackBars.find((node) =>
+    String(node.className).includes('usage-chart-hatch-overlay'),
+  );
+  assert.ok(smallBase, 'segment de base du petit compte');
+  assert.ok(smallOverlay, 'surimpression du petit compte');
+  for (const attr of ['x', 'y', 'width', 'height']) {
+    assert.equal(smallOverlay.getAttribute(attr), smallBase.getAttribute(attr), `overlay ${attr}`);
+  }
+  assert.equal(Number(smallBase.getAttribute('y')), 215.6);
+  assert.equal(Number(smallBase.getAttribute('height')), 0.4);
+  assert.equal(
+    Math.round((Number(smallBase.getAttribute('y')) + Number(smallBase.getAttribute('height'))) * 100) /
+      100,
+    216,
+    'bas de pile client sur baseY',
+  );
+  const stackBig = nodesByClass(stackFixture.svg, 'usage-chart-bar-top').find(
+    (node) => node.getAttribute('data-account') === 'big',
+  );
+  assert.ok(stackBig, 'gros segment au-dessus');
+  const stackBigStart = /^M[^ ]+ ([^ ]+)/.exec(String(stackBig.getAttribute('d') || ''));
+  assert.ok(stackBigStart, 'chemin du gros segment lisible');
+  assert.equal(
+    Number(stackBigStart[1]),
+    Number(smallBase.getAttribute('y')),
+    'bas du segment du dessus == haut du petit segment (client)',
+  );
+});
+
+test('admin 0.30.0 (VM initAdminUsageChart) : motifs >8 comptes, reduced motion, garde', () => {
+  const payload = usageChartTestPayload({ extraAccounts: 1 });
+  const fixture = buildUsageChartFixture(payload, { reducedMotion: true });
+  fixture.init();
+  const { svg, figure } = fixture;
+  assert.ok(figure.classList.contains('usage-chart-reduced'), 'classe reduced motion');
+  assert.ok(
+    nodesByTag(svg, 'pattern').some(
+      (pattern) => pattern.getAttribute('id') === 'usage-chart-p-1',
+    ),
+    'motif SVG pour les comptes au-dela de 8',
+  );
+  assert.ok(nodesByClass(svg, 'usage-chart-hatch-overlay').length >= 1, 'surimpression motif');
+  const linesBtn = nodesByClass(figure, 'usage-chart-mode')[1];
+  clickNode(linesBtn);
+  const patterned = nodesByClass(svg, 'usage-chart-line').find(
+    (line) => String(line.getAttribute('stroke-dasharray') || '').length > 0,
+  );
+  assert.ok(patterned, 'tirets distincts sur la courbe du compte a motif');
+  // Garde : sans bloc JSON, sortie immediate sans erreur ni modification.
+  const emptyDom = createVmDom();
+  emptyDom.doc.createElementNS = (ns, tag) => emptyDom.makeNode(tag);
+  const context = vm.createContext({ document: emptyDom.doc, window: {} });
+  vm.runInContext(
+    `${vmAppSource()}\nthis.__usageChart = { initAdminUsageChart };`,
+    context,
+  );
+  assert.doesNotThrow(() => context.__usageChart.initAdminUsageChart());
 });

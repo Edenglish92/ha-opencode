@@ -17,7 +17,7 @@ and its options default to a closed workshop
 The portal is the only entry point. It keeps its private state under
 `/data/portal/` (directory `700`, files `600`) and creates one OpenCode session
 per discussion thread with the imposed agent `atelier` and directory
-`/data/atelier/<compte>` (`family-portal.mjs:119,4851-4860,7853`).
+`/data/atelier/<compte>` (`family-portal.mjs:14-23,3170-3172,5310-5317,5532,8329-8336`).
 
 ## Requirements
 
@@ -28,7 +28,7 @@ per discussion thread with the imposed agent `atelier` and directory
   container on port `4097` (e.g. `https://famille.orcel.org` → internal target
   `http://<conteneur>:4097`). The target is internal to the tunnel, not a browser
   URL: browser access is HTTPS only (`secureCookies: true`,
-  `family-portal.mjs:7144`), and HTTP LAN access is not
+  `family-portal.mjs:8335`), and HTTP LAN access is not
   supported.
 
 ## Options
@@ -38,10 +38,10 @@ Defaults are those of `opencode_vscode_famille/config.yaml:11-62`:
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `opencode_password` | password | empty | **Required**, at least 16 characters. Basic-auth password of the OpenCode API (user `opencode`); the app refuses to start below 16 (`opencode_vscode/run.sh:110-114`). |
-| `portal_admin_password` | password | empty | **Required in family mode**, at least 16 characters (`opencode_vscode/run.sh:118-126`). Used only to bootstrap the `admin` account when `/data/portal/accounts.json` does not exist (`family-portal.mjs:2996-3039`). |
+| `portal_admin_password` | password | empty | **Required in family mode**, at least 16 characters (`opencode_vscode/run.sh:118-126`). Used only to bootstrap the `admin` account when `/data/portal/accounts.json` does not exist (`family-portal.mjs:3297-3321`). |
 | `atelier_image_token` | password | empty | Cloudflare Workers AI token read by `/etc/atelier-image.mjs` from `/data/options.json`; empty disables image generation. Never in the environment or `argv` (`opencode_vscode/atelier-image.mjs:126-155`; ADR-0079). |
 | `atelier_image_account_id` | str | empty | Cloudflare account id (32 hexadecimal characters) for Workers AI; empty disables image generation (`opencode_vscode/atelier-image.mjs:126-155`; ADR-0079). |
-| `portal_port` | port | `4097` | Portal TCP port, integer 1024–65535, HTTPS-only for browsers (`opencode_vscode/run.sh:127-136`, `family-portal.mjs:33,84-85,7128-7146`). |
+| `portal_port` | port | `4097` | Portal TCP port, integer 1024–65535, HTTPS-only for browsers (`opencode_vscode/run.sh:127-136`, `family-portal.mjs:33,90-91,8319-8325`). |
 | `family_mode` | boolean | `true` | Enables the family branch: workspace `/data/atelier`, loopback OpenCode service, portal, forbidden `webfetch`/`websearch`, `plan`/`explore` disabled, `atelier` merged (`opencode_vscode/run.sh:6,49-51,147-151,871-874,1033-1035,1116-1118`). |
 | `atelier_agent_enabled` | boolean | `true` | Must stay `true` in family mode: the app exits if it is `false` (`opencode_vscode/run.sh:9-12`). |
 | `opencode_version` | text | empty | Empty follows the image pin (`OC_PIN`, ADR-0037/0041); `x.y.z` pins explicitly, `latest` follows the highest stable v2 release (`opencode_vscode/run.sh:25-26`). |
@@ -67,10 +67,10 @@ follows the image pin (ADR-0037).
    characters each), start.
 2. Open the **HTTPS** address you created, e.g. `https://famille.orcel.org`
    (browser access is HTTPS only: the portal sets `secureCookies: true` at
-   `family-portal.mjs:7144`, so `fp_session`/`fp_csrf` are
+   `family-portal.mjs:8335`, so `fp_session`/`fp_csrf` are
    `Secure` cookies and a direct `http://…:4097` login fails). The portal
    bootstraps a single `admin` account
-   when no accounts file exists (`family-portal.mjs:2996-3039`).
+   when no accounts file exists (`family-portal.mjs:3297-3321`).
 3. Log in as `admin`; TOTP enrolment is mandatory: the page shows a QR code
    (`qrencode`), the base32 secret and **10 one-time backup codes**. The plain
    codes stay in the server's in-memory `pendingBackupPlain` Map until TOTP is
@@ -94,12 +94,12 @@ follows the image pin (ADR-0037).
 
 - **Passwords**: stored as scrypt hashes (`N=16384, r=8, p=1`, 64-byte key,
   random salt, constant-time compare)
-  (`family-portal.mjs:131,374-390,392-423`).
+  (`family-portal.mjs:152,256-262,407-423,425-460`).
 - **TOTP**: 6 digits, 30 s step, SHA-1, ±1 step tolerance, replay rejected
-  (`family-portal.mjs:101-102,507-515,524-540`). Mandatory before any
+  (`family-portal.mjs:120-122,502-575`). Mandatory before any
   application access; the pre-MFA session lasts 10 minutes and cannot open
   `/app`, `/app/files` or the `/api/me/*` routes
-  (`family-portal.mjs:96,5113-5123,5145-5151`).
+  (`family-portal.mjs:115,6280-6288,7821,7930`).
 - **Backup codes**: 10 codes, stored hashed, single use
   (`family-portal.mjs:433-467,5279-5314,5398`). The plain codes are
   kept only in the server's `pendingBackupPlain` Map until TOTP confirmation,
@@ -110,7 +110,7 @@ follows the image pin (ADR-0037).
 - **Lockout**: progressive per account (from 5 failures, 30 s doubling up to
   15 min) and per socket (30 failures in 60 s, 60 s up to 15 min), keyed on the
   socket address — `CF-Connecting-IP`/`X-Forwarded-For` are logged but never
-  trusted for locking (`family-portal.mjs:2864-2874,3216-3292,5216-5277`).
+  trusted for locking (`family-portal.mjs:20-22,3130-3140,3504-3575`).
 - **Sessions**: server-side, random token in an `HttpOnly`/`SameSite`/`Secure`
   cookie, only its SHA-256 hash is stored; 12 h, or 30 days with "remember me"
   (`family-portal.mjs:96-98,3102-3184`). Password reset, MFA
@@ -135,19 +135,19 @@ follows the image pin (ADR-0037).
   event, account, result, IP, optional actor). It never records a password, a
   TOTP code, a backup code, a secret, a message body, a thread title, an
   attachment name/content or an OpenCode session id
-  (`family-portal.mjs:14-23,2974-2994`).
+  (`family-portal.mjs:14-23,3256-3276`).
 
 ## Conversations (several threads per account)
 
 - Each account has a persisted list of discussion threads in `accounts.json`
   (opaque `id`, `opencodeSessionId`, `title`, `createdAt`, `lastAt`), capped at
   **20 threads** (`MAX_THREADS_PER_ACCOUNT = 20`); a 21st creation returns `409`
-  with an explicit message (`family-portal.mjs:106,5774-5821`).
+  with an explicit message (`family-portal.mjs:125,6947-6951,6963-6967`).
   `POST /api/me/threads` creates the thread's OpenCode session immediately
   (`502` on failure); an account with no prior `opencodeSessionId` starts with
   `threads: []`, and the legacy `POST /api/me/messages` creates a default thread
   whose session is created on the first prompt
-  (`family-portal.mjs:4198-4261,4392-4409,5669-5711,5774-5821`).
+  (`family-portal.mjs:5310-5317,6831-6873,6875-6916,6936-6982,8010,8028`).
 - **Migration**: on load, an existing account's single `opencodeSessionId`
   becomes its first thread titled « Discussion » (same OpenCode session, no
   duplication on restart); the account-level `opencodeSessionId` stays a mirror
@@ -165,7 +165,7 @@ follows the image pin (ADR-0037).
   (`family-portal.mjs:4186-4190,5774-6220,6850-6857,6927-6938`).
   The former routes `/api/me/state`, `/api/me/messages` and
   `/api/me/new-session` are kept and act on the current (latest-activity)
-  thread (`family-portal.mjs:5601-5647,5669-5711,5713-5754`).
+  thread (`family-portal.mjs:6763-6916`).
 - **One active turn per account**: a second prompt while a turn runs gets `409`
   — for the busy thread « L'agent travaille encore. », for another thread « Une
   réponse est déjà en cours dans une autre discussion. »
@@ -180,50 +180,50 @@ follows the image pin (ADR-0037).
   `titleManual` when set) from `account.threads` to `account.hiddenThreads`
   with an added `hiddenAt` timestamp. It is refused with `409` while that
   thread's turn is active (`handleMeThreadDelete`,
-  `family-portal.mjs:6801-6858`; routed `:7642-7654`). The
+  `family-portal.mjs:7260-7317`; routed `:8128`). The
   handler snapshots `threads`/`hiddenThreads`/`updatedAt`/mirror
-  (`:6120-6125`), filters the visible list (`:6126-6128`), appends the same
-  object to `account.hiddenThreads` (`:6129-6134`), syncs the mirror
-  (`:6135`) and calls `saveAccounts()` once (`:6136-6137`); on save failure it
+  (`:7283-7286`), filters the visible list (`:7288-7290`), appends the same
+  object to `account.hiddenThreads` (`:7291-7295`), syncs the mirror
+  (`:7297`) and calls `saveAccounts()` once (`:7299`); on save failure it
   restores the previous memory state — including removing `hiddenThreads` or
-  restoring its array and `hiddenAt` (`:6138-6146`) — and rethrows (`500`,
+  restoring its array and `hiddenAt` (`:7300-7308`) — and rethrows (`500`,
   nothing persisted); after success it drops the runtime
-  (`dropThreadRuntime`, `:4342-4346`, at `:6151`) and forgets only the local
-  session caches (`forgetOpencodeSessionCaches`, `:4411-4416`, at `:6152`),
-  logs `thread_delete` and answers `200 {ok:true}` (`:6153-6154`). **No
+  (`dropThreadRuntime`, `:5504-5520`, at `:7313`) and forgets only the local
+  session caches (`forgetOpencodeSessionCaches`, `:5573-5578`, at `:7314`),
+  logs `thread_delete` and answers `200 {ok:true}` (`:7315-7316`). **No
   `DELETE /api/session/…` is sent** (neither `deleteOpencodeSessionBestEffort`
   nor anything else): the OpenCode session, its history and `opencode.db` are
   kept for the 0.23.0 per-user usage view (ADR-0090).
   `POST /api/me/threads/delete` (ADR-0087) hides a batch from the authenticated
-  account only: routed exactly at `:6850-6857` before the `/api/me/threads/`
+  account only: routed exactly at `:8041-8048` before the `/api/me/threads/`
   prefix (any other method `405`), it requires an authenticated member
   (`requireAuthApi`, `401`), a bounded JSON body (`MAX_API_BYTES` 64 KiB,
-  `:95`) and Origin/CSRF (`guardOriginAndCsrfJson`, `403`). The body is
-  `{ids: string[]}`: 1 to 20 entries (`MAX_THREADS_PER_ACCOUNT`, `:106`), each
-  matching `THREAD_ID_RE = /^[A-Za-z0-9_-]{8,64}$/` (`:110`) and unique
-  (`validateThreadDeleteIds`, `:4013-4035`); any invalid entry returns `400`
-  before any hiding. `handleMeThreadsDelete` (`:6157-6235`) processes each id
-  through `findThreadById` scoped to the account (`:4186-4190`): an unknown id
+  `:114`) and Origin/CSRF (`guardOriginAndCsrfJson`, `403`). The body is
+  `{ids: string[]}`: 1 to 20 entries (`MAX_THREADS_PER_ACCOUNT`, `:125`), each
+  matching `THREAD_ID_RE = /^[A-Za-z0-9_-]{8,64}$/` (`:129`) and unique
+  (`validateThreadDeleteIds`, `:5060-5082`); any invalid entry returns `400`
+  before any hiding. `handleMeThreadsDelete` (`:7319-7397`) processes each id
+  through `findThreadById` scoped to the account (`:5348-5352`): an unknown id
   (including an already hidden one) yields an entry in `errors` (`Discussion
-  introuvable.`), a thread whose turn is active (`isThreadBusy`, `:4360-4363`)
+  introuvable.`), a thread whose turn is active (`isThreadBusy`, `:5522-5524`)
   yields an entry in `errors` with the same rule as the single `409` (`Une
   réponse est déjà en cours dans cette discussion.`), otherwise the id is
-  queued (`:6186`). If something is hidden, the removed objects are taken from
-  the visible list (`:6195-6200`), appended to `account.hiddenThreads` with
-  `hiddenAt` (`:6201-6207`), the mirror is synced and `saveAccounts()` runs
-  once (`:6208-6211`); on save failure the previous `threads`, `hiddenThreads`
+  queued (`:7335-7349`). If something is hidden, the removed objects are taken from
+  the visible list (`:7357-7359`), appended to `account.hiddenThreads` with
+  `hiddenAt` (`:7363-7369`), the mirror is synced and `saveAccounts()` runs
+  once (`:7371-7373`); on save failure the previous `threads`, `hiddenThreads`
   (including absent), `hiddenAt`, `updatedAt` and mirror are restored
-  (`:6212-6220`) and the error rethrown (`500`); only after success are the
-  runtimes dropped (`:6221`) and the local caches of each hidden session
-  forgotten (`:6224-6226`), with no OpenCode request. `logAuth` records one
-  `thread_delete` (`ok` or `error`, `:6228-6233`) and the response is
-  `200 {ok:true, deleted:[ids], errors:[{id, error}]}` (`:6234`). Hidden
-  threads are invisible everywhere else: `findThreadById` (`:4186-4190`) and
-  `latestThreadFor` (`:4176-4184`) read `account.threads` only, so they are
+  (`:7374-7382`) and the error rethrown (`500`); only after success are the
+  runtimes dropped (`:7383`) and the local caches of each hidden session
+  forgotten (`:7386-7388`), with no OpenCode request. `logAuth` records one
+  `thread_delete` (`ok` or `error`, `:7390-7395`) and the response is
+  `200 {ok:true, deleted:[ids], errors:[{id, error}]}` (`:7396`). Hidden
+  threads are invisible everywhere else: `findThreadById` (`:5348-5352`) and
+  `latestThreadFor` (`:5338-5346`) read `account.threads` only, so they are
   absent from « Mes discussions », `GET /api/me/threads`, the admin counters
   and answer `404` for state/rename/message/attachment/delete; they free a
-  slot under `MAX_THREADS_PER_ACCOUNT = 20` (`:96`, checked on
-  `account.threads` at `:5786,5801`) and `syncLegacyMirror` (`:4192-4196`)
+  slot under `MAX_THREADS_PER_ACCOUNT = 20` (`:125`, checked on
+  `account.threads` at `:6948,6963`) and `syncLegacyMirror` (`:5354-5358`)
   follows the latest visible thread (or `null`) only. Hiding deletes no file
   or account directory (attachments and produced files stay; deletion remains
   limited to the explicit gallery/admin routes, ADR-0069); disabling an account
@@ -256,8 +256,8 @@ follows the image pin (ADR-0037).
   with `NO_REPLY_WARNING` (`:4710-4719`, forced branch `:4695-4701`; ADR-0058).
   A failed read sets `historyUnavailable` (`:4661-4665`)
   and the UI shows « Historique indisponible pour le moment. » instead of
-  « Aucun message. » (`opencode_vscode/family-portal/app.js:2685-2693,3099-3105`,
-  `family-portal.mjs:1837-1839`; `.empty`/`.empty-state` styled
+  « Aucun message. » (`opencode_vscode/family-portal/app.js:4377-4380,4592-4601,4993-5011`,
+  `family-portal.mjs:1770-1790,1871-1872`; `.empty`/`.empty-state` styled
   as a welcome empty state, `opencode_vscode/family-portal/app.css:1317-1337`).
   A `404` (session gone, `family-portal.mjs:4652-4659`) clears the mapping, deletes the session
   best effort, empties the messages and sets a non-blocking error without
@@ -337,7 +337,7 @@ follows the image pin (ADR-0037).
   on mobile), selection also via `#thread=<id>`, a per-thread rename/delete
   pair (delete disabled while the thread is busy), a header « Rafraîchir »
   button (`#refresh-btn`) that forces a history refresh without posting a
-  message (`opencode_vscode/family-portal/app.js:3450-3520`; ADR-0063) and
+  message (`opencode_vscode/family-portal/app.js:5357-5403`; ADR-0063) and
   « Nouvelle discussion » (`family-portal.mjs:1775-1871`; details
   in « Portal interface (/app) » below). Polling reads the selected
   thread's state, shows the account-busy or recovery message, shows
@@ -345,7 +345,7 @@ follows the image pin (ADR-0037).
   read, and disables the composer accordingly (`opencode_vscode/family-portal/app.js`).
 - **Live activity status**: while a turn is busy and its prompt has been
   accepted, the state payloads expose an `activity` label derived by the pure
-  `deriveActivityFromMessages` (`family-portal.mjs:1181-1230`)
+  `deriveActivityFromMessages` (`family-portal.mjs:1214-1263`)
   from the newest OpenCode 2.6.4 messages
   (`GET /api/session/<id>/message?order=desc&limit=10`, read by
   `fetchThreadActivity`, `family-portal.mjs:4484-4553`; the read limit is `DRAFT_READ_LIMIT`,
@@ -401,7 +401,7 @@ follows the image pin (ADR-0037).
   `draft` (string or `null`) only under the same gates as `activity` (thread
   busy **and** `promptAccepted` true and a session id), `null` otherwise. The UI keeps
   `lastDraft`, renders a provisional `.msg-draft` bubble after the messages
-  (`opencode_vscode/family-portal/app.js:2713-2747,3124-3126`) with header
+  (`opencode_vscode/family-portal/app.js:4619-4653,5030-5032`) with header
   « Atelier » and raw `textContent` (no Markdown parser, no copy button, no
   timestamp), removes it as soon as `busy` is false or `draft` is empty, and
   lets the final reply replace it; `announceAssistantUpdates` is unchanged
@@ -414,7 +414,7 @@ follows the image pin (ADR-0037).
 - **States and live announcements**: `#messages` is `role="log"` with
   `aria-live="off"` (`family-portal.mjs:1835-1840`) so the log
   role is muted; `#live-announcer` (`:1841`) is the single polite live region
-  fed by `announceAssistantUpdates` (`app.js:2993-3065`) only for a new
+  fed by `announceAssistantUpdates` (`app.js:4933-4971`) only for a new
   assistant reply or its stabilized final text (when the computed announcement
   is identical to the previous one, `nextAnnouncementText` at
   `app.js:3001-3004` alternates an invisible `\u200B` suffix — second identical
@@ -466,8 +466,8 @@ follows the image pin (ADR-0037).
   (prompt gone `:4985-4995`, hydration 404 `:4652-4659`); `409` busy retries with a short delay
   (`4914-4917`). A turn timeout never deletes the session mapping.
 - The page sends messages up to 4 000 characters (client and server checks:
-  `family-portal.mjs:92,5649-5667`); attachment technical lines
-  count toward this limit (`opencode_vscode/family-portal/app.js:3652-3666,3720-3733`).
+  `family-portal.mjs:98,1883,6817-6823`); attachment technical lines
+  count toward this limit (`opencode_vscode/family-portal/app.js:3799,4655-4662,5562-5570,5630-5638`).
 
 ## Portal interface (/app)
 
@@ -488,7 +488,7 @@ follows the image pin (ADR-0037).
   with `inert` on `.chat-main`, initial focus in `#drawer-close`, Tab trapped
   in `#threads-panel`, focus returned to `#drawer-toggle` on close, and clean
   closure when `matchMedia('(min-width: 860px)')` becomes true; `#drawer-close`,
-  the backdrop and Escape also close it (`app.js:1909-1922,2259-2288,158-188,3405-3413,3532-3556,3592-3612`).
+  the backdrop and Escape also close it (`app.js:4165-4195,5438-5446,5449-5465,5498-5522`).
   The composer is sticky at the bottom of `.chat-main`
   (`opencode_vscode/family-portal/app.css:1386-1394`). Client measurements
   keep floating layers clear of each other: `pwa.js` sets `--bar-h` from the
@@ -545,7 +545,7 @@ follows the image pin (ADR-0037).
 - **Thread list**: each item shows the thread title, date, active marker
   (`aria-current="true"`), rename and delete icon actions (delete disabled
   while the thread is busy) and the « Nouvelle discussion » button
-  (`family-portal.mjs:1752-1773`; `app.js:2904-2991`).
+  (`family-portal.mjs:1752-1773`; `app.js:4810-4897`).
   The rename/delete `.thread-actions`/`.thread-action` controls stretch to
   the full height of the `.thread-item`/`.thread-open` block
   (`align-items/align-self: stretch`, `height: auto`, matching 10 px radii
@@ -570,14 +570,14 @@ follows the image pin (ADR-0037).
   Usage path: open `/app`, show the sidebar (« Mes discussions »), tick one or
   more cases, click « Supprimer la sélection », then confirm in the
   `#confirm-dialog` modal. The client keeps a `selectedThreads` `Set`
-  (`opencode_vscode/family-portal/app.js:1859`) and re-renders the cases from
-  it in `renderThreads` (`:2904-2991`), so the selection survives polling and
+  (`opencode_vscode/family-portal/app.js:3765`) and re-renders the cases from
+  it in `renderThreads` (`:4810-4897`), so the selection survives polling and
   re-renders while disappeared ids are purged; a busy thread's case is
-  disabled (`selectBox.disabled = Boolean(thread.busy)`, `:2931`), « Tout
+  disabled (`selectBox.disabled = Boolean(thread.busy)`, `:4837`), « Tout
   sélectionner » applies only to the non-busy threads and flips to « Tout
   désélectionner » when all are selected, the counter reads `n sélectionné(s)`
   and the delete button is disabled at zero or while a request is in flight
-  (`updateThreadSelectionUI`, `app.js:2059-2095`; listeners `:3498-3520`). Clicking
+  (`updateThreadSelectionUI`, `app.js:3965-3998`; listeners `:5404-5428`). Clicking
   delete opens the existing `#confirm-dialog` through `askConfirm`
   (`:3381-3403`) with a count-aware `#confirm-title` (set by
   `askConfirm` from `threadDeleteConfirmTitle`: « Supprimer N discussions ? »
@@ -682,7 +682,7 @@ follows the image pin (ADR-0037).
   (`app.css:937-953`: opacity 0 + `translateY(4px)` to visible, `0.2s ease-out`)
   is neutralised under `prefers-reduced-motion` (`:2824-2841`, `.msg-enter` at
   `:2837`); the `.msg-draft` bubble keeps its raw `textContent` and never
-  carries the class (`app.js:2713-2747`). Tests in the VM harness include a
+  carries the class (`app.js:4619-4653`). Tests in the VM harness include a
   thread whose `messages` is empty at send and whose complete history plus
   the new reply arrive during `awaitingReply`, with and without homonymous
   user texts: only the current turn's reply is marked `msg-enter`.
@@ -724,7 +724,7 @@ follows the image pin (ADR-0037).
   An empty thread shows a welcome block with three
   clickable suggestions; a history read failure still shows
   « Historique indisponible pour le moment. » in a styled `.empty` state
-  (`family-portal.mjs:1835-1840`; `app.js:2335-2385,2685-2693`;
+  (`family-portal.mjs:1770-1790,1868-1872`; `app.js:4241-4273,4377-4380,4592-4601`;
   `app.css:1317-1337`).
 - **Rename, delete, refresh, feedback**: rename uses the inline `#rename-form`
   in the header (`family-portal.mjs:1822-1834`), opened from the
@@ -747,7 +747,7 @@ follows the image pin (ADR-0037).
   thread is still selected, and toasts « Discussion actualisée. » on success,
   a `historyUnavailable` message, or the network error; `lastError` is already
   shown in `#error` without a duplicate toast
-  (`app.js:3450-3520`; `app.css:572-574`; ADR-0063). The route requires an
+  (`app.js:5357-5403`; `app.css:572-574`; ADR-0063). The route requires an
   authenticated session, `Origin` and CSRF token, returns `404` for another
   account's thread, and forces hydration without any `POST /prompt`
   (`family-portal.mjs:5869-5887,6888-6900`). Admin and gallery pages share the
@@ -810,7 +810,7 @@ follows the image pin (ADR-0037).
   `aria-label="Joindre un fichier"`, `app.css:1447-1450`,
   `family-portal.mjs:1849`); 44 px targets on mobile and reduced-motion rules
   are described in « Layout » above; screen-reader announcements use
-  `#live-announcer` only (`family-portal.mjs:1841`, `app.js:2993-3065`).
+  `#live-announcer` only (`family-portal.mjs:1841`, `app.js:4933-4971`).
   `#typing` is `aria-hidden="true"` (its moving label is not a second live
   region); only `#status` (`role="status"`) announces the current activity or
   its fallback.
@@ -827,7 +827,7 @@ follows the image pin (ADR-0037).
   `family-portal.mjs:278-306,5995-6012`).
 - **Accepted types**: raster images `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`
   and text documents `.txt`, `.md`, `.csv` only
-  (`family-portal.mjs:119-130`). Any other extension (`.svg`,
+  (`family-portal.mjs:140-151`). Any other extension (`.svg`,
   `.html`, `.pdf`, `.docx`, `.zip`, `.exe`, …) returns `415` with an explicit
   message; content must match the declared kind — PNG/JPEG/WEBP/GIF magic
   bytes or strict UTF-8 text without NUL/forbidden control byte; an empty file
@@ -1523,7 +1523,7 @@ at `:1214-1217`). CSP is unchanged, with
   admin (`:4815-4849`, `sendZipSelection` `:4305-4514`). Admin card links
   encode each path segment (`encodeFilePath` `:2092-2097`, `:2188`); the
   client builds card, preview, download and viewer URLs with `filePathUrl`
-  (`opencode_vscode/family-portal/app.js:696-704,711,1339`) while `data-name`
+  (`opencode_vscode/family-portal/app.js:727-735,742,1494`) while `data-name`
   and displayed names carry the relative path. Inline Markdown images remain
   limited to root files (`markdown.js` unchanged; see the agent prompt).
   Tests `scripts/test-family-portal.mjs:18126-18239` lower both caps and check
@@ -1563,16 +1563,16 @@ at `:1214-1217`). CSP is unchanged, with
   comptes` (0.29.0, ADR-0097, amending ADR-0094/0096)**: the 0.28 limitation
   “folder actions remain only on files / aucune action sur un dossier” is
   replaced. New routes `POST /api/me/folders/delete` (`{path}`,
-  `handleMeFoldersDelete`, `family-portal.mjs:5135-5161`) and
+  `handleMeFoldersDelete`, `family-portal.mjs:5199-5225`) and
   `POST /api/admin/folders/delete` (`{account, path}`,
-  `handleAdminFoldersDelete`, `:5166-5205`) reuse the deletion controls
+  `handleAdminFoldersDelete`, `:5230-5269`) reuse the deletion controls
   (401/403 Origin+CSRF, `MAX_API_BYTES`, 405 other methods, 400 invalid
   body/path, 404 missing folder) and log `folder_delete` /
   `admin_folder_delete` with result only, no path or content. `isValidFolderPath`
-  (`:3854-3864`) accepts 1–4 valid segments without a final extension and
-  refuses any `upload-*` segment. `deleteAccountFolder` (`:4265-4361`) opens
+  (`:3918-3928`) accepts 1–4 valid segments without a final extension and
+  refuses any `upload-*` segment. `deleteAccountFolder` (`:4329-4425`) opens
   the target by descriptor and runs a complete preflight before any
-  deletion (`scanFolderForDeletion`, `:4107-4203`; bounded
+  deletion (`scanFolderForDeletion`, `:4171-4267`; bounded
   `opendirSync`/`readSync`, one `lstat` per entry, descriptor reopen with
   `O_DIRECTORY|O_NOFOLLOW`, `fstat`/`readlink`, all descriptors closed in
   `finally`): a symlink, unexpected type, hidden or `upload-*` name at any
@@ -1740,166 +1740,259 @@ at `:1214-1217`). CSP is unchanged, with
 
 ## Administration (`/admin`)
 
-Administrator-only pages (`family-portal.mjs:5125-5143`):
+Administrator-only pages (`family-portal.mjs:6287-6305,8135-8231`):
 
 - `/admin` — account list (role, state, TOTP enrolled or not, thread count) and
   actions: create a member, reset a password (≥ 12 characters), reset MFA,
   disable/enable (disabling your own account is refused; disabling while a turn
   is active is refused with `409`), start a new OpenCode session (refused while
   a turn is active), links to the account's discussions
-  (`family-portal.mjs:2370-2445,6237-6294,6296-6431`); secondary actions
+  (`family-portal.mjs:2626-2710,7399-7592`); secondary actions
   use `button.ghost`, destructive disable uses `button.danger` and re-enable
-  uses `button.primary` (`family-portal.mjs:2388-2400`,
+  uses `button.primary` (`family-portal.mjs:2640-2662`,
   `opencode_vscode/family-portal/app.css:495-521`).
 - **Usage par compte (0.23.0, ADR-0090)** — the bottom of `/admin` (before the
-  create-member form, `family-portal.mjs:2429`) renders
-  `renderAdminUsageSection` (`:2314-2368`): a `<section class="admin-usage">`
+  create-member form, `family-portal.mjs:2669,2690-2691`) renders
+  `renderAdminUsageSection` (`:2566-2624`): a `<section class="admin-usage">`
   table with one sorted row per account
-  (`tr.admin-usage-row[data-account]`, `:2329-2345`) and a global
-  `tr.admin-usage-total` row (`:2346-2356`), columns **Compte, Sessions,
-  Entrée, Sortie, Raisonnement, Cache lu, Cache écrit, Total** (`:2362`);
-  figures are space-separated integers (`formatUsageNumber`, `:2106-2108`),
+  (`tr.admin-usage-row[data-account]`, `:2588-2600`) and a global
+  `tr.admin-usage-total` row (`:2601-2610`), columns **Compte, Sessions,
+  Entrée, Sortie, Raisonnement, Cache lu, Cache écrit, Total** (`:2617`);
+  figures are space-separated integers (`formatUsageNumber`, `:2320-2322`),
   all text escaped, no `innerHTML`, no CSP or `app.js` change; the table
   wrapper is `.table-wrap.admin-table-wrap` and the table `.admin-table`
-  (`:2360`). The section is rendered only when `usage` is an object
-  (`:2314-2317`): the admin POST error renders
+  (`:2615`). The section is rendered only when `usage` is an object
+  (`:2566-2569`): the admin POST error renders
   (`handleAdminAccountsCreate`/`handleAdminAccountAction` error paths, e.g.
-  `:6248`,`:6302`) pass no `usage` and show no usage block at all, hence no
+  `:7410,7464,7484,7514,7528,7562`) pass no `usage` and show no usage block at all, hence no
   misleading « indisponible » next to « Ce compte existe déjà. » ;
   « Usage OpenCode indisponible (serveur injoignable ou réponse invalide). »
-  (`:2323`) appears only for the `{available:false}` object returned by a
+  (`:2576`) appears only for the `{available:false}` object returned by a
   real `fetchOpencodeUsage` failure.
   Sessions counted are the distinct non-empty `opencodeSessionId` values of
   the account's visible `threads` **and** `hiddenThreads`
-  (`accountOpencodeSessionIds`, `:632-649`, ADR-0089), so a hidden thread
+  (`accountOpencodeSessionIds`, `:665-682`, ADR-0089), so a hidden thread
   still counts; an id absent from OpenCode (session gone) is ignored (0 token,
   not counted), sessions with no thread mapping cannot be attributed and are
   ignored, an account with no session shows `0`, and a disabled account stays
   listed. Tokens are the sum of the session summary counters `input`,
   `output`, `reasoning`, `cache.read`, `cache.write`
-  (`parseOpencodeUsageSession`, `:587-602`; negatives/non-numeric/missing → 0,
-  `nonNegativeCount`, `:576-579`), `Total = input + output + reasoning +
-  cacheRead + cacheWrite` (`opencodeTokensTotal`, `:651-660`), aggregated per
+  (`parseOpencodeUsageSession`, `:620-635`; negatives/non-numeric/missing → 0,
+  `nonNegativeCount`, `:609-612`), `Total = input + output + reasoning +
+  cacheRead + cacheWrite` (`opencodeTokensTotal`, `:684-693`), aggregated per
   account and globally with session-id deduplication
-  (`summarizeAccountUsage`, `:670-698`). **Period**: cumulative since the
+  (`summarizeAccountUsage`, `:703-731`). **Period**: cumulative since the
   creation of each attached OpenCode session (the 30-day window is a separate
   series below). `cost` (measured `0` on the current provider) and `model`
   (can mix across sessions) are not displayed; no title, message content or
   secret is read, kept, displayed or logged.
   Source: one paginated `GET /api/session?limit=200` (max 10 pages = 2000
-  sessions, `USAGE_PAGE_LIMIT`/`USAGE_MAX_PAGES` `:60-61`) via `opencodeRequest`
-  (GET only, Basic auth), now `fetchOpencodeSessionIndex` (`:3375-3421`,
+  sessions, `USAGE_PAGE_LIMIT`/`USAGE_MAX_PAGES` `:61-62`) via `opencodeRequest`
+  (GET only, Basic auth), now `fetchOpencodeSessionIndex` (`:3657-3703`,
   keeping `{id, tokens, time}` per session) and its thin wrapper
-  `fetchOpencodeUsage` (`:3423-3429`). **Global budget**:
-  `deadline = Date.now() + usageTimeoutMs` (`:3381`) shared across pages,
-  remaining time checked before each page (`:3386-3387`), per-request timeout
-  `min(requestTimeoutMs, remaining)` (`:3392`), default `usageTimeoutMs`
-  4000 ms (`:58,2876`); `/admin` cannot block beyond the budget. Pagination
-  stops only on `!cursor.next` or an empty page (`:3409-3411`), never on a
+  `fetchOpencodeUsage` (`:3705-3711`). **Global budget**:
+  `deadline = Date.now() + usageTimeoutMs` (`:3663`) shared across pages,
+  remaining time checked before each page (`:3668-3669`), per-request timeout
+  `min(requestTimeoutMs, remaining)` (`:3674`), default `usageTimeoutMs`
+  4000 ms (`:59,3142-3143`); `/admin` cannot block beyond the budget. Pagination
+  stops only on `!cursor.next` or an empty page (`:3691-3694`), never on a
   short page (a page under 200 with `cursor.next` still has its next page
-  read); `seenCursors` (`:3382`,`:3413-3414`) and the 10-page cap bound a
+  read); `seenCursors` (`:3664`,`:3695-3696`) and the 10-page cap bound a
   loop. Any incomplete pagination (error, timeout, invalid payload, cursor
   loop, global deadline, 10-page cap with a next cursor) returns
   `{available:false}` — no silent partial result, no cache; the complete
-  success is cached in one in-memory entry for 60 s (`usageCacheMs`, `:59`,
-  `:59,2877,2909,3377-3378,3410`).
+  success is cached in one in-memory entry for 60 s (`usageCacheMs`, `:60`,
+  `:3143,3191,3659-3660,3692`).
   On error the page still answers `200` with « Usage OpenCode indisponible
-  (serveur injoignable ou réponse invalide). » (`:2323`);
-  `handleAdminPage` (`:6440-6478`, route `await` at `:6951`) passes the
-  summary to `renderAdminPage` (`:2370-2445`). Admin only: same `/admin` gate
-  (`requireAdminPage`, `:5125`), no new route, member `403`.
+  (serveur injoignable ou réponse invalide). » (`:2576`);
+  `handleAdminPage` (`:7602-7638`, route `await` at `:8142`) passes the
+  summary to `renderAdminPage` (`:2626-2710`). Admin only: same `/admin` gate
+  (`requireAdminPage`, `:6287-6308`), no new route, member `403`.
 - **Évolution des tokens sur 30 jours (0.24.0, ADR-0091 ; lectures parallèles
-  bornées et plafonds relevés en 0.27.0, ADR-0095)** — under the usage
-  table, `renderAdminUsageChart` (`:2264-2419`) renders a server-side SVG
-  figure (no library, no JS, CSP unchanged): `<figure class="admin-usage-chart">`
+  bornées et plafonds relevés en 0.27.0, ADR-0095 ; enrichissement client en
+  0.30.0, ADR-0098)** — under the usage
+  table, `renderAdminUsageChart` (`:2371-2564`) renders a server-side SVG
+  figure (no library, CSP unchanged; server fallback without JavaScript, then
+  enriched in the browser by `app.js`, see the 0.30.0 note below): `<figure class="admin-usage-chart">`
   with `<figcaption>`, `<svg class="admin-usage-svg" viewBox="0 0 380 250"
   role="img" aria-labelledby="usage-chart-title usage-chart-desc">`,
   `<title>`/`<desc>`, 30 `<g class="usage-chart-day" data-date>` columns and
   stacked `<rect class="usage-chart-seg chart-cN">` per account (day with no
   token = empty column), each rect carrying a `<title>` (day, account, tokens),
-  Y axis with **5 grid lines/ticks** (loop `step = 0..4`, `:2313-2322`):
+  Y axis with **5 grid lines/ticks** (loop `step = 0..4`, `:2420-2429`):
   minimum scale 4 and integer steps so the labels stay strictly increasing and
-  aligned on the grid (`usageChartAxisMax`, `:2231-2245`), formatted in short
-  k/M (`formatCompactTokens`, `:2218-2229`), X labels every 5 days and the
+  aligned on the grid (`usageChartAxisMax`, `:2338-2352`), formatted in short
+  k/M (`formatCompactTokens`, `:2325-2336`), X labels every 5 days and the
   last day, an `<ul class="admin-chart-legend">` (swatch + escaped account
   name + total) and a collapsible `<details class="admin-chart-data">` table
   (same `data-label` cards and explicit ARIA `role`s, see below). Beyond 8
   accounts the palette repeats but a distinct SVG hatch pattern is overlaid
   (8 colours × 1 solid + 6 hatches = 56 unique combinations; repeated beyond
-  56): `USAGE_CHART_PATTERNS` (`:81-88`), style mapping (`:2280-2285`),
-  `<defs><pattern id="usage-chart-p-N">` (`:2323-2330`), overlay `<rect
-  class="usage-chart-hatch-overlay" fill="url(#usage-chart-p-N)">` (`:2351`),
-  legend swatch with its own `usage-chart-legend-p-<index>` pattern (`:2386`),
-  CSS hatch/swatch (`app.css:1737-1749`, `:1768-1784`). Palette
+  56): `USAGE_CHART_PATTERNS` (`:82-89`), style mapping (`:2387-2392`),
+  `<defs><pattern id="usage-chart-p-N">` (`:2430-2437`), overlay `<rect
+  class="usage-chart-hatch-overlay" fill="url(#usage-chart-p-N)">` (`:2464`),
+  legend swatch with its own `usage-chart-legend-p-<index>` pattern (`:2498-2500`),
+  CSS hatch/swatch (`app.css:1737-1749`, `:1769-1785`). Palette
   `--chart-1..8` per theme, contrast AA (`app.css:36-43`, `:89-96`,
-  `:141-148`); chart styles `app.css:1696-1806` (`max-width: 560px`,
+  `:141-148`); chart styles `app.css:1696-1806,1947-2172` (`max-width: 560px`,
   `width: 100%`, `height: auto`). If every account is 0 the figure shows
-  « Aucune consommation de tokens sur les 30 derniers jours. » (`:2296`) with no
+  « Aucune consommation de tokens sur les 30 derniers jours. » (`:2403`) with no
   SVG; a failed read shows « Évolution indisponible (lecture des messages
-  OpenCode incomplète ou en erreur). » (`:2269`) with no partial chart and the
-  table stays intact. `renderAdminUsageSection` passes the series at `:2426`
-  and inserts the figure after the table at `:2473`; error renders pass no
+  OpenCode incomplète ou en erreur). » (`:2376`) with no partial chart and the
+  table stays intact. `renderAdminUsageSection` passes the series at `:2571`
+  and inserts the figure after the table at `:2621`; error renders pass no
   `series` to `renderAdminPage` (e.g. the admin POST error render
-  `:6864-6869`), so the chart helper returns no figure, and
-  `renderAdminUsageSection` returns `''` when `usage` is absent (`:2489`).
-  Aggregation (`buildUsageSeries`, `:822-888`) covers the 30 local calendar
-  days **Europe/Paris including today**: `usageWindowDays` (`:759-766`),
+  `:7410,7464,7484,7514,7528,7562`), so the chart helper returns no figure, and
+  `renderAdminUsageSection` returns `''` when `usage` is absent (`:2569`).
+  Aggregation (`buildUsageSeries`, `:839-905`) covers the 30 local calendar
+  days **Europe/Paris including today**: `usageWindowDays` (`:776-783`),
   `usageDayKey` via `Intl.DateTimeFormat` with `timeZone: 'Europe/Paris'`
-  (`:737-750`, same mechanism as `atelier-web.mjs:756-773`), `localDayStartMs`
-  by binary search over the day key so DST is exact (`:770-783`). Per account
+  (`:754-767`, same mechanism as `atelier-web.mjs:756-773`), `localDayStartMs`
+  by binary search over the day key so DST is exact (`:787-800`). Per account
   (visible + hidden, `opencodeSessionId` deduplicated, gone session ignored,
   unmapped session ignored) and per day, the metric is the sum of the five
   counters of each **assistant** message with a non-empty `finish` and a
-  `tokens` object (`parseOpencodeUsageMessage`, `:787-805`; in-progress
+  `tokens` object (`parseOpencodeUsageMessage`, `:804-822`; in-progress
   assistant without tokens/finish ignored). Only `type`, `time.created` and
   the counters are kept; content, title, model and cost are dropped (the
   message payload still carries `content`, never stored, displayed or logged).
-  Fetch (`fetchOpencodeUsageSeries`, `:3625-3755`): shares the session index
+  Fetch (`fetchOpencodeUsageSeries`, `:3727-3857`): shares the session index
   cache, keeps mapped sessions present in the index with
-  `time.updated >= startMs` (`:3635-3645`), requests
+  `time.updated >= startMs` (`:3736-3747`), requests
   `GET /api/session/<id>/message?order=desc&limit=200&type=assistant` then
-  cursor pages without `order` (`:3686-3697`, `:3689-3690`; the API rejects
+  cursor pages without `order` (`:3788-3792`, `:3791-3792`; the API rejects
   `order` combined with `cursor`), stops on empty page, page under 200, oldest
-  `time.created` before the window, or no next cursor (`:3720-3728`), with 8
-  pages max per session (`:3669`), **200 pages total** (`:3673`,
+  `time.created` before the window, or no next cursor (`:3822-3829`), with 8
+  pages max per session (`:3771`), **200 pages total** (`:3775`,
   `USAGE_SERIES_MAX_PAGES` `:77`), and `usageSeriesTimeoutMs` default
-  **12000 ms** (`:71`, option `:3050-3053`); the overall `/admin` usage budget
-  `adminUsageTotalMs` default **16000 ms** (`:72`, option `:3054`,
-  `handleAdminPage` `:7143`, `seriesBudget` `:7162`) gives the series only the
+  **12000 ms** (`:71`, option `:3144-3147`); the overall `/admin` usage budget
+  `adminUsageTotalMs` default **16000 ms** (`:72`, option `:3148`,
+  `handleAdminPage` `:7621`, `seriesBudget` `:7621`) gives the series only the
   time left after the table read. **Bounded concurrency (0.27.0, ADR-0095)**:
   sessions are read by a worker pool of `USAGE_SERIES_CONCURRENCY = 4` (`:74`)
-  sessions in flight at most (`worker` `:3657-3742`, `workerCount`/`Promise.all`
-  `:3743-3744`); the pages of one session stay sequential through the cursor
-  (`:3689-3690`, `:3733-3734`). A global page slot is reserved before the
-  request (`:3682-3685`) so the cap holds strictly under concurrency; the
-  global deadline is checked before every request (`:3677-3681`) and each
-  request timeout is `min(requestTimeoutMs, remaining)` (`:3695`). Once any
-  read fails or the deadline passes, `aborted` (`:3668`, `:3670`, `:3674`,
-  `:3679`, `:3730`, `:3738`) stops every worker from launching a new read.
-  Any error, timeout, invalid payload (`:3704`), cursor loop (`:3729-3732`),
+  sessions in flight at most (`worker` `:3759-3844`, `workerCount`/`Promise.all`
+  `:3845-3846`); the pages of one session stay sequential through the cursor
+  (`:3788-3792`, `:3835-3836`). A global page slot is reserved before the
+  request (`:3784-3786`) so the cap holds strictly under concurrency; the
+  global deadline is checked before every request (`:3779-3783`) and each
+  request timeout is `min(requestTimeoutMs, remaining)` (`:3797`). Once any
+  read fails or the deadline passes, `aborted` (`:3770`, `:3772`, `:3776`,
+  `:3781`, `:3832`, `:3840`) stops every worker from launching a new read.
+  Any error, timeout, invalid payload (`:3806`), cursor loop (`:3831-3834`),
   page cap or exhausted budget makes the worker set `aborted = true` then
-  return (`:3730-3731`, `:3670-3671`, `:3674-3675`, `:3678-3680`,
-  `:3737-3739`); once the in-flight reads settle inside `Promise.all`, the one
-  `{available:false, series:null}` return (`:3745`) discards the partial
+  return (`:3839-3841`, `:3771-3774`, `:3775-3778`, `:3779-3783`); once the
+  in-flight reads settle inside `Promise.all`, the one
+  `{available:false, series:null}` return (`:3847`) discards the partial
   collection — no partial chart, never cached; a complete success is cached
-  separately for 60 s (`usageSeriesCache`, `:3090`, `:3626-3629`, `:3753`).
+  separately for 60 s (`usageSeriesCache`, `:3192`, `:3729-3730`, `:3855`).
   Same admin-only `/admin` route; no new endpoint.
-  Tests: `scripts/test-family-portal.mjs:16535-17846` (parsing, Paris day
+  Tests: `scripts/test-family-portal.mjs:16581-17940` (parsing, Paris day
   shift 23:30 UTC → next day, 30-day boundaries, visible+hidden+dedup+gone,
   incomplete assistant ignored, sum of 5 fields, SVG columns/segments/ratios/
   legend/escape/`<title>`/`<desc>`/empty state, HTTP pagination desc+cursor,
   cache/TTL, error/timeout/cursor loop degradation with table intact,
   admin-only, 17-account pattern combinations and Y-axis scales 1–3/large;
-  `:17327-17846` for 0.27.0/ADR-0095: 85 sessions beyond the old 80-page cap
+  `:17556-17940` for 0.27.0/ADR-0095: 85 sessions beyond the old 80-page cap
   with the series complete, fake OpenCode with an N-in-flight barrier proving
   the concurrency bound and the deadline, a delayed parallel session error
   returning `{available:false}` with no partial series and no cache, the 8-pages
   per-session cap and the 200-pages global cap each returning indisponible with
   at most 200 pages served and nothing cached).
+- **Interactive usage chart and collapsible `/admin` sections (0.30.0,
+  ADR-0098, amending ADR-0091)** — the server figure remains the no-JS
+  fallback and now also embeds the series in a non-executed
+  `<script type="application/json" id="admin-usage-chart-data">` block
+  produced by `escapeJsonForScript` (`<`, `>`, `&`, U+2028/2029 replaced by
+  `\uXXXX`; `opencode_vscode/family-portal.mjs:247-255,2528-2556`); each
+  positive server segment keeps a 0.4 px height floor and stacks on the
+  **rendered heights** (floor included): `h = roundChart(Math.max(0.4, value
+  * ratio))`, `y = roundChart(baseY - cumulativePx - h)`,
+  `cumulativePx = roundChart(cumulativePx + h)` (`:2446-2467`), the overlay
+  reusing the same `y`/`h` (`:2462-2465`), so the segment above touches
+  (never covers) the top of the one below and the pile bottom stays on
+  `baseY`; without the floor the geometry is unchanged (100/25 fixtures).
+  `renderAdminPage` loads `<script src="/static/app.js" defer></script>`
+  (`:2709`) and wraps the three blocks in closed-by-default
+  `<details class="admin-section">` with `<summary>` headings and badges:
+  « Gestion des comptes » (account count, `:2680-2689`), « Usage par compte »
+  (badge « 30 jours », `#admin-usage-title` kept for `aria-labelledby`,
+  `:2570,2575,2613`), « Créer un compte membre » (`:2691-2708`); notices and
+  the « Voir les sessions OpenCode » link stay above (`:2679`, styled as a
+  discreet pill by `app.css:1922-1945`). `initAdminUsageChart`
+  (`opencode_vscode/family-portal/app.js:2876-3713`, helpers/comment from
+  `:2808`, called at `:5745`) exits when `#admin-usage-chart-data` is
+  absent and rebuilds the SVG with
+  `createElement`/`createElementNS`/`textContent` only (no `innerHTML`):
+  accessible Barres (stacked, default) / Courbes (monotone cubic, no
+  overshoot) buttons with `aria-pressed` (`:3046-3078,3281-3289,3326-3377`),
+  clickable legend buttons per account (swatch, name, total, `aria-pressed`,
+  greyed when hidden, `aria-live` announcement `:3111-3155,3147-3155,3298-3311`;
+  names, total and tooltip wrap with `min-width: 0` / `overflow-wrap:
+  anywhere` `app.css:1993-2008,2027-2039,2136-2155`, and
+  `.admin-chart-legend li` is capped at 100 % `app.css:1761-1767`),
+  automatic Y scale recomputed on each mode/selection change (bars: max daily
+  sum of visible accounts; curves: max daily visible account; floor 4,
+  5 strictly increasing integer ticks, compact format
+  `formatCompactTokenCount` `:2833-2858,3379-3401`), « Aucun compte
+  sélectionné. » inside the figure when all accounts are hidden
+  (`:3437-3441`; the SVG is hidden with the `hidden` attribute,
+  `setAttribute('hidden','')` at `:3438` / `removeAttribute('hidden')` at
+  `:3443`, not `svg.hidden`), rounded-top bars with per-account vertical
+  `<linearGradient>` stops mapped to `--chart-N` (`:3448-3471`,
+  `app.css:2041-2048`), smooth lines with subtle points and an accent hover
+  point (`app.js:3326-3377,3637-3649,3651-3663,3664-3677`), hover day zones
+  (`:3608-3619,3678-3691`) and HTML `.usage-chart-tooltip` (date, visible
+  account values, total; `aria-hidden`, `textContent`;
+  `:3081-3088,3172-3177,3179-3236,3238-3264,3379-3380`, CSS
+  `app.css:2136-2155`), hatches beyond 8 accounts kept as `<pattern>`
+  overlays in bars and mapped to distinct `stroke-dasharray` on curves
+  (`USAGE_PATTERN_SHAPES`, `USAGE_LINE_DASHES`;
+  `:2812-2822,3588-3606,3637-3648`; overlay `x/y/width/height` identical to
+  its segment), updated `<title>`/`<desc>` (visible accounts, total,
+  selection maximum; `:3415-3432`) and animations disabled under
+  `prefers-reduced-motion` (JS class `usage-chart-reduced`
+  `:2942-2948,3383-3384`; CSS `app.css:2162-2172,3356-3373`).
+  `renderChart` starts with `hideTooltip()` (`app.js:3379-3380`) so a
+  mode/legend change never keeps a stale tooltip; `placeTooltip`
+  (`:3179-3236`) targets the real column (`x = left + dayIndex * column +
+  column / 2`, `pct = x / width * 100`): in a real browser it anchors on
+  the centred SVG's rects (`svg.getBoundingClientRect()` and
+  `figure.getBoundingClientRect()`), `center = svgRect.left - figRect.left +
+  (x / width) * svgRect.width`, clamp width `figRect.width`, falling back
+  to `figure.clientWidth` then to `left: pct%` + `translateX(-pct%)`
+  clamped 0..100; clamp `[tipW/2 + 4, figW - tipW/2 - 4]` with
+  `translateX(-50%)`, or `left: 0; transform: none` when
+  `tipW + 8 > figW` (CSS caps the box at 100 %). CSS defaults to
+  `left: 50%; transform: translateX(-50%); min-width: 0; max-width:
+  min(250px, 100%); overflow-wrap: anywhere` (`app.css:2136-2155`). The
+  client bar floor also stacks on rendered heights
+  (`segH = chartRound(Math.max(0.4, segValue * ratio))`,
+  `segY = chartRound(baseY - cumulativePx - segH)`,
+  `cumulativePx = chartRound(cumulativePx + segH)`, `app.js:3548-3563`),
+  overlay on the same `itemSeg.y`/`itemSeg.h` (`:3588-3606`): bottom of
+  the pile on `baseY` (216), bas du segment du dessus == haut du petit,
+  aucun recouvrement. `.admin-section` / `main > .admin-section` carry
+  `flex-shrink: 0` without `overflow: hidden` (`app.css:1810-1823`) so a
+  tall open section is not compressed and focus/tooltip are not clipped;
+  `.admin-section > summary:focus-visible` uses `outline-offset: -2px`
+  (`app.css:1848-1850`). CSS adds card relief and animated chevrons for the
+  sections (`app.css:1809-1920`) and chart controls (`app.css:1952-2172`),
+  with 44 px mobile targets for the new buttons inside the preserved
+  ADR-0092 block (`app.css:3233-3354`; buttons `:3342-3345`,
+  `.admin-usage-svg { max-width: 100%; }` at `:3338-3340`, session link
+  `:3351-3353`). Routes, OpenCode reads, budgets, caches and privacy are
+  unchanged; no dependency, no persistent state. Tests:
+  `scripts/test-family-portal.mjs:20330-20991` adds 4 tests (JSON escaping
+  and structure, three closed `/admin` sections with `app.js` and JSON,
+  CSS/JS without `innerHTML` plus flex/focus/wrap static checks, VM client
+  bars/curves/legend/auto scale/tooltip anchoring position and hiding/empty
+  state with SVG `hidden` attribute, stacking/occlusion and zero/huge
+  values, patterns/reduced motion/guard); existing markup assertions were
+  adapted and the full suite is green.
 - **Mobile administration cards (0.24.0, ADR-0092)** — on
-  `@media (max-width: 859px)` (`app.css:2714-2822`), both admin tables
-  (`.admin-table` on Comptes `family-portal.mjs:2424-2427` and Usage
-  `:2360-2365`, plus the chart data table `:2302-2305`) become stacked cards:
+  `@media (max-width: 859px)` (`app.css:3233-3354`), both admin tables
+  (`.admin-table` on Comptes `family-portal.mjs:2683-2687` and Usage
+  `:2615-2619`, plus the chart data table `:2522-2525`) become stacked cards:
   `thead` kept in the DOM and visually hidden (`position: absolute; 1px;
   clip`, not `display: none`), each `tr` a bordered card, each `td`/`th` a
   block whose label comes from `data-label` (`content: attr(data-label)`),
@@ -1911,20 +2004,22 @@ Administrator-only pages (`family-portal.mjs:5125-5143`):
   Total, including the `tfoot` Total row); header cells keep `scope`/`role`
   only. Explicit ARIA roles preserve the table semantics when `display:block`
   replaces the native table layout: `<table role="table">` on the two admin
-  tables and the chart data table (Comptes `<caption>` at `:2425`, Usage
-  `<caption>` at `:2361`, chart `aria-label` at `:2302`), `role="rowgroup"`
-  on `thead`/`tbody`/`tfoot` (`:2362-2364`, `:2426-2427`, `:2303-2304`),
+  tables and the chart data table (Comptes `<caption>` at `:2684`, Usage
+  `<caption>` at `:2616`, chart `aria-label` at `:2522`), `role="rowgroup"`
+  on `thead`/`tbody`/`tfoot` (`:2617-2619`, `:2685-2686`, `:2523-2524`),
   `role="row"` on every `tr`, `role="columnheader"` on `th scope="col"`,
-  `role="rowheader"` on `th scope="row"` (Compte `:2335`,`:2348`, Date
-  `:2299`), `role="cell"` on every `td` (`:2336-2342`, `:2349-2355`,
-  `:2296`, `:2379-2384`); identical to the native desktop semantics. A global
-  `main > .table-wrap { flex-shrink: 0; }` (`app.css:1691-1693`) also fixes
-  the table wrapper collapsing to height 0 in the flex column `main`.
+  `role="rowheader"` on `th scope="row"` (Compte `:2589`,`:2602`, Date
+  `:2519`), `role="cell"` on every `td` (`:2590-2596`, `:2603-2609`,
+  `:2516,2519`); identical to the native desktop semantics. A global
+  `.admin-section` / `main > .admin-section { flex-shrink: 0; }`
+  (`app.css:1810-1823`) keeps each open admin section unshrunk in the flex
+  column `main`; `main > .table-wrap { flex-shrink: 0; }` (`app.css:1691-1693`)
+  stays for pages with a direct table wrapper of `main`.
   Desktop is unchanged (tables stay tables); measured Chromium 390×844 and
   1280×900 in ADR-0092. Tests:
-  `scripts/test-family-portal.mjs:15727-15842` (data-label coverage, ARIA
+  `scripts/test-family-portal.mjs:17105-17415` (data-label coverage, ARIA
   roles, thead preserved, CSS block rules, theme palette variables, chart
-  responsiveness), and `:15204-15990` for the chart/mobile suite plus the
+  responsiveness), and `:16581-17415` for the chart/mobile suite plus the
   17-account pattern and Y-axis scale tests.
 - **Usage tests (0.23.0/0.24.0)**: `scripts/test-family-portal.mjs:14839-15198`
   (parsing, aggregation visible+hidden+gone+no-session, admin-only access, no
@@ -1952,11 +2047,11 @@ Administrator-only pages (`family-portal.mjs:5125-5143`):
   `:2080-2085`), `#admin-files-status`/`#admin-files-error` (`:2086-2087`),
   the account container `#admin-files` (`:2088-2090`), the confirmation modal
   `#admin-files-delete-dialog` (`:2091-2101`) and loads `/static/app.js`
-  (`:1909`); each `section.card.admin-files-account` has `data-account`
+  (`:2316`); each `section.card.admin-files-account` has `data-account`
   (`:1853-1855`) and each `li.file` has `data-account`, `data-name`,
   `data-size`, `data-modified`, a `.file-select` case and a `.file-delete`
   button (`:1837-1848`).
-  `initAdminFiles` (`opencode_vscode/family-portal/app.js:1422-1807`) filters
+  `initAdminFiles` (`opencode_vscode/family-portal/app.js:2034-2806`) filters
   and sorts each account's `li` in place, toggles the per-account empty
   messages (`Aucun fichier.` / `Aucun fichier pour ce filtre.`), updates the
   global counter (`galleryStatusText`), supports a multi-account selection
@@ -1967,17 +2062,17 @@ Administrator-only pages (`family-portal.mjs:5125-5143`):
   (or previous) `.file-name` of the same section, else
   `#admin-files-select-all` (`focusAdminAfterDelete`, `app.js:1606-1640`).
   The `/admin` page no longer repeats a « Voir les fichiers des comptes »
-  link (`family-portal.mjs:2370-2445`; the remaining top-level
-  link is « Voir les sessions OpenCode » at `:2422`); `/admin/sessions*` and
-  status pages carry no `current` (`family-portal.mjs:2474,2503,2527`; `renderStatusPage`
-  default `current = ''`, `family-portal.mjs:2547-2555`).
+  link (`family-portal.mjs:2626-2710`; the remaining top-level
+  link is « Voir les sessions OpenCode » at `:2679`); `/admin/sessions*` and
+  status pages carry no `current` (`family-portal.mjs:2740,2769,2793`; `renderStatusPage`
+  default `current = ''`, `family-portal.mjs:2813`).
 
 **Admin recovery**: the `admin` account has its own TOTP and 10 backup codes;
 use a backup code if the authenticator is lost. The password can be reset from
 a logged-in admin session; if the admin password is lost *and* no session is
 available, recovery is a restore of `/data/portal/` — changing
 `portal_admin_password` in the app options does not rewrite an existing
-`accounts.json` (`family-portal.mjs:2996-3039,7125-7136`).
+`accounts.json` (`family-portal.mjs:3297-3321,8299,8326-8327,8335`).
 
 ## PWA
 
@@ -2008,7 +2103,7 @@ mobile browser allows installing it as "Atelier Famille".
   (`opencode_vscode/run.sh:1033-1035`).
 - Portal: `0.0.0.0:4097` in the container (`opencode_vscode/run.sh:1116-1118`,
   `family-portal.mjs:7107-7158`). The portal sets
-  `secureCookies: true` (`family-portal.mjs:7144`): `fp_session` and `fp_csrf`
+  `secureCookies: true` (`family-portal.mjs:8335`): `fp_session` and `fp_csrf`
   are `Secure`, so **browser access is HTTPS only**; direct HTTP on port `4097`
   does not work (the browser drops the cookies and the login ends in a 403 CSRF
   failure). No HTTP LAN access is supported.
@@ -2056,7 +2151,7 @@ mobile browser allows installing it as "Atelier Famille".
   options (`/data/options.json`); the portal reads them itself, they are never
   passed on a command line or logged (`opencode_vscode/run.sh:19-22,138`,
   `family-portal.mjs:7107-7158`). `auth.log` never contains a secret
-  (`family-portal.mjs:2974-2994`). Rotate both if one may have leaked.
+  (`family-portal.mjs:3256-3276`). Rotate both if one may have leaked.
 - **Backups**: HA backups include `/data`, hence `/data/portal` and
   `/data/atelier` (accounts, TOTP hashes, sessions, thread list, files).
 - The three apps (`opencode_vscode`, `opencode_vscode_ro`,
@@ -2069,10 +2164,10 @@ mobile browser allows installing it as "Atelier Famille".
 | --- | --- |
 | App refuses to start | `opencode_password` or `portal_admin_password` missing or shorter than 16 characters (`opencode_vscode/run.sh:110-126`); or `atelier_agent_enabled` is `false` (`run.sh:9-12`). |
 | Portal unreachable | Check the app log for `portail famille demarre sur :4097` (`opencode_vscode/run.sh:1117`); check the Cloudflare route targets the container on port `4097` over HTTPS (`https://famille.orcel.org`). |
-| Login fails (403 CSRF) on `http://…:4097` | Expected: browser access is HTTPS only; the portal sets `secureCookies: true` (`family-portal.mjs:7144`), so use the HTTPS route. |
-| Login locked | Wait for the `Retry-After` seconds; the lock is progressive per account and per socket (`family-portal.mjs:2864-2874,3216-3292,5216-5277`). |
+| Login fails (403 CSRF) on `http://…:4097` | Expected: browser access is HTTPS only; the portal sets `secureCookies: true` (`family-portal.mjs:8335`), so use the HTTPS route. |
+| Login locked | Wait for the `Retry-After` seconds; the lock is progressive per account and per socket (`family-portal.mjs:20-22,3130-3140,3504-3575`). |
 | Member lost authenticator | Admin → `/admin` → "Réinitialiser MFA" for that account; the member enrols TOTP again (`family-portal.mjs:6337-6344`). |
-| « Limite de 20 discussions atteinte » | Delete an old discussion from « Mes discussions » (individually or with the selection bar « Supprimer la sélection ») to create a new one; the cap is 20 threads per account (`family-portal.mjs:106,5774-5821`). |
+| « Limite de 20 discussions atteinte » | Delete an old discussion from « Mes discussions » (individually or with the selection bar « Supprimer la sélection ») to create a new one; the cap is 20 threads per account (`family-portal.mjs:125,6947-6951,6963-6967`). |
 | A message is refused with `409` | A turn is already running for this account (same or another thread); wait for it to end (`family-portal.mjs:5889-5935`). |
 | Thread deletion or admin disable refused with `409` | A turn is active for that thread/account; retry after the turn ends (`family-portal.mjs:6113-6119,6361-6374`). In a batch, the busy thread is reported per entry in `errors` while the other valid threads are still hidden (`:6170-6226`). |
 | Member cannot download a file | Only `.pptx`, `.png`, `.svg`, `.html`, `.jpg`, `.jpeg`, `.webp`, `.gif` regular files in its own `/data/atelier/<compte>` (up to 4 path segments, no hidden segment, no segment containing `..`, no symlink; listing capped at 500 files / 2000 entries) are listed; uploaded `.txt/.md/.csv` are for the agent, not the gallery (`family-portal.mjs:171-180,3683-3713,4032-4148`). |
