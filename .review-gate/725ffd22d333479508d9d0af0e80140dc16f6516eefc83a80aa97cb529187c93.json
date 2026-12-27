@@ -1,0 +1,32 @@
+{
+  "verdict": "PASS",
+  "hash": "725ffd22d333479508d9d0af0e80140dc16f6516eefc83a80aa97cb529187c93",
+  "session": "ses_d4b75fc7cffeuzAfw9UNPm3BzR",
+  "agent": "reviewer",
+  "created_at": "2026-12-26T22:52:12Z",
+  "findings": "Constat 1 — `opencode_vscode/family-portal/app.js:1039-1046` (avec `:1080`, `:1099-1100`, `:1937`, `:2676`) — **à corriger**.\nCe que le code laisse croire : seul `confirmBtn` est désactivé pendant l’envoi (`confirmDelete`), la boîte de suppression serait donc verrouillée. Ce qui est vrai : Annuler, le backdrop et Échap restent actifs, `close()` n’a aucun garde « requête en cours », et le callback de succès appelle `ctrl.close(false)` sans vérifier que la boîte ouverte est toujours celle de la même demande. Pourquoi ça compte : pendant le POST on peut fermer (la suppression se fait quand même, contrairement à ce que suggère « Annuler »), rouvrir la boîte pour un autre dossier, puis la réponse du premier appel vient fermer la seconde boîte (état de la modale partagée corrompu).\n\nConstat 2 — `opencode_vscode/family-portal.mjs:4149-4185` et `opencode_vscode/atelier-files.mjs:530-562` — **mineur**.\nCe qui est affirmé (ADR-0097, DOCS) : un sous-arbre de plus de 16 segments depuis la racine est refusé avant suppression. Ce qui est vrai : le contrôle de profondeur (`depth + 1 > maxDepth` / `> MAX_FOLDER_DELETE_DEPTH`) n’est exécuté que dans la branche `stats.isDirectory()` ; un fichier situé dans un dossier de profondeur 16 (chemin à 17 segments) est accepté et supprimé, et les tests de profondeur ne créent que des dossiers au-delà de la borne. Pourquoi ça compte : écart réel entre la borne documentée et le comportement effectif sur les fichiers profonds.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "f9228eb5bb7dd9a2d658e96ddf0301f471119fd9",
+    "docs/adr/0097-portal-folder-delete.md": "d9071ee07c8b743c9aef0688e9d7cfd1c2a9b775",
+    "docs/adr/README.md": "777481c849695e260c5bf70137f4b9da872dfad3",
+    "integrations/opencode_assist/manifest.json": "ded03a6351a9b2504c467c364a21c16df6cd5467",
+    "opencode_vscode/CHANGELOG.md": "f9228eb5bb7dd9a2d658e96ddf0301f471119fd9",
+    "opencode_vscode/DOCS.md": "95aba1f668fc4d244f52edbfbf547e4dea03f17e",
+    "opencode_vscode/atelier-files.mjs": "cb05d19c744945746cceaaf4be9665353120f2d0",
+    "opencode_vscode/atelier-files.sh": "04a1eae31fd8b6d3639d8613342e7e37165ac9ae",
+    "opencode_vscode/config.yaml": "d7cec192366084aeb95494596d31b76057a8847b",
+    "opencode_vscode/config/atelier-agent.json": "39fa5e9e8557d885748fe18c60ae992e46783519",
+    "opencode_vscode/family-portal.mjs": "6046dba8a70528fff8185066d223bf646f9df05a",
+    "opencode_vscode/family-portal/app.css": "2b568fb7d532cbd98d0a00a619b1f328077b61d0",
+    "opencode_vscode/family-portal/app.js": "fa37366333bee2c8cdcc3121cd866e514e6be6d9",
+    "opencode_vscode_famille/CHANGELOG.md": "f9228eb5bb7dd9a2d658e96ddf0301f471119fd9",
+    "opencode_vscode_famille/DOCS.md": "3d0cc7c55ded16e69ddbed005f45b4833ef28294",
+    "opencode_vscode_famille/README.md": "d15194a122df2382db39139a71285ded6a42457e",
+    "opencode_vscode_famille/config.yaml": "581a0176ddd1c989274f1dd605069bf8e6a659b8",
+    "opencode_vscode_ro/CHANGELOG.md": "f9228eb5bb7dd9a2d658e96ddf0301f471119fd9",
+    "opencode_vscode_ro/config.yaml": "a723a76fd5c593bae5da27fdaadd9c879543fe57",
+    "scripts/check-writer-agents.sh": "d975661ede98020e617bebdb3001f9f85d922710",
+    "scripts/test-atelier-files.sh": "0ea257eaf04d04c4484db81c4b9bf99eb0375cb4",
+    "scripts/test-family-portal.mjs": "31f81217fe0923eacb54d56a43d96fee4d865e6c"
+  }
+}

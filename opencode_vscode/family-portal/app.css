@@ -1888,6 +1888,9 @@ td {
 }
 
 .folder {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 0.25rem;
   min-width: 0;
   max-width: 100%;
 }
@@ -1913,6 +1916,30 @@ td {
 }
 
 .folder-open:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.folder-delete {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0.3rem 0.5rem;
+  background: transparent;
+  color: var(--error);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.folder-delete:hover:not(:disabled) {
+  background: var(--error-soft);
+  color: var(--error);
+}
+
+.folder-delete:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -2785,6 +2812,7 @@ td {
   .file-delete,
   .file-select-label,
   .folder-open,
+  .folder-delete,
   .folder-crumb,
   .thread-select-label,
   .gallery-selection label,
@@ -2813,6 +2841,7 @@ td {
   .file-delete,
   .file-select-label,
   .folder-open,
+  .folder-delete,
   .folder-crumb,
   .thread-select-label,
   .viewer-download {

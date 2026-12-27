@@ -19,11 +19,19 @@
 #   {"type":"move","from":"presentation.pptx","to":"exposes/abeilles.pptx"}
 #   {"type":"delete","path":"exposes/vieux-brouillon.png"}
 #   {"type":"rmdir","path":"exposes/vide"}
+#   {"type":"rmdir","path":"exposes/abeilles","recursive":true}
 #   {"type":"batch","ops":[{"type":"mkdir","path":"exposes"},{"type":"move","from":"presentation.pptx","to":"exposes/abeilles.pptx"}]}
-# Les chemins sont relatifs au dossier de session : 1 a 4 segments, separateur
+# `rmdir` accepte un champ optionnel booleen strict `recursive` (defaut false).
+# `recursive:false` supprime un dossier vide uniquement ; `recursive:true`
+# supprime le dossier et tout son contenu, uniquement sur demande explicite de
+# l'utilisateur, avec preflight complet avant toute suppression (refus si lien
+# symbolique, type inattendu, nom cache ou upload-* a n'importe quel niveau,
+# plafonds d'entrees et de profondeur), suppression post-ordre par
+# /proc/self/fd et jamais un dossier protege. Les chemins sont relatifs au
+# dossier de session : 1 a 4 segments, separateur
 # `/`, chaque segment ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$, total 240 caracteres
 # au plus ; aucun segment cache (commencant par `.`), aucun segment contenant
-# `..` et aucun composant final `upload-*` (pieces jointes protegees). Le
+# `..` et aucun segment `upload-*` (pieces jointes protegees, a tout niveau). Le
 # confinement (descripteurs, O_NOFOLLOW), les regles de type, d'extension et de
 # dossier vide vivent dans /etc/atelier-files.mjs, qui revalide la demande.
 #
@@ -85,8 +93,8 @@ def check_path($v; $lbl):
         fail($lbl + " : segment .. interdit")
       elif ($segs | map(test("\\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\\z")) | any(. == false)) then
         fail($lbl + " : segment invalide (1 a 64 caracteres, [A-Za-z0-9][A-Za-z0-9._-]*)")
-      elif ($segs[-1] | startswith("upload-")) then
-        fail($lbl + " : nom upload-* interdit")
+      elif ($segs | map(startswith("upload-")) | any) then
+        fail($lbl + " : segment upload-* interdit")
       else $v end
   end;
 def pfx($l; $m): if $l == "" then $m else ($l + " : " + $m) end;
@@ -112,9 +120,13 @@ def check_simple($o; $l):
      | check_path($o.path; label_for($l; "path"))
      | true)
   else
-    (check_keys($o; ["type","path"]; label_for($l; "rmdir"))
+    (check_keys($o; ["type","path","recursive"]; label_for($l; "rmdir"))
      | check_path($o.path; label_for($l; "path"))
-     | true)
+     | if ($o | has("recursive")) then
+         if ($o.recursive | type) != "boolean" then
+           fail(label_for($l; "recursive") + " : booleen attendu")
+         else true end
+       else true end)
   end;
 . as $r
 | if ($r | type) != "object" then fail("demande : objet attendu")

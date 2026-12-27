@@ -59,16 +59,21 @@ portal on port `4097` (browser access HTTPS only, through the Cloudflare route).
   `opencode_vscode/family-portal/app.css:1655-1908`, ADR-0067, ADR-0068,
   ADR-0069). Folders are navigable since 0.28.0 (breadcrumb, current
   sub-folders shown above the current files, `MAX_LISTED_FOLDERS = 200` at
-  `opencode_vscode/family-portal.mjs:107`; ADR-0096).
+  `opencode_vscode/family-portal.mjs:107`; ADR-0096) and a folder can be
+  deleted recursively with explicit confirmation since 0.29.0 (`.folder-delete`
+  button on every folder, dedicated modals, `POST /api/me/folders/delete` and
+  `POST /api/admin/folders/delete`, fail-closed preflight refusing symlinks,
+  hidden/`upload-*` names, 2000 entries and 16 segments; ADR-0097).
 - **Creation, images, filtered web and file organisation** — the agent calls
   only four argument-free wrappers: `/etc/atelier-create.sh` (laid-out PPTX,
   charts, images, structured HTML and local PNG previews),
   `/etc/atelier-image.sh` (generated images, on explicit request only),
   `/etc/atelier-web.sh` (HTTPS fetch and search through Cloudflare for
   Families DNS, SafeSearch forced) and `/etc/atelier-files.sh` (file
-  organisation, one operation or a `batch` of 1 to 50)
+  organisation, one operation or a `batch` of 1 to 50, including recursive
+  `rmdir` with `recursive: true` on explicit user request only; ADR-0097)
   (`opencode_vscode/config/atelier-agent.json:184-187`,
-  `scripts/check-writer-agents.sh:1525-1528`). The agent has a 90-step budget
+  `scripts/check-writer-agents.sh:1534-1537`). The agent has a 90-step budget
   (`opencode_vscode/config/atelier-agent.json:4`) and a 15-minute turn
   (`opencode_vscode/family-portal.mjs:36`), with a « Budget d'étapes
   (impératif) » prompt section (at most 4 web calls per reply, exact request

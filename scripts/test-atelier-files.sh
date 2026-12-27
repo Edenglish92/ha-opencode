@@ -190,6 +190,10 @@ refuse_request "champ inconnu" '{"type":"mkdir","path":"x","extra":1}'
 refuse_request "mkdir sans path" '{"type":"mkdir"}'
 refuse_request "delete path non texte" '{"type":"delete","path":42}'
 refuse_request "rmdir champ from" '{"type":"rmdir","path":"x","from":"y"}'
+refuse_request "rmdir recursive texte" '{"type":"rmdir","path":"x","recursive":"true"}'
+refuse_request "rmdir recursive entier" '{"type":"rmdir","path":"x","recursive":1}'
+refuse_request "rmdir recursive null" '{"type":"rmdir","path":"x","recursive":null}'
+refuse_request "mkdir recursive refuse" '{"type":"mkdir","path":"x","recursive":true}'
 refuse_request "move sans to" '{"type":"move","from":"a.png"}'
 refuse_request "move to non texte" '{"type":"move","from":"a.png","to":7}'
 refuse_request "chemin vide" '{"type":"mkdir","path":""}'
@@ -216,6 +220,16 @@ refuse_request "cible upload-*" '{"type":"delete","path":"upload-0123456789abcde
 refuse_request "mkdir upload-*" '{"type":"rmdir","path":"upload-dir"}'
 refuse_request "move source upload-*" '{"type":"move","from":"upload-x.png","to":"x.png"}'
 refuse_request "move cible upload-*" '{"type":"move","from":"x.png","to":"exposes/upload-x.png"}'
+refuse_request "mkdir segment upload-* intermediaire" '{"type":"mkdir","path":"upload-x/f.png"}'
+refuse_request "delete segment upload-* intermediaire" '{"type":"delete","path":"upload-x/f.png"}'
+refuse_request "move source segment upload-* intermediaire" \
+  '{"type":"move","from":"upload-x/a.png","to":"b.png"}'
+refuse_request "move cible segment upload-* intermediaire" \
+  '{"type":"move","from":"a.png","to":"upload-x/b.png"}'
+refuse_request "rmdir segment upload-* intermediaire" '{"type":"rmdir","path":"upload-x/sous"}'
+refuse_request "batch segment upload-* intermediaire" \
+  '{"type":"batch","ops":[{"type":"mkdir","path":"upload-x/f.png"}]}'
+[ ! -e "$session/upload-x" ] || err "segment upload-* : cible creee"
 refuse_request "batch ops vide" '{"type":"batch","ops":[]}'
 refuse_request "batch ops non liste" '{"type":"batch","ops":"mkdir"}'
 refuse_request "batch 51 operations" \
@@ -237,6 +251,8 @@ valid_case "move valide" move '{"type":"move","from":"presentation.pptx","to":"e
 valid_case "move 4 segments" move '{"type":"move","from":"a","to":"b/c/d/e.png"}'
 valid_case "delete valide" delete '{"type":"delete","path":"exposes/vieux-brouillon.png"}'
 valid_case "rmdir valide" rmdir '{"type":"rmdir","path":"exposes/vide"}'
+valid_case "rmdir recursive true valide" rmdir '{"type":"rmdir","path":"exposes/vide","recursive":true}'
+valid_case "rmdir recursive false valide" rmdir '{"type":"rmdir","path":"exposes/vide","recursive":false}'
 valid_case "batch valide" batch '{"type":"batch","ops":[{"type":"mkdir","path":"exposes"},{"type":"move","from":"a.png","to":"exposes/a.png"}]}'
 
 # (d) environnement herite vide et HOME fige.
@@ -313,6 +329,28 @@ if [ -n "$real_node" ]; then
   parity_case "move valide" accept '{"type":"move","from":"a.png","to":"b/a.png"}'
   parity_case "delete valide" accept '{"type":"delete","path":"a.png"}'
   parity_case "rmdir valide" accept '{"type":"rmdir","path":"exposes/vide"}'
+  parity_case "rmdir recursive true" accept '{"type":"rmdir","path":"exposes/vide","recursive":true}'
+  parity_case "rmdir recursive false" accept '{"type":"rmdir","path":"exposes/vide","recursive":false}'
+  parity_case "batch rmdir recursive" accept \
+    '{"type":"batch","ops":[{"type":"rmdir","path":"exposes/vide","recursive":true}]}'
+  parity_case "rmdir recursive texte" refuse '{"type":"rmdir","path":"x","recursive":"true"}'
+  parity_case "rmdir recursive entier" refuse '{"type":"rmdir","path":"x","recursive":1}'
+  parity_case "rmdir recursive null" refuse '{"type":"rmdir","path":"x","recursive":null}'
+  parity_case "mkdir recursive" refuse '{"type":"mkdir","path":"x","recursive":true}'
+  parity_case "batch rmdir recursive non booleen" refuse \
+    '{"type":"batch","ops":[{"type":"rmdir","path":"x","recursive":"oui"}]}'
+  parity_case "mkdir segment upload intermediaire" refuse \
+    '{"type":"mkdir","path":"upload-x/f.png"}'
+  parity_case "delete segment upload intermediaire" refuse \
+    '{"type":"delete","path":"upload-x/f.png"}'
+  parity_case "move source segment upload intermediaire" refuse \
+    '{"type":"move","from":"upload-x/a.png","to":"b.png"}'
+  parity_case "move cible segment upload intermediaire" refuse \
+    '{"type":"move","from":"a.png","to":"upload-x/b.png"}'
+  parity_case "rmdir segment upload intermediaire" refuse \
+    '{"type":"rmdir","path":"upload-x/sous"}'
+  parity_case "batch segment upload intermediaire" refuse \
+    '{"type":"batch","ops":[{"type":"mkdir","path":"upload-x/f.png"}]}'
   parity_case "batch valide" accept \
     '{"type":"batch","ops":[{"type":"mkdir","path":"exposes"},{"type":"move","from":"a.png","to":"exposes/a.png"}]}'
   parity_case "batch 50 operations" accept \
@@ -492,6 +530,86 @@ if [ -n "$real_node" ]; then
   [ -d "$real_session" ] || err "rm real racine : session supprimee"
   real_fail "rm real sous-lien" '{"type":"rmdir","path":"linkout/sous"}'
 
+  # rmdir recursif (ADR-0097) : arbre imbrique supprime, voisin intact.
+  mkdir -p "$real_session/arbre/sous/vide" "$real_session/arbre/autre"
+  printf 'F1' > "$real_session/arbre/sous/f1.png"
+  printf 'F2' > "$real_session/arbre/autre/f2.png"
+  printf 'RACINE' > "$real_session/arbre/r.png"
+  printf 'KEEP' > "$real_session/conserve.png"
+  real_ok "rm real recursif" '{"type":"rmdir","path":"arbre","recursive":true}' \
+    "$real_session_real/arbre"
+  [ ! -e "$real_session/arbre" ] || err "rm real recursif : dossier restant"
+  [ -f "$real_session/conserve.png" ] || err "rm real recursif : voisin altere"
+
+  # Sans recursive (ou recursive:false), un dossier non vide reste refuse.
+  mkdir -p "$real_session/arbre-refus/sous"
+  printf 'G' > "$real_session/arbre-refus/sous/g.png"
+  real_fail "rm real non vide recursive false" \
+    '{"type":"rmdir","path":"arbre-refus","recursive":false}'
+  [ -f "$real_session/arbre-refus/sous/g.png" ] \
+    || err "rm real non vide recursive false : contenu altere"
+
+  # Preflight : lien symbolique, upload-* ou nom cache a un niveau => refus
+  # sans aucune suppression (pas de suppression partielle).
+  mkdir -p "$real_session/arbre-lien/sous"
+  printf 'AVANT' > "$real_session/arbre-lien/sous/avant.png"
+  ln -s "$outside/secret.png" "$real_session/arbre-lien/sous/lien.png"
+  real_fail "rm real recursif lien" '{"type":"rmdir","path":"arbre-lien","recursive":true}'
+  [ -f "$real_session/arbre-lien/sous/avant.png" ] \
+    && [ -L "$real_session/arbre-lien/sous/lien.png" ] \
+    || err "rm real recursif lien : suppression partielle"
+  [ "$(cat "$outside/secret.png")" = "SECRET" ] \
+    || err "rm real recursif lien : hors racine altere"
+
+  mkdir -p "$real_session/arbre-upload"
+  printf 'AVANT' > "$real_session/arbre-upload/avant.png"
+  printf 'U' > "$real_session/arbre-upload/upload-gardee.png"
+  real_fail "rm real recursif upload" '{"type":"rmdir","path":"arbre-upload","recursive":true}'
+  [ -f "$real_session/arbre-upload/avant.png" ] \
+    && [ -f "$real_session/arbre-upload/upload-gardee.png" ] \
+    || err "rm real recursif upload : suppression partielle"
+
+  mkdir -p "$real_session/arbre-cache/sous"
+  printf 'AVANT' > "$real_session/arbre-cache/avant.png"
+  printf 'H' > "$real_session/arbre-cache/sous/.cache.png"
+  real_fail "rm real recursif cache" '{"type":"rmdir","path":"arbre-cache","recursive":true}'
+  [ -f "$real_session/arbre-cache/avant.png" ] \
+    && [ -f "$real_session/arbre-cache/sous/.cache.png" ] \
+    || err "rm real recursif cache : suppression partielle"
+
+  # Cible dont un segment parent est upload-* : refuse des la validation jq
+  # (demande laissee en place, rien cree ni supprime).
+  mkdir -p "$real_session/upload-parent/sous"
+  printf 'X' > "$real_session/upload-parent/sous/x.png"
+  real_fail "rm real recursif parent upload" \
+    '{"type":"rmdir","path":"upload-parent/sous","recursive":true}' stay
+  [ -f "$real_session/upload-parent/sous/x.png" ] \
+    || err "rm real recursif parent upload : contenu altere"
+
+  # Plafond de profondeur (16 segments depuis la racine du compte) : refus
+  # avant toute suppression.
+  mkdir -p "$real_session/profond"
+  deep="$real_session/profond"
+  for d in $(seq 1 16); do
+    deep="$deep/d$d"
+    mkdir "$deep"
+  done
+  printf 'PROFOND' > "$deep/prof.png"
+  real_fail "rm real recursif trop profond" \
+    '{"type":"rmdir","path":"profond","recursive":true}'
+  [ -f "$deep/prof.png" ] || err "rm real recursif trop profond : suppression partielle"
+
+  # Plafond d'entrees (2000) : 2001 fichiers => refus avant toute suppression.
+  mkdir -p "$real_session/trop-gros"
+  ( cd "$real_session/trop-gros" && seq -f 'f%.0f.png' 1 2001 | xargs touch )
+  real_fail "rm real recursif trop gros" \
+    '{"type":"rmdir","path":"trop-gros","recursive":true}'
+  [ "$(find "$real_session/trop-gros" -mindepth 1 -maxdepth 1 | wc -l)" -eq 2001 ] \
+    || err "rm real recursif trop gros : suppression partielle"
+  rm -rf "$real_session/trop-gros" "$real_session/profond" "$real_session/arbre-refus" \
+    "$real_session/arbre-lien" "$real_session/arbre-upload" "$real_session/arbre-cache" \
+    "$real_session/upload-parent"
+
   # Lot batch (ADR-0096) : ordre respecte, lignes OK et bilan, code 0.
   # Chaque batch verifie en interne /proc/self/fd (fuite => erreur explicite).
   batch_session="$root/Cleo"
@@ -573,6 +691,53 @@ EOF
     || err "batch lien : OK 2 absent : $(cat "$tmpdir/batch.out")"
   [ -d "$batch_session/ok-dossier" ] || err "batch lien : ok-dossier absent"
   [ ! -e "$outside/evasion" ] || err "batch lien : evasion creee hors racine"
+
+  # Lot avec rmdir recursif : preflight, post-ordre, aucun fd conserve.
+  mkdir -p "$batch_session/arb/sous"
+  printf 'B1' > "$batch_session/arb/b1.png"
+  printf 'B2' > "$batch_session/arb/sous/b2.png"
+  printf 'TEMOIN' > "$batch_session/temoin.png"
+  expected_recursive_batch="$(cat <<EOF
+OK 1 $batch_real/arb/temoin.png
+OK 2 $batch_real/arb
+OK 3 $batch_real/apres-arb
+BATCH: 3 ok, 0 erreur(s)
+EOF
+)"
+  printf '%s' '{"type":"batch","ops":[{"type":"move","from":"temoin.png","to":"arb/temoin.png"},{"type":"rmdir","path":"arb","recursive":true},{"type":"mkdir","path":"apres-arb"}]}' \
+    > "$batch_session/.atelier-files-request.json"
+  rc=0
+  ( cd "$batch_session" && "$wrapper_real" ) > "$tmpdir/batch.out" 2> "$tmpdir/batch.err" || rc=$?
+  [ "$rc" -eq 0 ] || err "batch recursif : code $rc : $(cat "$tmpdir/batch.err")"
+  if grep -q 'fuite de descripteurs' "$tmpdir/batch.err"; then
+    err "batch recursif : fuite de descripteurs signalee : $(cat "$tmpdir/batch.err")"
+  fi
+  [ "$(cat "$tmpdir/batch.out")" = "$expected_recursive_batch" ] \
+    || err "batch recursif : stdout inattendu : $(cat "$tmpdir/batch.out")"
+  [ ! -e "$batch_session/arb" ] || err "batch recursif : dossier arb restant"
+  [ -d "$batch_session/apres-arb" ] || err "batch recursif : apres-arb absent"
+
+  # Lot avec rmdir recursif refuse (symlink) : rien supprime, l'operation
+  # suivante tourne, code 1.
+  mkdir -p "$batch_session/arb-lien"
+  printf 'AVANT' > "$batch_session/arb-lien/avant.png"
+  ln -s "$outside/secret.png" "$batch_session/arb-lien/lien.png"
+  printf '%s' '{"type":"batch","ops":[{"type":"rmdir","path":"arb-lien","recursive":true},{"type":"mkdir","path":"apres-lien"}]}' \
+    > "$batch_session/.atelier-files-request.json"
+  rc=0
+  ( cd "$batch_session" && "$wrapper_real" ) > "$tmpdir/batch.out" 2> "$tmpdir/batch.err" || rc=$?
+  [ "$rc" -eq 1 ] || err "batch recursif refuse : code $rc (attendu 1)"
+  if grep -q 'fuite de descripteurs' "$tmpdir/batch.err"; then
+    err "batch recursif refuse : fuite de descripteurs signalee : $(cat "$tmpdir/batch.err")"
+  fi
+  grep -q '^ERR 1 ' "$tmpdir/batch.out" \
+    || err "batch recursif refuse : ERR 1 absent : $(cat "$tmpdir/batch.out")"
+  grep -Fqx "OK 2 $batch_real/apres-lien" "$tmpdir/batch.out" \
+    || err "batch recursif refuse : OK 2 absent : $(cat "$tmpdir/batch.out")"
+  [ -f "$batch_session/arb-lien/avant.png" ] \
+    && [ -L "$batch_session/arb-lien/lien.png" ] \
+    || err "batch recursif refuse : arbre-lien altere"
+  [ -d "$batch_session/apres-lien" ] || err "batch recursif refuse : apres-lien absent"
 
   # Une seule operation invalide (traversee ou upload-*) refuse tout le lot,
   # sans rien executer, demande laissee en place.

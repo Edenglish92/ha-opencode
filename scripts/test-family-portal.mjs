@@ -35,6 +35,8 @@ import {
   MAX_LISTED_FILES,
   MAX_LISTED_FOLDERS,
   MAX_LIST_ENTRIES_VISITED,
+  MAX_FOLDER_DELETE_ENTRIES,
+  MAX_FOLDER_DELETE_DEPTH,
   USAGE_SERIES_DAYS,
   USAGE_SERIES_CONCURRENCY,
   USAGE_SERIES_MAX_PAGES,
@@ -12958,6 +12960,17 @@ function buildGalleryFixture() {
   const cancel = dom.el('button', { id: 'gallery-delete-cancel', className: 'ghost', parent: dialog });
   const confirm = dom.el('button', { id: 'gallery-delete-confirm', className: 'danger', parent: dialog });
 
+  const folderDialog = dom.el('div', {
+    id: 'gallery-folder-delete-dialog',
+    className: 'modal',
+    hidden: true,
+    parent: main,
+  });
+  const folderBackdrop = dom.el('div', { id: 'gallery-folder-delete-backdrop', className: 'modal-backdrop', parent: folderDialog });
+  const folderText = dom.el('p', { id: 'gallery-folder-delete-text', parent: folderDialog });
+  const folderCancel = dom.el('button', { id: 'gallery-folder-delete-cancel', className: 'ghost', parent: folderDialog });
+  const folderConfirm = dom.el('button', { id: 'gallery-folder-delete-confirm', className: 'danger', parent: folderDialog });
+
   const viewer = dom.el('div', { id: 'viewer-dialog', className: 'modal viewer', hidden: true, parent: main });
   const viewerBackdrop = dom.el('div', { id: 'viewer-backdrop', parent: viewer });
   const viewerTitle = dom.el('h3', { id: 'viewer-title', parent: viewer });
@@ -12991,6 +13004,11 @@ function buildGalleryFixture() {
     text,
     cancel,
     confirm,
+    folderDialog,
+    folderBackdrop,
+    folderText,
+    folderCancel,
+    folderConfirm,
     viewer,
     viewerBackdrop,
     viewerTitle,
@@ -13573,6 +13591,17 @@ function buildAdminFixture(withDefaults = true) {
   const cancel = dom.el('button', { id: 'admin-files-delete-cancel', className: 'ghost', parent: dialog });
   const confirm = dom.el('button', { id: 'admin-files-delete-confirm', className: 'danger', parent: dialog });
 
+  const folderDialog = dom.el('div', {
+    id: 'admin-files-folder-delete-dialog',
+    className: 'modal',
+    hidden: true,
+    parent: main,
+  });
+  const folderBackdrop = dom.el('div', { id: 'admin-files-folder-delete-backdrop', className: 'modal-backdrop', parent: folderDialog });
+  const folderText = dom.el('p', { id: 'admin-files-folder-delete-text', parent: folderDialog });
+  const folderCancel = dom.el('button', { id: 'admin-files-folder-delete-cancel', className: 'ghost', parent: folderDialog });
+  const folderConfirm = dom.el('button', { id: 'admin-files-folder-delete-confirm', className: 'danger', parent: folderDialog });
+
   const sections = {};
   function addAccount(account, files, folders = []) {
     const section = dom.el('section', {
@@ -13620,7 +13649,17 @@ function buildAdminFixture(withDefaults = true) {
       });
       const count = files.filter((f) => f.name.startsWith(folder + '/')).length;
       countEl.textContent = count + (count > 1 ? ' fichiers' : ' fichier');
-      folderItems[folder] = { li, btn, nameEl, countEl };
+      const del = dom.el('button', {
+        className: 'folder-delete',
+        attrs: {
+          'aria-label': 'Supprimer le dossier ' + folder,
+          title: 'Supprimer le dossier ' + folder,
+          'data-account': account,
+          'data-path': folder,
+        },
+        parent: li,
+      });
+      folderItems[folder] = { li, btn, nameEl, countEl, del };
     }
     const ul = dom.el('ul', {
       className: 'files',
@@ -13716,6 +13755,11 @@ function buildAdminFixture(withDefaults = true) {
     text,
     cancel,
     confirm,
+    folderDialog,
+    folderBackdrop,
+    folderText,
+    folderCancel,
+    folderConfirm,
     sections,
     addAccount,
   };
@@ -19266,4 +19310,879 @@ test('atelier 0.28.0 (VM initAdminFiles) : navigation independante par compte, f
   assert.equal(tom.breadcrumb.hidden, false, 'tom reste dans autre');
   assert.equal(tom.emptyNone.hidden, false, 'vue courante vide');
   assert.equal(fixture.selectedCount.textContent, '0 sélectionné');
+});
+
+// ---------------------------------------------------------------------------
+// 0.29.0 — Suppression recursive d'un dossier (galerie, admin, atelier) ADR-0097.
+// ---------------------------------------------------------------------------
+
+test('atelier 0.29.0 : suppression de dossier membre (401/403/405/400/404, protections, recursif, journal)', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    assert.equal((await adminCreateMember(admin, 'tom', 'tom-password-12345', 'Tom')).status, 303);
+    const leaDir = path.join(harness.atelierRoot, 'lea');
+    const tomDir = path.join(harness.atelierRoot, 'tom');
+    const outside = path.join(harness.root, 'outside');
+    fs.mkdirSync(leaDir, { recursive: true });
+    fs.mkdirSync(tomDir, { recursive: true });
+    fs.mkdirSync(outside, { recursive: true });
+    const write = (base, rel, data) => {
+      const full = path.join(base, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, data);
+      return full;
+    };
+    write(leaDir, 'src/a.png', 'SRC-A');
+    write(leaDir, 'src/sib.png', 'SRC-SIB');
+    write(leaDir, 'src/sous/b.html', '<p>SRC-B</p>');
+    write(leaDir, 'src/sous/profond/c.pptx', 'SRC-C');
+    write(leaDir, 'keep/garde.png', 'KEEP');
+    fs.mkdirSync(path.join(leaDir, 'vide'), { recursive: true });
+    write(leaDir, 'tags/z.png', 'Z');
+    write(leaDir, 'tags/.cache.png', 'HIDDEN');
+    write(leaDir, 'cont/upload-x.png', 'UPLOAD');
+    write(leaDir, 'upload-cont/upload-y.png', 'UP-UPLOAD');
+    write(leaDir, 'sym/ok.png', 'SYM-OK');
+    write(outside, 'secret.png', 'SECRET');
+    fs.symlinkSync(path.join(outside, 'secret.png'), path.join(leaDir, 'sym/lien.png'));
+    fs.symlinkSync(outside, path.join(leaDir, 'linkdir'));
+    write(leaDir, 'upload-dir/sous/x.png', 'UP');
+    write(tomDir, 'photo.png', 'TOM-PHOTO');
+
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const csrf = await pageCsrf(lea);
+    const postDelete = (json, opts = {}) =>
+      lea.post('/api/me/folders/delete', {
+        json,
+        csrf: opts.csrf === undefined ? csrf : opts.csrf,
+        origin: opts.origin,
+      });
+
+    // 401 sans session.
+    const anon = makeClient(harness.baseUrl);
+    assert.equal(
+      (await anon.post('/api/me/folders/delete', { json: { path: 'vide' }, csrf: 'x' })).status,
+      401,
+    );
+    // 405 sur les autres methodes (route dediee, aucune capture dynamique).
+    assert.equal((await lea.get('/api/me/folders/delete')).status, 405);
+    assert.equal(
+      (await lea.request('/api/me/folders/delete', { method: 'PUT', csrf })).status,
+      405,
+    );
+    assert.equal(
+      (await lea.request('/api/me/folders/delete', { method: 'DELETE', csrf })).status,
+      405,
+    );
+    // CSRF / Origin : 403, rien supprime.
+    assert.equal((await postDelete({ path: 'src' }, { csrf: 'mauvais' })).status, 403);
+    assert.equal((await postDelete({ path: 'src' }, { origin: 'http://evil.test' })).status, 403);
+    assert.equal(
+      (await lea.post('/api/me/folders/delete', { json: { path: 'src' }, csrf, origin: null }))
+        .status,
+      403,
+    );
+    assert.ok(fs.existsSync(path.join(leaDir, 'src/a.png')));
+
+    // Corps/chemins invalides : 400 sans aucune suppression.
+    const invalidBodies = [
+      { json: {} },
+      { json: { path: 42 } },
+      { json: { path: ['src'] } },
+      { json: { path: '' } },
+      { json: { path: '/' } },
+      { json: { path: '.' } },
+      { json: { path: '.cache' } },
+      { json: { path: 'a/../b' } },
+      { json: { path: 'src//sous' } },
+      { json: { path: 'src/' } },
+      { json: { path: 'src\\sous' } },
+      { json: { path: 'a/b/c/d/e' } },
+      { json: { path: 'upload-x' } },
+      { json: { path: 'upload-dir/sous' } },
+      { json: { path: 'x'.repeat(241) } },
+      { json: { path: 'a\u0000b' } },
+    ];
+    for (const entry of invalidBodies) {
+      const res = await postDelete(entry.json);
+      assert.equal(res.status, 400, `corps invalide ${JSON.stringify(entry.json)}`);
+      assert.equal(res.data?.ok, false);
+      assert.ok(fs.existsSync(path.join(leaDir, 'src/a.png')), 'src intact apres 400');
+    }
+    const nullBody = await postDelete(null);
+    assert.equal(nullBody.status, 400);
+    assert.ok(fs.existsSync(path.join(leaDir, 'src/a.png')));
+
+    // 404 dossier introuvable (racine du compte jamais supprimable).
+    const absent = await postDelete({ path: 'absent' });
+    assert.equal(absent.status, 404);
+    assert.equal(absent.data?.error, 'Dossier introuvable.');
+    const absentNested = await postDelete({ path: 'src/absent' });
+    assert.equal(absentNested.status, 404);
+    // Fichier present au chemin : refuse (dossier attendu), 400.
+    const fileTarget = await postDelete({ path: 'src/a.png' });
+    assert.equal(fileTarget.status, 400);
+    assert.equal(fileTarget.data?.error, 'Dossier refuse (dossier attendu).');
+    assert.ok(fs.existsSync(path.join(leaDir, 'src/a.png')));
+
+    // Symlink (dossier cible) refuse, cible hors compte intacte.
+    const linkDir = await postDelete({ path: 'linkdir' });
+    assert.equal(linkDir.status, 400);
+    assert.equal(linkDir.data?.error, 'Dossier refuse (lien symbolique).');
+    assert.ok(fs.lstatSync(path.join(leaDir, 'linkdir')).isSymbolicLink());
+    assert.ok(fs.existsSync(path.join(outside, 'secret.png')));
+
+    // Preflight : contenu protege (cache, upload-*, symlink) refuse sans rien
+    // supprimer, meme les fichiers valides voisins.
+    const hidden = await postDelete({ path: 'tags' });
+    assert.equal(hidden.status, 400);
+    assert.equal(hidden.data?.error, 'Dossier refuse (fichier protege).');
+    assert.ok(fs.existsSync(path.join(leaDir, 'tags/z.png')));
+    assert.ok(fs.existsSync(path.join(leaDir, 'tags/.cache.png')));
+    const upload = await postDelete({ path: 'cont' });
+    assert.equal(upload.status, 400);
+    assert.equal(upload.data?.error, 'Dossier refuse (fichier protege).');
+    assert.ok(fs.existsSync(path.join(leaDir, 'cont/upload-x.png')));
+    const uploadDir = await postDelete({ path: 'upload-cont' });
+    assert.equal(uploadDir.status, 400);
+    assert.equal(uploadDir.data?.error, 'Dossier invalide.');
+    assert.ok(fs.existsSync(path.join(leaDir, 'upload-cont/upload-y.png')));
+    const sym = await postDelete({ path: 'sym' });
+    assert.equal(sym.status, 400);
+    assert.equal(sym.data?.error, 'Dossier refuse (lien symbolique).');
+    assert.ok(fs.existsSync(path.join(leaDir, 'sym/ok.png')));
+    assert.ok(fs.lstatSync(path.join(leaDir, 'sym/lien.png')).isSymbolicLink());
+    assert.ok(fs.existsSync(path.join(outside, 'secret.png')));
+
+    // Suppression recursive reelle : 4 fichiers, 3 dossiers (sous, profond, src).
+    const res = await postDelete({ path: 'src' });
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.data, {
+      ok: true,
+      deletedFiles: 4,
+      deletedFolders: 3,
+    });
+    assert.ok(!fs.existsSync(path.join(leaDir, 'src')));
+    assert.ok(fs.existsSync(path.join(leaDir, 'keep/garde.png')), 'voisin conserve');
+    assert.ok(fs.existsSync(path.join(leaDir, 'vide')), 'dossier vide voisin conserve');
+    assert.ok(fs.existsSync(path.join(tomDir, 'photo.png')), 'autre compte intact');
+    assert.ok(fs.existsSync(path.join(outside, 'secret.png')), 'hors compte intact');
+
+    const list = await lea.get('/api/me/files');
+    assert.equal(list.status, 200);
+    assert.ok(!list.data.files.some((f) => f.name.startsWith('src/')));
+    assert.ok(!list.data.folders.some((f) => f === 'src' || f.startsWith('src/')));
+
+    // Journal : evenements folder_delete, aucun chemin ni contenu.
+    const log = readLog(harness);
+    assert.ok(log.includes('"event":"folder_delete"'));
+    assert.match(log, /"event":"folder_delete","account":"lea","result":"ok"/);
+    assert.match(log, /"event":"folder_delete","account":"lea","result":"error"/);
+    assert.ok(!log.includes('"path"'));
+    assert.ok(!log.includes('src/a.png'));
+    assert.ok(!log.includes('SRC-A'));
+    assert.ok(!log.includes('TOM-PHOTO'));
+  } finally {
+    await harness.close();
+  }
+});
+
+test('atelier 0.29.0 : suppression de dossier admin (401/403/405/400/404, isolation, journal)', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    assert.equal((await adminCreateMember(admin, 'tom', 'tom-password-12345', 'Tom')).status, 303);
+    const leaDir = path.join(harness.atelierRoot, 'lea');
+    const tomDir = path.join(harness.atelierRoot, 'tom');
+    fs.mkdirSync(leaDir, { recursive: true });
+    fs.mkdirSync(tomDir, { recursive: true });
+    const write = (base, rel, data) => {
+      const full = path.join(base, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, data);
+    };
+    write(leaDir, 'dossier/a.png', 'LEA-A');
+    write(leaDir, 'dossier/sous/b.png', 'LEA-B');
+    write(leaDir, 'garde.png', 'LEA-GARDE');
+    write(tomDir, 'dossier/t.png', 'TOM-T');
+    write(tomDir, 'dossier/sous/u.png', 'TOM-U');
+
+    const adminPage = await admin.get('/admin/files');
+    assert.equal(adminPage.status, 200);
+    const adminCsrf = extractCsrf(adminPage.text);
+    const postDelete = (json, opts = {}) =>
+      admin.post('/api/admin/folders/delete', {
+        json,
+        csrf: opts.csrf === undefined ? adminCsrf : opts.csrf,
+        origin: opts.origin,
+      });
+
+    // 401 sans session, 403 membre non admin.
+    const anon = makeClient(harness.baseUrl);
+    assert.equal(
+      (await anon.post('/api/admin/folders/delete', {
+        json: { account: 'lea', path: 'dossier' },
+        csrf: 'x',
+      })).status,
+      401,
+    );
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const leaCsrf = await pageCsrf(lea);
+    assert.equal(
+      (await lea.post('/api/admin/folders/delete', {
+        json: { account: 'lea', path: 'dossier' },
+        csrf: leaCsrf,
+      })).status,
+      403,
+    );
+    assert.ok(fs.existsSync(path.join(leaDir, 'dossier/a.png')));
+
+    // 405 sur les autres methodes.
+    assert.equal((await admin.get('/api/admin/folders/delete')).status, 405);
+    assert.equal(
+      (await admin.request('/api/admin/folders/delete', { method: 'PUT', csrf: adminCsrf }))
+        .status,
+      405,
+    );
+    assert.equal(
+      (await admin.request('/api/admin/folders/delete', { method: 'DELETE', csrf: adminCsrf }))
+        .status,
+      405,
+    );
+    // CSRF / Origin : 403.
+    assert.equal(
+      (await postDelete({ account: 'lea', path: 'dossier' }, { csrf: 'mauvais' })).status,
+      403,
+    );
+    assert.equal(
+      (await postDelete({ account: 'lea', path: 'dossier' }, { origin: 'http://evil.test' }))
+        .status,
+      403,
+    );
+    assert.ok(fs.existsSync(path.join(leaDir, 'dossier/a.png')));
+
+    // Corps invalides : 400.
+    const invalidBodies = [
+      {},
+      { path: 'dossier' },
+      { account: 'lea' },
+      { account: 'inconnu', path: 'dossier' },
+      { account: '../lea', path: 'dossier' },
+      { account: 'lea', path: '' },
+      { account: 'lea', path: '../dossier' },
+      { account: 'lea', path: 'dossier//sous' },
+      { account: 'lea', path: 'a/b/c/d/e' },
+      { account: 'lea', path: 'upload-x' },
+      { account: 'lea', path: '.cache' },
+      { account: 'lea', path: 42 },
+      { account: 42, path: 'dossier' },
+    ];
+    for (const body of invalidBodies) {
+      const res = await postDelete(body);
+      assert.equal(res.status, 400, `corps invalide ${JSON.stringify(body)}`);
+      assert.equal(res.data?.ok, false);
+      assert.ok(fs.existsSync(path.join(leaDir, 'dossier/a.png')));
+      assert.ok(fs.existsSync(path.join(tomDir, 'dossier/t.png')));
+    }
+    const nullAdminBody = await postDelete(null);
+    assert.equal(nullAdminBody.status, 400);
+    assert.ok(fs.existsSync(path.join(leaDir, 'dossier/a.png')));
+
+    // 404 dossier introuvable.
+    const absent = await postDelete({ account: 'lea', path: 'absent' });
+    assert.equal(absent.status, 404);
+    assert.equal(absent.data?.error, 'Dossier introuvable.');
+
+    // Suppression du dossier de lea uniquement : tom au meme chemin intact.
+    const res = await postDelete({ account: 'lea', path: 'dossier' });
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.data, { ok: true, deletedFiles: 2, deletedFolders: 2 });
+    assert.ok(!fs.existsSync(path.join(leaDir, 'dossier')));
+    assert.ok(fs.existsSync(path.join(leaDir, 'garde.png')));
+    assert.ok(fs.existsSync(path.join(tomDir, 'dossier/t.png')), 'tom isole');
+    assert.ok(fs.existsSync(path.join(tomDir, 'dossier/sous/u.png')), 'tom sous isole');
+
+    const log = readLog(harness);
+    assert.ok(log.includes('"event":"admin_folder_delete"'));
+    assert.match(
+      log,
+      /"event":"admin_folder_delete"[^}]*"account":"lea"[^}]*"result":"ok"[^}]*"actor":"admin"/,
+    );
+    assert.ok(log.includes('"result":"error"'));
+    assert.ok(!log.includes('"path"'));
+    assert.ok(!log.includes('LEA-A'));
+    assert.ok(!log.includes('TOM-T'));
+  } finally {
+    await harness.close();
+  }
+});
+
+test('atelier 0.29.0 : plafonds de suppression (entrees et profondeur) refusent avant toute suppression', async () => {
+  assert.equal(MAX_FOLDER_DELETE_ENTRIES, 2000);
+  assert.equal(MAX_FOLDER_DELETE_DEPTH, 16);
+  const harness = await startPortal({
+    portal: { maxFolderDeleteEntries: 3, maxFolderDeleteDepth: 3 },
+  });
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const leaDir = path.join(harness.atelierRoot, 'lea');
+    fs.mkdirSync(leaDir, { recursive: true });
+    fs.mkdirSync(path.join(leaDir, 'gros'), { recursive: true });
+    for (let i = 1; i <= 4; i += 1) {
+      fs.writeFileSync(path.join(leaDir, 'gros', `f${i}.png`), 'x');
+    }
+    fs.mkdirSync(path.join(leaDir, 'profond/a/b/c'), { recursive: true });
+    fs.writeFileSync(path.join(leaDir, 'profond/a/b/c/prof.png'), 'x');
+    fs.mkdirSync(path.join(leaDir, 'petit'), { recursive: true });
+    fs.writeFileSync(path.join(leaDir, 'petit/p1.png'), 'x');
+    fs.writeFileSync(path.join(leaDir, 'petit/p2.png'), 'x');
+
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const csrf = await pageCsrf(lea);
+    const postDelete = (pathValue) =>
+      lea.post('/api/me/folders/delete', { json: { path: pathValue }, csrf });
+
+    const tooMany = await postDelete('gros');
+    assert.equal(tooMany.status, 400);
+    assert.equal(tooMany.data?.error, 'Dossier trop volumineux à supprimer.');
+    assert.equal(fs.readdirSync(path.join(leaDir, 'gros')).length, 4, 'gros intact');
+    const tooDeep = await postDelete('profond');
+    assert.equal(tooDeep.status, 400);
+    assert.equal(tooDeep.data?.error, 'Dossier trop profond à supprimer.');
+    assert.ok(fs.existsSync(path.join(leaDir, 'profond/a/b/c/prof.png')));
+    const petit = await postDelete('petit');
+    assert.equal(petit.status, 200);
+    assert.deepEqual(petit.data, { ok: true, deletedFiles: 2, deletedFolders: 1 });
+    assert.ok(!fs.existsSync(path.join(leaDir, 'petit')));
+  } finally {
+    await harness.close();
+  }
+});
+
+test('atelier 0.29.0 : markup boutons .folder-delete, modales dediees, CSS 44 px et app.js', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const leaDir = path.join(harness.atelierRoot, 'lea');
+    fs.mkdirSync(path.join(leaDir, 'exposes', 'abeilles'), { recursive: true });
+    fs.writeFileSync(path.join(leaDir, 'exposes', 'abeilles', 'fleur.png'), 'x');
+    const hostile = 'hostile <b>&"x"';
+    fs.mkdirSync(path.join(leaDir, hostile), { recursive: true });
+    fs.writeFileSync(path.join(leaDir, hostile, 'evil.png'), 'x');
+    const hostileEsc = hostile
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const page = await lea.get('/app/files');
+    assert.equal(page.status, 200);
+    assert.equal(page.headers.get('content-security-policy'), CSP, 'CSP inchangee');
+    assert.ok(
+      page.text.includes(
+        'class="folder-delete" data-path="exposes" aria-label="Supprimer le dossier exposes" title="Supprimer le dossier exposes"',
+      ),
+      'bouton suppression dossier galerie',
+    );
+    assert.ok(
+      page.text.includes(
+        `class="folder-delete" data-path="${hostileEsc}" aria-label="Supprimer le dossier ${hostileEsc}" title="Supprimer le dossier ${hostileEsc}"`,
+      ),
+      'bouton suppression dossier galerie echappe',
+    );
+    assert.ok(
+      page.text.includes(
+        '<div id="gallery-folder-delete-dialog" class="modal" role="dialog" aria-modal="true" aria-labelledby="gallery-folder-delete-title" aria-describedby="gallery-folder-delete-text" hidden>',
+      ),
+    );
+    assert.ok(
+      page.text.includes('<h3 id="gallery-folder-delete-title">Supprimer le dossier ?</h3>'),
+    );
+    assert.ok(page.text.includes('id="gallery-folder-delete-backdrop" class="modal-backdrop"'));
+    assert.ok(page.text.includes('id="gallery-folder-delete-text" class="muted modal-text"'));
+    assert.ok(
+      page.text.includes('id="gallery-folder-delete-cancel" class="ghost">Annuler</button>'),
+    );
+    assert.ok(
+      page.text.includes('id="gallery-folder-delete-confirm" class="danger">Supprimer</button>'),
+    );
+    assert.ok(
+      page.text.indexOf('id="gallery-folder-delete-dialog"') <
+        page.text.indexOf('<script src="/static/app.js" defer></script>'),
+      'modale avant app.js',
+    );
+    assert.ok(!/<script(?![^>]*\bsrc=)[^>]*>/i.test(page.text), 'aucun script inline');
+
+    const adminPage = await admin.get('/admin/files');
+    assert.equal(adminPage.status, 200);
+    assert.ok(
+      adminPage.text.includes(
+        'class="folder-delete" data-account="lea" data-path="exposes" aria-label="Supprimer le dossier exposes" title="Supprimer le dossier exposes"',
+      ),
+      'bouton suppression dossier admin',
+    );
+    assert.ok(
+      adminPage.text.includes(
+        `class="folder-delete" data-account="lea" data-path="${hostileEsc}" aria-label="Supprimer le dossier ${hostileEsc}" title="Supprimer le dossier ${hostileEsc}"`,
+      ),
+    );
+    assert.ok(
+      adminPage.text.includes(
+        '<div id="admin-files-folder-delete-dialog" class="modal" role="dialog" aria-modal="true" aria-labelledby="admin-files-folder-delete-title" aria-describedby="admin-files-folder-delete-text" hidden>',
+      ),
+    );
+    assert.ok(
+      adminPage.text.includes(
+        '<h3 id="admin-files-folder-delete-title">Supprimer le dossier ?</h3>',
+      ),
+    );
+    assert.ok(
+      adminPage.text.includes('id="admin-files-folder-delete-cancel" class="ghost">Annuler</button>'),
+    );
+    assert.ok(
+      adminPage.text.includes(
+        'id="admin-files-folder-delete-confirm" class="danger">Supprimer</button>',
+      ),
+    );
+
+    const css = fs.readFileSync(
+      path.join(PORTAL_STATIC_DIR, 'app.css'),
+      'utf8',
+    );
+    assert.match(css, /\.folder-delete\s*\{[\s\S]*?min-height:\s*40px/);
+    assert.match(css, /\.folder-delete:focus-visible\s*\{[\s\S]*?outline:\s*2px solid var\(--accent\)/);
+    assert.match(
+      css,
+      /@media \(max-width: 859px\)[\s\S]*?\.folder-open,\s*\n\s*\.folder-delete,\s*\n\s*\.folder-crumb,[\s\S]*?min-height: 44px;/,
+    );
+    const appSource = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'app.js'), 'utf8');
+    assert.ok(!appSource.includes('innerHTML'), 'aucun innerHTML dans app.js');
+    assert.match(appSource, /'\/api\/me\/folders\/delete'/);
+    assert.match(appSource, /'\/api\/admin\/folders\/delete'/);
+    assert.match(appSource, /function folderDeleteMessage\(path, count\)/);
+    assert.match(appSource, /function createFolderDeleteDialog\(cfg\)/);
+    assert.ok(appSource.includes('Dossier supprimé.'));
+    assert.ok(appSource.includes('Le dossier et tout son contenu seront supprimés définitivement.'));
+  } finally {
+    await harness.close();
+  }
+});
+
+test('atelier 0.29.0 (VM initGallery) : suppression de dossier confirmee, rechargement, focus, erreurs et echappement', async () => {
+  const fixture = buildGalleryFixture();
+  const hostile = 'hostile <b>&"q"';
+  let folders = ['a', 'a/b', 'exposes', 'exposes/abeilles', 'vide', hostile];
+  let files = [
+    { name: 'a/img.png', size: 10, modified: '2026-01-02T00:00:00.000Z', type: 'image/png' },
+    { name: 'exposes/abeilles/fleur.png', size: 20, modified: '2026-01-03T00:00:00.000Z', type: 'image/png' },
+    { name: 'exposes/note.png', size: 30, modified: '2026-01-04T00:00:00.000Z', type: 'image/png' },
+    { name: `${hostile}/evil.png`, size: 40, modified: '2026-01-05T00:00:00.000Z', type: 'image/png' },
+    { name: 'racine.png', size: 50, modified: '2026-01-06T00:00:00.000Z', type: 'image/png' },
+    { name: 'notes.html', size: 60, modified: '2026-01-07T00:00:00.000Z', type: 'text/html' },
+  ];
+  const fetchCalls = [];
+  let folderDeleteImpl = null;
+  const windowMock = { location: { href: '' } };
+  const context = vm.createContext({
+    document: fixture.doc,
+    window: windowMock,
+    fetch(url, options) {
+      fetchCalls.push({ url, options });
+      if (url === '/api/me/files') {
+        return Promise.resolve({
+          status: 200,
+          ok: true,
+          json: () => Promise.resolve({ files: files.slice(), folders: folders.slice() }),
+        });
+      }
+      if (url === '/api/me/folders/delete') return folderDeleteImpl(url, options);
+      return Promise.reject(new Error('fetch inattendu: ' + url));
+    },
+    formatSize: (bytes) => (typeof bytes === 'number' ? bytes + ' o' : ''),
+    formatDate: () => 'date',
+    iconFor: () => '📄',
+    isRasterName: (name) => /\.(png|jpe?g|webp|gif)$/i.test(name),
+    isRasterFile: () => false,
+  });
+  vm.runInContext(
+    `${vmAppSource()}\nthis.__gallery = { initGallery, folderDeleteMessage };`,
+    context,
+  );
+  context.__gallery.initGallery();
+  await flushPromises();
+
+  const message0 = context.__gallery.folderDeleteMessage('x', 0);
+  assert.ok(message0.includes('Dossier : x'));
+  assert.ok(!message0.includes('fichier'));
+  assert.ok(message0.includes('Le dossier et tout son contenu seront supprimés définitivement.'));
+  assert.ok(context.__gallery.folderDeleteMessage('x', 1).includes('1 fichier listé sous ce dossier.'));
+  assert.ok(
+    context.__gallery.folderDeleteMessage('x', 3).includes('3 fichiers listés sous ce dossier.'),
+  );
+
+  function folderLi(pathValue) {
+    return fixture.foldersEl.children.find((li) => li.getAttribute('data-path') === pathValue) || null;
+  }
+  function openBtn(pathValue) {
+    return folderLi(pathValue).children[0];
+  }
+  function delBtn(pathValue) {
+    return folderLi(pathValue).children[1];
+  }
+  function card(name) {
+    return fixture.listEl.children.find((c) => c.getAttribute('data-name') === name) || null;
+  }
+  function boxOf(cardEl) {
+    let found = null;
+    (function walk(node) {
+      node.children.forEach((child) => {
+        if (!found && String(child.className || '').split(/\s+/).includes('file-select')) found = child;
+        walk(child);
+      });
+    })(cardEl);
+    return found;
+  }
+  const folderDeleteCalls = () => fetchCalls.filter((c) => c.url === '/api/me/folders/delete');
+  function metaOf(cardEl) {
+    const metas = [];
+    (function walk(node) {
+      node.children.forEach((child) => {
+        if (String(child.className || '').split(/\s+/).includes('file-meta')) metas.push(child);
+        walk(child);
+      });
+    })(cardEl);
+    return metas;
+  }
+  for (const cardEl of fixture.listEl.children) {
+    const metas = metaOf(cardEl);
+    assert.equal(metas.length, 1, 'un seul .file-meta par carte fichier');
+  }
+  assert.equal(metaOf(card('notes.html'))[0].textContent, '60 o · date');
+
+  // Ouvre la modale sans ouvrir le dossier, focus initial sur Annuler, inert.
+  const exposesDel = delBtn('exposes');
+  assert.equal(exposesDel.className, 'folder-delete');
+  assert.equal(exposesDel.getAttribute('aria-label'), 'Supprimer le dossier exposes');
+  assert.equal(exposesDel.getAttribute('title'), 'Supprimer le dossier exposes');
+  let stopCalled = false;
+  clickNode(exposesDel, {
+    stopPropagation() {
+      stopCalled = true;
+    },
+  });
+  assert.equal(stopCalled, true, 'stopPropagation sur le bouton');
+  assert.equal(fixture.folderDialog.hidden, false);
+  assert.equal(fixture.breadcrumbEl.hidden, true, 'le dossier ne s ouvre pas');
+  assert.ok(fixture.folderText.textContent.includes('exposes'));
+  assert.ok(fixture.folderText.textContent.includes('2 fichiers listés sous ce dossier.'));
+  assert.ok(
+    fixture.folderText.textContent.includes(
+      'Le dossier et tout son contenu seront supprimés définitivement.',
+    ),
+  );
+  assert.equal(fixture.doc.activeElement, fixture.folderCancel, 'focus initial Annuler');
+  assert.notEqual(fixture.gallery.getAttribute('inert'), null, 'arriere-plan inert');
+  assert.equal(folderDeleteCalls().length, 0, 'aucune requete avant confirmation');
+
+  // Annuler : ferme, focus rendu au declencheur, aucune requete.
+  clickNode(fixture.folderCancel);
+  assert.equal(fixture.folderDialog.hidden, true);
+  assert.equal(fixture.gallery.getAttribute('inert'), null);
+  assert.equal(fixture.doc.activeElement, exposesDel, 'focus rendu au declencheur');
+  assert.equal(folderDeleteCalls().length, 0);
+
+  // Echap et backdrop ferment sans envoyer.
+  clickNode(delBtn('exposes'));
+  assert.equal(fixture.folderDialog.hidden, false);
+  fixture.fireKeydown('Escape');
+  assert.equal(fixture.folderDialog.hidden, true);
+  assert.equal(folderDeleteCalls().length, 0);
+  clickNode(delBtn('exposes'));
+  clickNode(fixture.folderBackdrop);
+  assert.equal(fixture.folderDialog.hidden, true);
+  assert.equal(folderDeleteCalls().length, 0);
+
+  // Selection courante puis confirmation : POST JSON + CSRF, rechargement,
+  // statut, selection rafraichie, focus sur le bouton suivant.
+  const notesBox = boxOf(card('notes.html'));
+  notesBox.checked = true;
+  changeNode(notesBox);
+  assert.equal(fixture.selectedCount.textContent, '1 sélectionné');
+  clickNode(delBtn('exposes'));
+  folderDeleteImpl = (url, options) => {
+    files = files.filter((f) => !f.name.startsWith('exposes/'));
+    folders = folders.filter((f) => f !== 'exposes' && !f.startsWith('exposes/'));
+    return Promise.resolve({
+      status: 200,
+      ok: true,
+      json: () => Promise.resolve({ ok: true, deletedFiles: 2, deletedFolders: 2 }),
+    });
+  };
+  clickNode(fixture.folderConfirm);
+  await flushPromises();
+  const call = folderDeleteCalls()[0];
+  assert.ok(call, 'requete de suppression envoyee');
+  assert.equal(call.options.method, 'POST');
+  assert.equal(call.options.credentials, 'same-origin');
+  assert.equal(call.options.headers['X-CSRF-Token'], 'csrf-test');
+  assert.equal(call.options.headers['Content-Type'], 'application/json');
+  assert.equal(call.options.headers.Accept, 'application/json');
+  assert.deepEqual(JSON.parse(call.options.body), { path: 'exposes' });
+  assert.equal(fixture.folderDialog.hidden, true);
+  assert.equal(fixture.actionStatus.textContent, 'Dossier supprimé.');
+  assert.equal(fixture.errorEl.textContent, '');
+  assert.equal(fixture.selectedCount.textContent, '0 sélectionné', 'selection rafraichie');
+  assert.equal(fixture.breadcrumbEl.hidden, true, 'reste a la racine');
+  assert.equal(folderLi('exposes'), null);
+  assert.ok(folderLi('a'));
+  assert.ok(folderLi('vide'));
+  assert.ok(!fixture.listEl.children.some((c) => c.getAttribute('data-name').startsWith('exposes/')));
+  assert.ok(card('notes.html'));
+  assert.ok(card('racine.png'));
+  assert.equal(
+    fixture.doc.activeElement,
+    openBtn(hostile),
+    'focus sur le dossier suivant apres rechargement',
+  );
+
+  // Chemin hostile : texte en textContent, aucune balise interpretee.
+  clickNode(delBtn(hostile));
+  assert.equal(fixture.folderDialog.hidden, false);
+  assert.ok(fixture.folderText.textContent.includes(hostile));
+  assert.ok(fixture.folderText.textContent.includes('1 fichier listé sous ce dossier.'));
+  assert.equal(fixture.folderText.children.length, 0, 'chemin hostile non interprete');
+  fixture.fireKeydown('Escape');
+
+  // Erreur HTTP : message dans #gallery-error, dossier conserve, focus rendu.
+  folderDeleteImpl = () =>
+    Promise.resolve({
+      status: 400,
+      ok: false,
+      json: () => Promise.resolve({ ok: false, error: 'Dossier refuse.' }),
+    });
+  clickNode(delBtn('a'));
+  clickNode(fixture.folderConfirm);
+  await flushPromises();
+  assert.equal(fixture.folderDialog.hidden, true);
+  assert.equal(fixture.errorEl.textContent, 'Suppression impossible. Dossier refuse.');
+  assert.ok(folderLi('a'), 'dossier intact apres erreur');
+  assert.equal(fixture.doc.activeElement, delBtn('a'), 'focus rendu apres erreur');
+
+  // Erreur reseau : meme chemin d'erreur.
+  folderDeleteImpl = () => Promise.reject(new Error('reseau'));
+  clickNode(delBtn('a'));
+  clickNode(fixture.folderConfirm);
+  await flushPromises();
+  assert.equal(fixture.errorEl.textContent, 'Suppression impossible. reseau');
+
+  // 401 : redirection /login, aucune erreur affichee.
+  fixture.errorEl.textContent = '';
+  windowMock.location.href = '';
+  folderDeleteImpl = () =>
+    Promise.resolve({ status: 401, ok: false, json: () => Promise.resolve({}) });
+  clickNode(delBtn('a'));
+  clickNode(fixture.folderConfirm);
+  await flushPromises();
+  assert.equal(windowMock.location.href, '/login');
+  assert.equal(fixture.folderDialog.hidden, true);
+  assert.equal(fixture.errorEl.textContent, '');
+  assert.ok(folderLi('a'));
+});
+
+test('atelier 0.29.0 (VM initAdminFiles) : suppression de dossier par compte, DOM retire, selection isolee, focus et etats vides', async () => {
+  const fixture = buildAdminFixture(false);
+  const hostile = 'hostile <b>&"q"';
+  fixture.addAccount(
+    'lea',
+    [
+      { name: 'dossier/a.png', size: 10, modified: '2026-01-01T00:00:00.000Z' },
+      { name: 'dossier/sous/b.png', size: 20, modified: '2026-01-02T00:00:00.000Z' },
+      { name: 'racine.png', size: 30, modified: '2026-01-03T00:00:00.000Z' },
+      { name: 'autre/c.png', size: 40, modified: '2026-01-04T00:00:00.000Z' },
+      { name: `${hostile}/evil.png`, size: 50, modified: '2026-01-05T00:00:00.000Z' },
+    ],
+    ['dossier', 'dossier/sous', 'autre', 'vide', hostile],
+  );
+  fixture.addAccount(
+    'tom',
+    [
+      { name: 'dossier/t.png', size: 60, modified: '2026-01-06T00:00:00.000Z' },
+      { name: 'autre/u.png', size: 70, modified: '2026-01-07T00:00:00.000Z' },
+    ],
+    ['dossier', 'autre'],
+  );
+  fixture.addAccount(
+    'zoe',
+    [{ name: 'seul/x.png', size: 80, modified: '2026-01-08T00:00:00.000Z' }],
+    ['seul'],
+  );
+  const fetchCalls = [];
+  let folderDeleteImpl = null;
+  const windowMock = { location: { href: '' } };
+  const context = vm.createContext({
+    document: fixture.doc,
+    window: windowMock,
+    fetch(url, options) {
+      fetchCalls.push({ url, options });
+      if (url === '/api/admin/folders/delete') return folderDeleteImpl(url, options);
+      return Promise.reject(new Error('fetch inattendu: ' + url));
+    },
+    formatSize: (bytes) => (typeof bytes === 'number' ? bytes + ' o' : ''),
+    formatDate: () => 'date',
+    iconFor: () => '📄',
+    isRasterName: () => false,
+    isRasterFile: () => false,
+  });
+  vm.runInContext(`${vmAppSource()}\nthis.__admin = { initAdminFiles };`, context);
+  context.__admin.initAdminFiles();
+  await flushPromises();
+
+  const lea = fixture.sections.lea;
+  const tom = fixture.sections.tom;
+  const zoe = fixture.sections.zoe;
+  const folderDeleteCalls = () => fetchCalls.filter((c) => c.url === '/api/admin/folders/delete');
+
+  // Selection multi-comptes : lea racine + tom dans dossier (vue independante).
+  lea.items['racine.png'].box.checked = true;
+  changeNode(lea.items['racine.png'].box);
+  clickNode(tom.folderItems.dossier.btn);
+  assert.equal(tom.breadcrumb.hidden, false);
+  tom.items['dossier/t.png'].box.checked = true;
+  changeNode(tom.items['dossier/t.png'].box);
+  assert.equal(fixture.selectedCount.textContent, '2 sélectionnés');
+
+  // Modale admin : stopPropagation, pas d'ouverture du dossier, focus Annuler.
+  let stopCalled = false;
+  clickNode(lea.folderItems.dossier.del, {
+    stopPropagation() {
+      stopCalled = true;
+    },
+  });
+  assert.equal(stopCalled, true);
+  assert.equal(fixture.folderDialog.hidden, false);
+  assert.equal(lea.breadcrumb.hidden, true, 'le dossier lea ne s ouvre pas');
+  assert.ok(fixture.folderText.textContent.includes('dossier'));
+  assert.ok(fixture.folderText.textContent.includes('2 fichiers listés sous ce dossier.'));
+  assert.equal(fixture.doc.activeElement, fixture.folderCancel);
+  assert.equal(folderDeleteCalls().length, 0);
+
+  // Annuler, Echap, backdrop : rien envoye, focus rendu.
+  clickNode(fixture.folderCancel);
+  assert.equal(fixture.folderDialog.hidden, true);
+  assert.equal(fixture.doc.activeElement, lea.folderItems.dossier.del);
+  clickNode(lea.folderItems.dossier.del);
+  fixture.fireKeydown('Escape');
+  assert.equal(fixture.folderDialog.hidden, true);
+  clickNode(lea.folderItems.dossier.del);
+  clickNode(fixture.folderBackdrop);
+  assert.equal(fixture.folderDialog.hidden, true);
+  assert.equal(folderDeleteCalls().length, 0);
+
+  // Chemin hostile non interprete.
+  clickNode(lea.folderItems[hostile].del);
+  assert.equal(fixture.folderDialog.hidden, false);
+  assert.ok(fixture.folderText.textContent.includes(hostile));
+  assert.ok(fixture.folderText.textContent.includes('1 fichier listé sous ce dossier.'));
+  assert.equal(fixture.folderText.children.length, 0);
+  fixture.fireKeydown('Escape');
+
+  // Confirmation : POST {account, path} + CSRF, DOM du compte retire, tom
+  // isole, compteurs et selection de lea conservee pour les fichiers restants.
+  clickNode(lea.folderItems.dossier.del);
+  folderDeleteImpl = () =>
+    Promise.resolve({
+      status: 200,
+      ok: true,
+      json: () => Promise.resolve({ ok: true, deletedFiles: 2, deletedFolders: 2 }),
+    });
+  clickNode(fixture.folderConfirm);
+  await flushPromises();
+  const call = folderDeleteCalls()[0];
+  assert.ok(call);
+  assert.equal(call.options.method, 'POST');
+  assert.equal(call.options.credentials, 'same-origin');
+  assert.equal(call.options.headers['X-CSRF-Token'], 'csrf-test');
+  assert.equal(call.options.headers['Content-Type'], 'application/json');
+  assert.equal(call.options.headers.Accept, 'application/json');
+  assert.deepEqual(JSON.parse(call.options.body), { account: 'lea', path: 'dossier' });
+  assert.equal(fixture.folderDialog.hidden, true);
+  assert.equal(fixture.actionStatus.textContent, 'Dossier supprimé.');
+  assert.equal(fixture.errorEl.textContent, '');
+  assert.equal(lea.folderItems.dossier.li.parentNode, null);
+  assert.equal(lea.folderItems['dossier/sous'].li.parentNode, null);
+  assert.equal(lea.items['dossier/a.png'].li.parentNode, null);
+  assert.equal(lea.items['dossier/sous/b.png'].li.parentNode, null);
+  assert.ok(lea.items['racine.png'].li.parentNode);
+  assert.ok(lea.folderItems.autre.li.parentNode);
+  assert.ok(lea.folderItems.vide.li.parentNode);
+  assert.ok(tom.folderItems.dossier.li.parentNode, 'tom dossier intact');
+  assert.ok(tom.items['dossier/t.png'].li.parentNode, 'tom fichier intact');
+  assert.equal(tom.breadcrumb.hidden, false, 'tom reste dans dossier');
+  assert.equal(lea.folderItems.autre.countEl.textContent, '1 fichier');
+  assert.equal(fixture.selectedCount.textContent, '2 sélectionnés', 'selection non concernee conservee');
+  assert.equal(lea.items['racine.png'].box.checked, true);
+  assert.equal(tom.items['dossier/t.png'].box.checked, true);
+  assert.equal(
+    fixture.doc.activeElement,
+    lea.folderItems.autre.btn,
+    'focus sur le dossier suivant du compte',
+  );
+
+  // Erreur HTTP : message dans #admin-files-error, DOM intact, focus rendu.
+  folderDeleteImpl = () =>
+    Promise.resolve({
+      status: 400,
+      ok: false,
+      json: () => Promise.resolve({ ok: false, error: 'Dossier refuse.' }),
+    });
+  clickNode(lea.folderItems.autre.del);
+  clickNode(fixture.folderConfirm);
+  await flushPromises();
+  assert.equal(fixture.folderDialog.hidden, true);
+  assert.equal(fixture.errorEl.textContent, 'Suppression impossible. Dossier refuse.');
+  assert.ok(lea.folderItems.autre.li.parentNode);
+  assert.equal(fixture.doc.activeElement, lea.folderItems.autre.del);
+
+  // 401 : redirection /login, ni erreur ni suppression DOM.
+  fixture.errorEl.textContent = '';
+  windowMock.location.href = '';
+  folderDeleteImpl = () =>
+    Promise.resolve({ status: 401, ok: false, json: () => Promise.resolve({}) });
+  clickNode(lea.folderItems.vide.del);
+  clickNode(fixture.folderConfirm);
+  await flushPromises();
+  assert.equal(windowMock.location.href, '/login');
+  assert.equal(fixture.folderDialog.hidden, true);
+  assert.equal(fixture.errorEl.textContent, '');
+  assert.ok(lea.folderItems.vide.li.parentNode);
+
+  // Etat vide apres suppression du seul dossier de zoe, focus de repli.
+  folderDeleteImpl = () =>
+    Promise.resolve({
+      status: 200,
+      ok: true,
+      json: () => Promise.resolve({ ok: true, deletedFiles: 1, deletedFolders: 1 }),
+    });
+  assert.equal(zoe.emptyNone.hidden, true);
+  clickNode(zoe.folderItems.seul.del);
+  clickNode(fixture.folderConfirm);
+  await flushPromises();
+  assert.equal(zoe.folderItems.seul.li.parentNode, null);
+  assert.equal(zoe.items['seul/x.png'].li.parentNode, null);
+  assert.equal(zoe.emptyNone.hidden, false, 'etat vide affiche');
+  assert.equal(fixture.doc.activeElement, fixture.selectAll, 'focus de repli');
 });

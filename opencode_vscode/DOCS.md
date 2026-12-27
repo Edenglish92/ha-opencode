@@ -173,11 +173,11 @@ hits `/api/admin/files/delete` (`:7373-7392`, `GET` falls back to
 pages (ADR-0096): `listAccountFiles` returns `{files, folders}` with sorted
 real folder paths of 1–4 segments including empty folders, hidden/symlink
 excluded, a 4-segment folder listed but not traversed, capped by
-`MAX_LISTED_FOLDERS = 200` (`family-portal.mjs:107,1889-1938,4147-4257`);
+`MAX_LISTED_FOLDERS = 200` (`family-portal.mjs:107,1896-1941,4466-4576`);
 `GET /api/me/files` and `/api/admin/files/<compte>` expose `folders`
-(`:4532-4542,4609-4632`), `renderFilesPage`/`renderAdminFilesPage` render
+(`:4851-4861,4928-4968`), `renderFilesPage`/`renderAdminFilesPage` render
 escaped `li.folder > button.folder-open[data-path]` lists and breadcrumbs
-(`:1940-2019,2181-2276`); recursively counted folder counters list only
+(`:1948-2038,2200-2306`); recursively counted folder counters list only
 `N fichier(s)` (no misleading “Dossier vide”), and nested admin `li.file` rows
 start `hidden` so the initial server markup shows only root files. The client
 keeps a per-view in-memory current path,
@@ -186,11 +186,46 @@ current view, limits selection to visible files, clears selection on folder
 navigation (per account on admin; Type/Sort clears all selection as before),
 shows `Aucun fichier listé dans ce dossier.` for an empty view and bounds the
 viewer to current files
-(`opencode_vscode/family-portal/app.js:467-627,1112-1771,1773-2337`) with
-44 px mobile targets and focus outlines (`opencode_vscode/family-portal/app.css:1879-1994,2780-2827`).
-Tests `scripts/test-family-portal.mjs:18603-19269`; the atelier default turn
+(`opencode_vscode/family-portal/app.js:467-629,1266-2032,2034-2806`) with
+44 px mobile targets and focus outlines (`opencode_vscode/family-portal/app.css:1890-2019,2787-2865`).
+Tests `scripts/test-family-portal.mjs:18647-19313`; the atelier default turn
 timeout rises to `DEFAULT_TASK_TIMEOUT_MS = 900000` ms with client
-`AWAITING_MAX_MS = 960000` (`family-portal.mjs:36`, `app.js:2426`).
+`AWAITING_MAX_MS = 960000` (`family-portal.mjs:36`, `app.js:2426`). The 0.29.0
+addition adds confirmed recursive folder deletion (ADR-0097):
+`POST /api/me/folders/delete` (`{path}`, `handleMeFoldersDelete`,
+`family-portal.mjs:5135-5161`) and `POST /api/admin/folders/delete`
+(`{account, path}`, `handleAdminFoldersDelete`, `:5166-5205`), routed after the
+file-delete routes (`:7776-7783,7910-7917`); `isValidFolderPath` (`:3854-3864`)
+accepts 1–4 valid segments without a final extension and refuses any
+`upload-*` segment at any level. `deleteAccountFolder` (`:4265-4361`) opens the
+target by descriptor and runs a
+complete preflight (`scanFolderForDeletion`, `:4107-4203`) before deleting
+anything: bounded `opendirSync`/`readSync`, one `lstat` per entry, descriptor
+reopen with `O_DIRECTORY|O_NOFOLLOW` and `fstat`/`readlink`, refuses symlinks,
+unexpected types, hidden or `upload-*` names at any level, more than
+`MAX_FOLDER_DELETE_ENTRIES = 2000` entries (`Dossier trop volumineux à
+supprimer.`) or deeper than `MAX_FOLDER_DELETE_DEPTH = 16` segments (`Dossier
+trop profond à supprimer.`) with nothing deleted (`:111-112`, options
+`:3093-3099`), then deletes post-order (`executeFolderDeletion`, `:4210-4257`)
+and returns `{ok:true, deletedFiles, deletedFolders}`; `auth.log` records
+`folder_delete` / `admin_folder_delete` without path or content. Server folder
+items add `button.folder-delete[data-path][data-account]` with trash icon,
+`aria-label`/`title` `Supprimer le dossier <chemin>` (`renderFolderItem`,
+`family-portal.mjs:1930-1941`); `renderGallery` creates a single `.file-meta`
+per card (`app.js:793`). Dedicated modals `#gallery-folder-delete-dialog`
+and `#admin-files-folder-delete-dialog` (`:2006-2016,2293-2303`) and the shared
+`createFolderDeleteDialog` / `folderDeleteMessage` (`app.js:524-533,984-1105`)
+confirm with the path, the recursive listed-file count when > 0 and
+« Le dossier et tout son contenu seront supprimés définitivement. »; `app.js`
+binds `.folder-delete` (`:535-600,2079-2102,2307-2315`), sends `POST` JSON with
+`X-CSRF-Token`, shows errors in `#gallery-error`/`#admin-files-error`, sets
+`Dossier supprimé.` in the action status, reloads/reconciles the view
+(gallery stays in the parent folder; admin removes the folder and prefix
+files for that account, updates counters/empty states and selection) and moves
+focus (`:1572-1576,1698-1735,1895-1955,2217-2315,2616-2692`); CSS adds
+`.folder` (`1890-1896`), `.folder-delete` with focus-visible and 44 px mobile
+targets (`app.css:1923-1945,2815,2844`); tests
+`scripts/test-family-portal.mjs:19319-20188` (suite 163 tests).
 
 ## Hardening
 
@@ -645,42 +680,61 @@ at most 65 536 bytes,
 validates it with `jq` before Node and consumes it before the Node call: a
 `jq` refusal leaves the request in place, while once validated a Node
 execution refusal (existing target, non-empty folder, symlink, extension…)
-also consumes it (`opencode_vscode/atelier-files.sh:10-14,171-185,210-217`).
+also consumes it (`opencode_vscode/atelier-files.sh:10-14,183-230`).
 Accepted schemas (unknown fields refused): a single `mkdir`, `move`,
 `delete` or `rmdir` with relative paths of 1–4 segments, each
 `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` anchored strictly with `\A…\z` in `jq`
 (so a trailing newline is refused like Node), ≤ 240 characters, no hidden
-segment, no segment containing `..` and no final `upload-*`
-(`atelier-files.sh:71-90`, `atelier-files.mjs:93-158`), or a `batch` of 1 to
-50 simple operations (`{"type":"batch","ops":[…]}`, no nested batch) fully
-validated by `jq` before any execution and revalidated by Node
-(`atelier-files.sh:94-145,191-198`, `atelier-files.mjs:118-158`). A single
-invalid operation rejects the entire batch, a `jq` refusal leaves the request
-in place and nothing runs.
+segment, no segment containing `..` and no `upload-*` segment at any level
+(`atelier-files.sh:79-99`), or a `batch` of 1 to 50 simple operations
+(`{"type":"batch","ops":[…]}`, no nested batch) fully validated by `jq` before
+any execution and revalidated by Node (`atelier-files.sh:102-157,203-210`,
+`atelier-files.mjs:125-161,163-180`). `rmdir` accepts an optional strict boolean
+`recursive` (default `false`; unknown fields and non-boolean values refused,
+`atelier-files.sh:123-129`, `atelier-files.mjs:125-161`). Path validation
+(both `jq` and Node) refuses any `upload-*` segment at any level for every
+operation (`mkdir`, `move` source/target, `delete`, `rmdir`, `batch`); root
+`upload-*.ext` attachments stay valid in the account but are never touched by
+the agent. A single invalid operation rejects the entire batch, a `jq`
+refusal leaves the request in place and nothing runs.
 Node opens the session root and each intermediate folder by descriptor with
 `O_DIRECTORY|O_NOFOLLOW` and `/proc/self/fd` verification, acts on the final
 component only through `/proc/self/fd/<parentfd>/<base>` and closes all
-descriptors in `finally` (`atelier-files.mjs:253-509`): `mkdir` creates
-missing parents and refuses an existing final target; `move` checks the
-destination by `lstat` then renames with `renameSync` (race window assumed
-without `RENAME_NOREPLACE`: the portal does write and delete in this folder
-(`upload-*` attachments, deletions), but no concurrent writer can create a
-valid destination, `upload-*` names being refused as destination) and refuses
-an existing destination at that check, symlink, source =
+descriptors in `finally` (`atelier-files.mjs:275-671`): `mkdir` creates
+missing parents and refuses an existing final target (`:371-393`); `move`
+checks the destination by `lstat` then renames with `renameSync` (race window
+assumed without `RENAME_NOREPLACE`: the portal does write and delete in this
+folder (`upload-*` attachments, deletions), but no concurrent writer can
+create a valid destination, `upload-*` names being refused as destination)
+and refuses an existing destination at that check, symlink, source =
 destination, a folder moved into itself/descendant and an extension change
-(case-insensitive); `delete` removes one regular file only; `rmdir` removes
-one empty folder only, never recursively, never the account root, a symlink,
-hidden name or `upload-*` (`:349-509`). A simple operation prints the absolute
-affected path on one line; a batch runs every pre-validated operation in
-order, continues after an execution error and prints `OK <n> <absolute path>`
-or `ERR <n> <message>` per operation then
+(case-insensitive) (`:400-458`); `delete` removes one regular file only
+(`:460-485`). `rmdir` (`:609-671`) removes one empty folder only without
+`recursive` (or with `recursive:false`), never recursively, never the account
+root, a symlink, hidden name or `upload-*`; with `recursive:true` validation
+has already refused any `upload-*` segment and the operation runs a complete
+preflight before deleting anything (`scanFolderTree`, `:495-575`): bounded `opendirSync`/`readSync` and
+one `lstat` per entry, sub-folders reopened by descriptor
+(`O_DIRECTORY|O_NOFOLLOW`, `fstat`, `readlink`), refusing a symlink, an
+unexpected type, a hidden or `upload-*` name at any level, more than
+`MAX_FOLDER_DELETE_ENTRIES = 2000` entries or more than
+`MAX_FOLDER_DELETE_DEPTH = 16` segments (`:73-74`), with nothing deleted; then
+it deletes post-order (`deleteFolderTree`, `:580-607`: `unlink` of files and
+`rmdir` of sub-folders through `/proc/self/fd/<dirfd>/<name>`) before removing
+the target through `/proc/self/fd/<parentfd>/<base>`. A simple operation
+prints the absolute affected path on one line; a batch runs every
+pre-validated operation in order, continues after an execution error and
+prints `OK <n> <absolute path>` or `ERR <n> <message>` per operation then
 `BATCH: <ok> ok, <erreurs> erreur(s)`, exiting 0 only if all succeed
-(`:520-563`); `executeRequest` snapshots `/proc/self/fd` before the batch,
+(`:682-725`); `executeRequest` snapshots `/proc/self/fd` before the batch,
 after each operation and at the end, failing explicitly if the descriptor
-count grows (`countOpenFds`, `:237-243`). Errors carry the `[atelier-files]`
-prefix (`atelier-files.sh:149-152,217-219`). The agent `atelier` runs with
+count grows (`countOpenFds`, `:259-265`), so a batch containing recursive
+`rmdir` also covers descriptor leaks. Errors carry the `[atelier-files]`
+prefix (`atelier-files.sh:161-164,230-232`). The agent `atelier` runs with
 `steps: 90` (`opencode_vscode/config/atelier-agent.json:4`, ADR-0096) with the
-`batch` schema and grouping advice in its prompt (`:191`).
+`batch` and recursive `rmdir` schemas, examples and explicit-request warning
+in its prompt (`:191`, ADR-0097); `scripts/check-writer-agents.sh:1504-1531`
+asserts the new substrings.
 
 ## Security
 

@@ -1,5 +1,87 @@
 # Changelog
 
+## 0.29.0
+
+- **Family portal: confirmed recursive folder deletion in `Ma galerie` and
+  `Fichiers des comptes` (ADR-0097)**: new routes
+  `POST /api/me/folders/delete` (`{path}`) and
+  `POST /api/admin/folders/delete` (`{account, path}`) reuse the file-deletion
+  controls (`requireAuthApi`/admin guard, `MAX_API_BYTES`, Origin + CSRF,
+  405 on other methods) and expose 401/403/400/404 statuses
+  (`opencode_vscode/family-portal.mjs:111-112,3093-3099,3854-3864,4107-4361,5135-5205,7776-7783,7910-7917`).
+  `isValidFolderPath` validates 1–4 segments without a final-extension
+  requirement and refuses `upload-*`; `deleteAccountFolder` resolves the
+  target by descriptor, runs a complete preflight before deleting anything
+  (bounded `opendirSync`/`readSync`, one `lstat` per entry, descriptor reopen
+  with `O_DIRECTORY|O_NOFOLLOW`, `fstat`/`readlink`, all descriptors closed in
+  `finally`), refuses any symlink, unexpected file type, hidden or `upload-*`
+  name at any level, more than `MAX_FOLDER_DELETE_ENTRIES = 2000` entries or
+  more than `MAX_FOLDER_DELETE_DEPTH = 16` segments with nothing deleted
+  (`Dossier refuse (…)`, `Dossier trop volumineux à supprimer.`,
+  `Dossier trop profond à supprimer.`), then deletes post-order through
+  `/proc/self/fd` and returns `{ok:true, deletedFiles, deletedFolders}`
+  (target included in folders). `logAuth` adds `folder_delete` and
+  `admin_folder_delete` (`result: ok|error`, no path or content). Both pages
+  render a `.folder-delete` button with trash icon, `aria-label`/`title`
+  `Supprimer le dossier <chemin>`, `data-path` (and `data-account` admin)
+  (`family-portal.mjs:1930-1941`; client `opencode_vscode/family-portal/app.js:535-600`);
+  `renderGallery` creates a single `.file-meta` per card (`app.js:793`),
+  plus dedicated modals `#gallery-folder-delete-dialog` and
+  `#admin-files-folder-delete-dialog`
+  (`family-portal.mjs:2006-2016,2293-2303`) with `role="dialog"`,
+  `aria-modal`, `aria-labelledby`/`aria-describedby`, `inert` background, Tab
+  trap, Escape/backdrop/Cancel, initial focus on Cancel and focus restoration.
+  `folderDeleteMessage`/`createFolderDeleteDialog` (`app.js:524-533,984-1105`)
+  show the relative path, the recursive listed-file count when > 0 and
+  « Le dossier et tout son contenu seront supprimés définitivement. ».
+  Confirmation sends `POST` JSON with `X-CSRF-Token`/`Accept`; 401 redirects
+  to `/login`, HTTP/network errors go to `#gallery-error` /
+  `#admin-files-error`, success sets `Dossier supprimé.` in
+  `#gallery-action-status` / `#admin-files-action-status`, reloads the
+  gallery list in the current folder (or removes the account folder/files
+  from the admin DOM, updates counters/empty states and selection) and moves
+  focus to a neighbour folder, breadcrumb or select-all
+  (`app.js:1572-1576,1698-1735,1895-1955,2217-2315,2616-2692`). CSS adds
+  `.folder` inline layout (`opencode_vscode/family-portal/app.css:1890-1896`),
+  `.folder-delete` with focus-visible outline and 44 px mobile targets
+  (`:1923-1945,2815,2844`); no dependency, no external resource, CSP
+  unchanged, no `innerHTML`, no persistent state.
+- **Atelier: recursive `rmdir` with `recursive: true`, any-level `upload-*`
+  segment refused (ADR-0097)**: `opencode_vscode/atelier-files.sh:16-36,79-99,123-129`
+  and `opencode_vscode/atelier-files.mjs:73-74,102-123,125-161,495-671`
+  accept an optional strict boolean `recursive` on `rmdir` (default `false`;
+  unknown fields still refused; `--validate` parity) and both validators
+  refuse **any `upload-*` segment at any level** for every operation
+  (`mkdir`, `move` source/target, `delete`, `rmdir`, `batch`; root
+  `upload-*.ext` attachments stay valid in the account but are never touched
+  by the agent). `recursive:false` keeps the empty-folder-only behaviour;
+  `recursive:true` runs the same complete preflight
+  (`scanFolderTree :495-575`; bounded entry/depth caps 2000/16, symlink,
+  special type, hidden or `upload-*` name at any level — nothing deleted on
+  refusal) and deletes post-order (`deleteFolderTree :580-607`) through
+  `/proc/self/fd`, with the existing batch `/proc/self/fd` anti-leak check
+  covering recursive operations. The description and « Ranger, déplacer,
+  supprimer » prompt of `opencode_vscode/config/atelier-agent.json` document
+  the schema, examples, the all-level `upload-*` rule and warning
+  (“suppression définitive de tout le contenu ; uniquement sur demande
+  explicite de l'utilisateur ; jamais `upload-*` ni fichiers cachés”);
+  `steps: 90` and the four-wrapper shell allowlist are unchanged;
+  `scripts/check-writer-agents.sh:1504-1531` asserts the new substrings
+  (four shell allows at `:1534-1535`).
+- `scripts/test-atelier-files.sh` adds jq refusals and parity for `recursive`
+  and intermediate `upload-*` segments, real nested deletion, preflight
+  refusals (symlink/upload-*/hidden/parent `upload-*`, no partial deletion),
+  depth and 2001-entry caps and recursive batches
+  (`:193-196,223-232,254-255,332-353,533-611,695-740`).
+  `scripts/test-family-portal.mjs` adds six tests for member/admin routes,
+  protections and logs, caps, markup/CSS/JS, gallery VM (including a single
+  `.file-meta` per card) and admin VM (`:19319-20188`); **163 tests green**.
+- `opencode_vscode/DOCS.md`, `opencode_vscode_famille/DOCS.md` and
+  `opencode_vscode_famille/README.md` document folder deletion and recursive
+  `rmdir`; ADR-0097 added to `docs/adr/README.md`.
+- App version bumped to 0.29.0 in the three `config.yaml` files and
+  `integrations/opencode_assist/manifest.json`; the four CHANGELOG copies are
+  identical. ADR: 0097.
 ## 0.28.0
 
 - **Family portal: navigable folders in Ma galerie and Fichiers des comptes
@@ -78,7 +160,7 @@
   90 (`:4`, amended ADR-0058), `DEFAULT_TASK_TIMEOUT_MS` raised to 900000 ms
   (`family-portal.mjs:36`) and client `AWAITING_MAX_MS` to 960000
   (`app.js:2426`) so a 90-step turn is not cut at 10 min;
-  `scripts/check-writer-agents.sh:1386-1387,1504-1522` asserts `steps == 90`
+  `scripts/check-writer-agents.sh:1386-1387,1504-1531` asserts `steps == 90`
   and the batch prompt substrings. `scripts/test-atelier-files.sh` adds batch
   `jq` refusals/no execution, newline-segment parity, real ordered batch
   (with the internal `/proc/self/fd` check exercised), partial batch
