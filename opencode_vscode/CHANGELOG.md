@@ -1,5 +1,89 @@
 # Changelog
 
+## 0.34.0
+
+- **Family atelier: image routing Workers AI then Muse Image 2, explicit
+  best-quality to Muse, Muse caps 10/40/day (ADR: 0103)**:
+  `opencode_vscode/atelier-image.sh` and `atelier-image.mjs` implement the
+  routing in **family mode only** (`outDir` under `/data/atelier/<compte>`);
+  the main app mode (`/share/opencode/images`) keeps Workers AI, 20/day and
+  fail-closed, and refuses `quality: "best"` with a clear message
+  (`atelier-image.mjs:722-734`). The request schema gains an optional
+  `quality` field, sole admitted value `best`, mirrored strictly between `jq`
+  (`atelier-image.sh:93-103`) and Node (`atelier-image.mjs:117-120`);
+  unknown fields still refused, `prompt` 1–500 and `name` unchanged.
+  Family routing (`planRoute`, `:722-734`; `main`, `:800-836`):
+  `quality: "best"` → Muse direct without consuming the Workers AI quota;
+  otherwise Workers AI while the local daily quota remains, and fallback to
+  Muse when the local quota is reached or the provider answers HTTP 429
+  (`shouldFallbackToMuse`, `:718-720`); any other Workers AI failure (network,
+  HTTP 400, content refusal) fails with no Muse fallback. A non-`best` quota
+  fallback requires Workers AI configured (the configuration check runs before
+  Muse, `:816-822`), so with empty Cloudflare credentials only explicit
+  `quality: "best"` requests reach Muse. If Muse is required
+  and the key is missing or its cap reached, an explicit error is returned
+  (existing `[atelier-image]` stderr prefix, non-zero exit).
+  Muse call: `POST https://opencode.ai/inference/openai/v1/images/generations`
+  with `Authorization: Bearer <key>` built in memory, body
+  `{"model":"muse-image-2.0","prompt":…,"size":"1024x1024","output_format":"png"}`
+  (`buildMuseRequest`, `:534-554`), 30 s timeout, response ≤ 4 MiB
+  (`:556-616`); `data[0].b64_json` decoded, PNG signature and dimensions
+  ≤ 4096 px verified (`:640-667`), written `<name>.png` with the same helper
+  (exclusive `wx` creation, collision `-2`/`-3`, mode 644, delete on failure;
+  the atomic write concerns only the quota file) (`:514-532,762-782`); no
+  Chromium conversion for Muse. The Muse quota is incremented and persisted
+  right after the 2xx status, **before any body parsing** (`onPaid` callback
+  in `callMuse`/`generateMuse`, `:618-638,762-782`): even a 2xx with invalid
+  JSON or without image keeps the quota counted; a rejected PNG or write
+  failure keeps it counted and removes only the local file; a `writeQuota`
+  failure propagates and no image is written. Key: active OpenCode API key from
+  `opencode auth export` (`active === true`, `value.type === "key"`,
+  `integrationID` `opencode` or `opencode-go`, regex `^[A-Za-z0-9._-]+$`),
+  read with `spawnSync('/data/bin/opencode', ['auth', 'export'])` bounded
+  timeout/maxBuffer, only `PATH`/`HOME` in env, only when Muse is needed,
+  held in memory, never printed, env or `argv`; no new app option
+  (`extractActiveOpencodeKey`/`readOpencodeKey`/`requireMuseKey`, `:669-716`).
+  Muse quotas: daily UTC counters `museGlobal`/`museAccounts` in
+  `/data/portal/image-quota.json` (atomic write mode 600, backward compatible
+  with a file without Muse fields; `normalizeQuota` `:189-215`,
+  `assertMuseQuotaAvailable` `:244-254`, `incrementMuseQuota` `:263-270`),
+  **10/day per account and 40/day global**; explicit message at cap. The
+  quota file read-modify-write is not locked (ADR-0079 limit: two concurrent
+  accounts may lose an increment or slightly exceed the cap).
+- **Atelier prompt: generated images by default for created illustrations,
+  web images for real subjects (ADR: 0103; amends ADR-0085)**:
+  `opencode_vscode/config/atelier-agent.json` (`description` line 2, `system`
+  raw line 191) makes generated images the default answer for a created
+  illustration or photo, keeps web images for real or existing subjects
+  (place, person, object, work, news) and explicit requests, adds
+  `quality: "best"` for an explicit best-quality request, keeps icons,
+  schemas and charts SVG/`chart` (never a generated image, paid or free),
+  keeps description-only, refusal of sexual/violent/dangerous content and the
+  `read` re-read of the PNG, and requires warning the user clearly on a quota
+  failure (e.g. « quota quotidien d'images haute qualité atteint : 10 par jour
+  et par compte, réessayer demain ») without looping; `steps: 90` and the four
+  literal shell allows unchanged. Gate `scripts/check-writer-agents.sh:1394-1421`
+  updated accordingly.
+  Tests: `scripts/test-atelier-image.sh` adds `quality` parity (accepted /
+  refused, `:474-477`), the `quality` wrapper cases (`:290-292,302`), the
+  main-mode `quality` schema parity (`:501-502`), ordering checks (`await
+  onPaid()` compared before `JSON.parse` in `callMuse`; call → single
+  `incrementMuseQuota` → `writeQuota` → `decodePngBase64` in `generateMuse`;
+  Workers AI still writes before incrementing), and
+  unit checks for Muse constants, quotas 10/40, legacy quota compatibility,
+  routing (`best` → Muse, quota reached → Muse, non-quota error → no Muse,
+  main mode unchanged and `best` refused), Muse request URL/headers/body,
+  PNG signature/dimension checks, key parsing and `opencode auth export`
+  spawn bounds (argv/env captured as `spawnSeen` without the fake secret),
+  missing key fail-closed with targeted error messages checked not to echo
+  the fake secret, and unit output limited to `unite-ok` (no HTTP call is
+  made with the fake key) (`:583-739`). Documentation: `opencode_vscode_famille/DOCS.md`
+  (options, prompt description, Image generation section) and
+  `opencode_vscode/DOCS.md` (image agent and wrapper). ADR-0103 marks the
+  family atelier applied from 0.34.0, keeps the main app on ADR-0079/0081
+  until release 0.35 (same routing, explicit user decision: no daily Muse
+  spending cap for the main app).
+
 ## 0.33.0
 
 - **Atelier: named themes and visual direction in the agent prompt (ADR: 0101;
