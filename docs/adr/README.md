@@ -134,3 +134,4 @@ Four digits, assigned at creation, never reused. No file is deleted.
 | [0096](0096-portal-folders-and-atelier-batch.md) | Family portal: navigable folders; Atelier: `batch` file operations and 90-step budget | accepted | 2026-12-26 |
 | [0097](0097-portal-folder-delete.md) | Family portal: confirmed recursive folder deletion; Atelier: recursive `rmdir` (amends ADR-0094, ADR-0096) | accepted | 2026-12-26 |
 | [0098](0098-atelier-admin-usage-interactive.md) | Atelier admin: interactive 30-day usage chart and collapsible sections (amends ADR-0091) | accepted | 2026-12-27 |
+| [0099](0099-atelier-visual-review-grid.md) | Atelier: 8-axis visual review grid in the agent prompt | accepted | 2026-12-27 |

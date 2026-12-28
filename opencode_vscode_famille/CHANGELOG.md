@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.31.0
+
+- **Atelier: 8-axis visual review grid in the agent prompt (ADR-0099; amends
+  ADR-0078)**: `opencode_vscode/config/atelier-agent.json` gains a
+  `## Grille de relecture visuelle (8 axes)` section in its `system` prompt
+  (single JSON string, raw line 191; decoded prompt lines 102-112) placed
+  before `## Génération d'images (si demandée)`, and quality-flow step 6
+  « Relire » (decoded prompt line 30) now applies that grid instead of a
+  loose list: `6. **Relire** (seulement si `preview` a tourné) : ouvre les
+  PNG produits (chemins imprimés) et applique la grille des 8 axes
+  ci-dessous ; note pour chaque axe PASS, FAIL ou s.o., et la correction
+  localisée s'il y a FAIL.` The grid opens with the proof rule (« Un axe n'est
+  jugé que sur une preuve vue dans le PNG : pas de défaut supposé, pas de
+  correction de goût. ») and the eight axes: readability and contrast (body
+  text ≥ 4,5:1, large text and UI elements ≥ 3:1), hierarchy (title then the
+  single focal point), grid and alignment, overflows (no clipped text, no
+  covered image or label, no horizontal scrollbar), states and focus
+  (interactive HTML only; PPTX and document: not applicable — hover, visible
+  keyboard focus, active, disabled, loading, empty, error, any touch target
+  ≥ 40×40 px), motion (no animation under `prefers-reduced-motion`, never
+  `transition: all`, 150–250 ms micro-interactions), consistency (same colour
+  roles and type scale), export and print (stable margins, clean pagination);
+  it closes with « Un FAIL = une correction localisée, puis une nouvelle
+  demande et un nouvel aperçu ; recapture avant de déclarer PASS. » Nothing
+  else changes: `steps: 90` (`.steps == 90` unchanged), no permission added
+  (no `skill`, `subagent`, `playwright` or MCP allow; still only the four
+  shell wrappers), templates of ADR-0078 untouched. Gate:
+  `scripts/check-writer-agents.sh` asserts on the `atelier` `.system` the
+  section `## Grille de relecture visuelle`, its application at step 6
+  (`applique la grille des 8 axes ci-dessous`) and `40×40`
+  (`:1483-1488`). Docs: `opencode_vscode_famille/DOCS.md` states the grid at
+  the re-read step (`:892-898`), describes the new prompt section with its
+  8 axes (`:921-935`) and updates the assertion line ranges
+  (`:1483-1488`, `:1489-1509`, `:1510-1537`); `opencode_vscode/DOCS.md`
+  updates the shifted assertion range to `scripts/check-writer-agents.sh:1510-1537`
+  (`:736`, ADR-0097 paragraph).
+
 ## 0.30.0
 
 - **Family portal: `/admin` interactive 30-day usage chart and collapsible
