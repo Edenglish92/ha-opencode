@@ -136,3 +136,4 @@ Four digits, assigned at creation, never reused. No file is deleted.
 | [0098](0098-atelier-admin-usage-interactive.md) | Atelier admin: interactive 30-day usage chart and collapsible sections (amends ADR-0091) | accepted | 2026-12-27 |
 | [0099](0099-atelier-visual-review-grid.md) | Atelier: 8-axis visual review grid in the agent prompt | accepted | 2026-12-27 |
 | [0100](0100-portal-type-scale-and-targets.md) | Family portal: token type scale, 40 px base targets and `.file-meta` wrapping (amends ADR-0064, ADR-0066) | accepted | 2026-12-28 |
+| [0101](0101-atelier-named-themes-and-visual-direction.md) | Atelier: named themes and visual direction in the agent prompt (amends ADR-0053, ADR-0099) | accepted | 2026-12-28 |

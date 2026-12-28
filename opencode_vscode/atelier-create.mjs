@@ -29,6 +29,11 @@
  * Chromium) sont crees dans le dossier temporaire systeme puis supprimes.
  * Les chemins absolus produits sont ecrits sur stdout, un par ligne ; les
  * erreurs sur stderr avec un code de sortie 1.
+ *
+ * Modes de verification locaux, sans production de fichier : `--validate
+ * <demande.json>` revalide une demande ; `--themes` imprime la table THEMES en
+ * JSON sur stdout. Le wrapper appelle toujours le mode a quatre arguments :
+ * ces modes ne sont pas accessibles a l'agent.
  */
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { existsSync, rmSync } from 'node:fs';
@@ -41,6 +46,29 @@ const TYPES = ['pptx', 'chart', 'image', 'html', 'preview'];
 const SLIDE_LAYOUTS = ['title', 'section', 'bullets', 'two-columns', 'image', 'image-text', 'quote', 'table', 'chart'];
 const CHART_TYPES = ['bar', 'line', 'pie', 'doughnut', 'area', 'stacked-bar'];
 const THEME_FONTS = ['DejaVu Sans', 'Liberation Sans', 'Liberation Serif'];
+// Themes nommes (`theme` en chaine dans la demande) : douze palettes, toutes
+// verifiees pour un contraste texte/fond et primaire/fond >= 4,5:1 (WCAG AA)
+// et pour l'encre derivee du primaire (contrastText, ci-dessous). Six sont
+// inspirees de palettes publiques (nord : Nord, retro : Gruvbox clair,
+// aubergine : Dracula, moka : Catppuccin Mocha, solaire : Solarized sombre,
+// ardoise : One Dark) ; les six autres (foret, ocean, sable, nuit, futuriste,
+// papier) sont originales. Le primaire de `solaire` est eclairci (#4ec3b9 au
+// lieu du #2aa198 de Solarized) pour que l'encre derivee reste lisible.
+const THEMES = {
+  foret: { primary: '#1f6f43', accent: '#a16207', background: '#f0f7f0', text: '#102a1a', font: 'DejaVu Sans' },
+  ocean: { primary: '#0e6b85', accent: '#b45309', background: '#f0f6f9', text: '#0d2b3a', font: 'DejaVu Sans' },
+  sable: { primary: '#7c5a2a', accent: '#b23a48', background: '#f7f1e3', text: '#2b241b', font: 'Liberation Serif' },
+  nuit: { primary: '#7aa2ff', accent: '#fbbf24', background: '#0f172a', text: '#e6edf7', font: 'DejaVu Sans' },
+  futuriste: { primary: '#22d3ee', accent: '#ff5cf0', background: '#0b1020', text: '#e5f2ff', font: 'DejaVu Sans' },
+  papier: { primary: '#1f4e79', accent: '#9b1c1c', background: '#faf6ec', text: '#1f1b16', font: 'Liberation Serif' },
+  nord: { primary: '#88c0d0', accent: '#ebcb8b', background: '#2e3440', text: '#d8dee9', font: 'Liberation Sans' },
+  retro: { primary: '#076678', accent: '#af3a03', background: '#fbf1c7', text: '#282828', font: 'Liberation Sans' },
+  aubergine: { primary: '#bd93f9', accent: '#ff79c6', background: '#282a36', text: '#f8f8f2', font: 'Liberation Sans' },
+  moka: { primary: '#89b4fa', accent: '#fab387', background: '#1e1e2e', text: '#cdd6f4', font: 'DejaVu Sans' },
+  solaire: { primary: '#4ec3b9', accent: '#b58900', background: '#002b36', text: '#839496', font: 'Liberation Sans' },
+  ardoise: { primary: '#61afef', accent: '#e5c07b', background: '#282c34', text: '#abb2bf', font: 'DejaVu Sans' },
+};
+const THEME_NAMES = Object.keys(THEMES);
 const MAX_TEXT_CHARS = 300;
 const MAX_NOTES_CHARS = 500;
 const MAX_CAPTION_CHARS = 300;
@@ -168,6 +196,12 @@ function checkRelFile(value, label, exts) {
 }
 
 function validateTheme(theme, label) {
+  if (typeof theme === 'string') {
+    if (!has(THEMES, theme)) {
+      fail(`${label} : theme inconnu: ${theme} (${THEME_NAMES.join(', ')})`);
+    }
+    return;
+  }
   checkKeys(theme, ['primary', 'accent', 'background', 'text', 'font'], label);
   if (has(theme, 'primary')) checkColor(theme.primary, `${label}.primary`);
   if (has(theme, 'accent')) checkColor(theme.accent, `${label}.accent`);
@@ -1611,6 +1645,9 @@ function hexColor(value) {
 }
 
 function themeOf(req) {
+  if (typeof req.theme === 'string' && has(THEMES, req.theme)) {
+    return { ...THEMES[req.theme] };
+  }
   const t = isObject(req.theme) ? req.theme : {};
   return {
     primary: has(t, 'primary') ? t.primary : '#1d4ed8',
@@ -2702,6 +2739,11 @@ async function main() {
       fail('usage: atelier-create.mjs --validate <demande.json>');
     }
     await loadRequest(argv[1], null, null);
+    return;
+  }
+  if (argv[0] === '--themes') {
+    if (argv.length !== 1) fail('usage: atelier-create.mjs --themes');
+    console.log(JSON.stringify(THEMES, null, 2));
     return;
   }
   if (argv.length !== 4) {

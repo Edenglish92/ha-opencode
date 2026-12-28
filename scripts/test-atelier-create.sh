@@ -29,7 +29,10 @@
 #       sont presents : preview fullPage tres large refuse/sortie bornee,
 #       table 20 lignes rendue ou refusee clairement, charts 1e12 et valeurs
 #       sous-normales (5e-324) sans boucle ni coordonnees non finies (sinon
-#       ignore).
+#       ignore) ;
+#   (h) themes nommes (ADR-0101) : `--themes` imprime les douze palettes et le
+#       test verifie leur contraste WCAG (text/background, primary/background
+#       et l'encre derivee contrastText(primary), chacun >= 4,5:1), si Node.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
@@ -290,6 +293,11 @@ refuse_request "pptx image-text champ inconnu" '{"type":"pptx","title":"T","slid
 refuse_request "pptx theme couleur" '{"type":"pptx","title":"T","theme":{"primary":"blue"},"slides":[{"bullets":["x"]}]}'
 refuse_request "pptx theme police" '{"type":"pptx","title":"T","theme":{"font":"Comic Sans"},"slides":[{"bullets":["x"]}]}'
 refuse_request "pptx theme champ inconnu" '{"type":"pptx","title":"T","theme":{"extra":"x"},"slides":[{"bullets":["x"]}]}'
+refuse_request "pptx theme nom inconnu" '{"type":"pptx","title":"T","theme":"fluo","slides":[{"bullets":["x"]}]}'
+refuse_request "pptx theme nombre" '{"type":"pptx","title":"T","theme":42,"slides":[{"bullets":["x"]}]}'
+refuse_request "pptx theme liste" '{"type":"pptx","title":"T","theme":["foret"],"slides":[{"bullets":["x"]}]}'
+refuse_request "html structure theme nom inconnu" '{"type":"html","title":"T","theme":"fluo","blocks":[{"heading":"h"}]}'
+refuse_request "html structure theme nombre" '{"type":"html","title":"T","theme":42,"blocks":[{"heading":"h"}]}'
 refuse_request "pptx slide champ hors layout" '{"type":"pptx","title":"T","slides":[{"layout":"quote","text":"x","bullets":["y"]}]}'
 refuse_request "pptx layout title sans titre" '{"type":"pptx","title":"T","slides":[{"layout":"title"}]}'
 refuse_request "pptx chart layout sans chart" '{"type":"pptx","title":"T","slides":[{"layout":"chart"}]}'
@@ -377,6 +385,26 @@ valid_case "pptx table 20 lignes x 120" pptx table20 "$table20_json" ""
 
 valid_case "pptx enrichi (layouts, theme)" pptx expose \
   '{"type":"pptx","name":"expose","title":"Les abeilles","theme":{"primary":"#14532d","accent":"#f59e0b","font":"Liberation Serif"},"slides":[{"layout":"title","title":"Titre"},{"layout":"section","title":"Partie"},{"title":"Puces","bullets":["a",{"text":"b","level":2}],"notes":"n"},{"layout":"two-columns","columns":[{"title":"A","bullets":["x"]},{"bullets":["y"]}]},{"layout":"image","svg":"<svg></svg>","caption":"c"},{"layout":"image","file":"photo.png"},{"layout":"quote","text":"Citation","author":"Moi"},{"layout":"table","headers":["A","B"],"rows":[["1","2"]]},{"title":"Graphe","layout":"chart","chart":{"chart":"doughnut","labels":["A","B"],"datasets":[{"values":[1,2]}]}}]}' \
+  ""
+
+valid_case "pptx theme nomme foret" pptx foret \
+  '{"type":"pptx","name":"foret","title":"Les abeilles","subtitle":"Expose","theme":"foret","slides":[{"layout":"title","title":"Titre"},{"title":"Puces","bullets":["a",{"text":"b","level":1}]}]}' \
+  ""
+
+valid_case "pptx theme nomme nuit" pptx nuit \
+  '{"type":"pptx","name":"nuit","title":"Les etoiles","theme":"nuit","slides":[{"layout":"title","title":"Titre"},{"title":"Soir","bullets":["a"]}]}' \
+  ""
+
+valid_case "html structure theme nomme foret" html foret \
+  '{"type":"html","name":"foret","title":"Les abeilles","subtitle":"Fiche","theme":"foret","blocks":[{"heading":"H","paragraphs":["p1"],"bullets":["a"],"callout":"c"}]}' \
+  ""
+
+valid_case "html structure theme nomme nuit" html nuit \
+  '{"type":"html","name":"nuit","title":"Les etoiles","theme":"nuit","blocks":[{"heading":"H","paragraphs":["p"]}]}' \
+  ""
+
+valid_case "html structure theme objet (non-regression)" html objet \
+  '{"type":"html","name":"objet","title":"T","theme":{"primary":"#14532d","accent":"#f59e0b","background":"#fffdf7","text":"#1f2937","font":"Liberation Serif"},"blocks":[{"heading":"H"}]}' \
   ""
 
 valid_case "pptx image-text svg" pptx duo \
@@ -611,6 +639,20 @@ if [ -n "$real_node" ]; then
     '{"type":"pptx","title":"T","theme":{"primary":"blue"},"slides":[{"bullets":["x"]}]}'
   parity_case "pptx theme police" refuse \
     '{"type":"pptx","title":"T","theme":{"font":"Comic Sans"},"slides":[{"bullets":["x"]}]}'
+  parity_case "pptx theme nomme valide" accept \
+    '{"type":"pptx","title":"T","theme":"foret","slides":[{"bullets":["x"]}]}'
+  parity_case "html theme nomme valide" accept \
+    '{"type":"html","title":"T","theme":"ardoise","blocks":[{"heading":"H"}]}'
+  parity_case "pptx theme nom inconnu" refuse \
+    '{"type":"pptx","title":"T","theme":"fluo","slides":[{"bullets":["x"]}]}'
+  parity_case "html theme nom inconnu" refuse \
+    '{"type":"html","title":"T","theme":"fluo","blocks":[{"heading":"H"}]}'
+  parity_case "pptx theme nombre" refuse \
+    '{"type":"pptx","title":"T","theme":42,"slides":[{"bullets":["x"]}]}'
+  parity_case "pptx theme vide" refuse \
+    '{"type":"pptx","title":"T","theme":"","slides":[{"bullets":["x"]}]}'
+  parity_case "pptx theme objet valide" accept \
+    '{"type":"pptx","title":"T","theme":{"primary":"#14532d","accent":"#f59e0b"},"slides":[{"bullets":["x"]}]}'
   parity_case "pptx notes non texte" refuse \
     '{"type":"pptx","title":"T","slides":[{"notes":42,"bullets":[]}]}'
   parity_case "chart doughnut 2 series" refuse \
@@ -675,6 +717,89 @@ if [ -n "$real_node" ]; then
     '{"type":"html","title":"T","blocks":[{"image":{"svg":"<svg viewBox=\"0 0 NaN 10\"></svg>"}}]}'
 else
   echo "node absent : node --check et parite jq/mjs non verifies (test continue)"
+fi
+
+# (h) themes nommes : liste des douze noms et contrastes WCAG (--themes), si
+#     Node. La table THEMES est lue sur stdout du mode `--themes` ; chaque
+#     theme doit tenir text/background >= 4,5:1 et primary/background >=
+#     4,5:1, et l'encre derivee contrastText(primary) >= 4,5:1 sur primary.
+if [ -n "$real_node" ]; then
+  themes_json="$tmpdir/themes.json"
+  if "$real_node" "$mjs_abs" --themes > "$themes_json" 2> "$tmpdir/themes.err"; then
+    cat > "$tmpdir/themes-check.mjs" <<'JS'
+import fs from 'node:fs';
+
+const table = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const expected = ['foret', 'ocean', 'sable', 'nuit', 'futuriste', 'papier',
+  'nord', 'retro', 'aubergine', 'moka', 'solaire', 'ardoise'];
+const names = Object.keys(table);
+if (JSON.stringify([...names].sort()) !== JSON.stringify([...expected].sort())) {
+  console.error(`themes : liste inattendue: ${names.join(', ')}`);
+  process.exit(1);
+}
+const rgb = (hex) => {
+  if (!/^#[0-9A-Fa-f]{6}$/.test(hex)) throw new Error(`couleur invalide: ${hex}`);
+  return [0, 2, 4].map((i) => Number.parseInt(hex.slice(1 + i, 3 + i), 16));
+};
+const lin = (c) => {
+  const v = c / 255;
+  return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+};
+const lum = (hex) => {
+  const [r, g, b] = rgb(hex);
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+};
+const contrast = (a, b) => {
+  const la = lum(a);
+  const lb = lum(b);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+};
+// Regle de l'encre derivee du primaire (contrastText dans atelier-create.mjs).
+const contrastText = (hex) => {
+  const [r, g, b] = rgb(hex);
+  const l = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return l > 0.6 ? '#111827' : '#FFFFFF';
+};
+const bad = [];
+for (const name of expected) {
+  const theme = table[name];
+  if (!theme || typeof theme !== 'object') {
+    console.error(`theme ${name} : entree absente ou invalide`);
+    bad.push(name);
+    continue;
+  }
+  if (Object.keys(theme).sort().join(',') !== 'accent,background,font,primary,text') {
+    console.error(`theme ${name} : champs inattendus: ${Object.keys(theme).join(', ')}`);
+    bad.push(name);
+    continue;
+  }
+  const checks = [
+    ['text/background', contrast(theme.text, theme.background)],
+    ['primary/background', contrast(theme.primary, theme.background)],
+    [`contrastText(primary) ${contrastText(theme.primary)} sur primary`,
+      contrast(contrastText(theme.primary), theme.primary)],
+  ];
+  for (const [label, ratio] of checks) {
+    if (!(ratio >= 4.5)) {
+      console.error(`theme ${name} : contraste insuffisant ${label} = ${ratio.toFixed(2)}:1 (< 4.5:1)`);
+      bad.push(name);
+    }
+  }
+}
+if (bad.length > 0) {
+  console.error(`themes en echec : ${[...new Set(bad)].join(', ')}`);
+  process.exit(1);
+}
+console.log(`themes : ${expected.length} palettes, contrastes AA verifies`);
+JS
+    if ! "$real_node" "$tmpdir/themes-check.mjs" "$themes_json"; then
+      err "themes : contraste insuffisant ou table invalide (voir ci-dessus)"
+    fi
+  else
+    err "themes : --themes a echoue : $(cat "$tmpdir/themes.err")"
+  fi
+else
+  echo "node absent : contrastes des themes nommes non verifies (test continue)"
 fi
 
 # (g) essais reels optionnels (Chromium/Playwright + PptxGenJS requis) :

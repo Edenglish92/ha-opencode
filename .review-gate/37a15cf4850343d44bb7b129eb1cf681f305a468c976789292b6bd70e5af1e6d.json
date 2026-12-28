@@ -1,0 +1,27 @@
+{
+  "verdict": "PASS",
+  "hash": "37a15cf4850343d44bb7b129eb1cf681f305a468c976789292b6bd70e5af1e6d",
+  "session": "ses_d44675ac4ffeALdnfhkAV2m8PD",
+  "agent": "reviewer",
+  "created_at": "2026-12-28T07:45:48Z",
+  "findings": "- `opencode_vscode/atelier-create.mjs:68` — **à corriger** : `solaire` n'est vérifié que sur `text`/`background` brut (≈4,8:1), mais le HTML structuré applique ce texte sur `tbody tr:nth-child(even)` (`primary#12`, ≈4,1:1), `.callout` (`primary#1a`, ≈4,0:1) et `.subtitle` (`opacity:.82`, ≈3,6:1) ; `scripts/test-atelier-create.sh:776-780` ne mesure que les paires nues.\n  Chemin concret : `{\"type\":\"html\",\"theme\":\"solaire\",...}` avec tableau, `callout` ou sous-titre rend une page sous AA malgré la promesse de contraste AA.\n- `opencode_vscode/atelier-create.mjs:61` — **à corriger** : les thèmes sombres ajoutés (`nuit`, `futuriste`, `nord`, `aubergine`, `moka`, `solaire`, `ardoise`) sont valides pour `html`, mais `@media print` impose `body { background: #ffffff }` en conservant `color: theme.text` (`atelier-create.mjs:2433`) ; une page `\"theme\":\"nuit\"` imprimée donne un texte clair sur fond blanc, contrairement à « prête à imprimer » (`opencode_vscode/config/atelier-agent.json:191`), sans test d'impression.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "a26188bd43ba9f5e694c13510d44dfce71af5b7e",
+    "docs/adr/0101-atelier-named-themes-and-visual-direction.md": "d05127c52dc1b9259ff9b4cce0ce3e0ce3996e49",
+    "docs/adr/README.md": "2c5cd7e618545314c6f48cd02d40ca9d1d891ab5",
+    "integrations/opencode_assist/manifest.json": "881b140916667aa6d9ffaa97cf8260aa601ae439",
+    "opencode_vscode/CHANGELOG.md": "a26188bd43ba9f5e694c13510d44dfce71af5b7e",
+    "opencode_vscode/atelier-create.mjs": "f2cda1cffea629d6ac44fb12b0bae59c1cddb929",
+    "opencode_vscode/atelier-create.sh": "a91e9630617b126486e8ebc7d5e80b51f105f249",
+    "opencode_vscode/config.yaml": "e68e00611c4ebb3c2cdc39b625c95f9ccd486227",
+    "opencode_vscode/config/atelier-agent.json": "9cce171e78536c35d71afd738de4ccb4a8a416bc",
+    "opencode_vscode_famille/CHANGELOG.md": "a26188bd43ba9f5e694c13510d44dfce71af5b7e",
+    "opencode_vscode_famille/DOCS.md": "3e0c842c3645ef72f85957c0a671223a83c541ff",
+    "opencode_vscode_famille/README.md": "9b52f826f9b4823a89d8eeaaa43479708f236f3d",
+    "opencode_vscode_famille/config.yaml": "9204753b2fa3abffd2a5a79dc8ab2e3b7ff4effb",
+    "opencode_vscode_ro/CHANGELOG.md": "a26188bd43ba9f5e694c13510d44dfce71af5b7e",
+    "opencode_vscode_ro/config.yaml": "7648e7d95b16141590e4345b29fde4932b750801",
+    "scripts/check-writer-agents.sh": "c21a495169f24ce67f3181e71977190368f82857",
+    "scripts/test-atelier-create.sh": "b89b894fe0bb34b6561ecf26bdc3f638355eb75e"
+  }
+}

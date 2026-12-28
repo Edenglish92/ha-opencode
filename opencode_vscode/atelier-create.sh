@@ -101,6 +101,11 @@ def check_color($v; $lbl):
   elif ($v | test("^#[0-9A-Fa-f]{6}$") | not) then fail($lbl + " : couleur #rrggbb attendue")
   else $v end;
 def check_theme($t; $lbl):
+  if ($t | type) == "string" then
+    if (["foret","ocean","sable","nuit","futuriste","papier","nord","retro","aubergine","moka","solaire","ardoise"] | index($t)) == null then
+      fail($lbl + " : theme inconnu: " + $t + " (foret, ocean, sable, nuit, futuriste, papier, nord, retro, aubergine, moka, solaire, ardoise)")
+    else $t end
+  else
   check_keys($t; ["primary","accent","background","text","font"]; $lbl)
   | (if ($t | has("primary")) then check_color($t.primary; $lbl + ".primary") else $t end)
   | (if ($t | has("accent")) then check_color($t.accent; $lbl + ".accent") else $t end)
@@ -111,7 +116,8 @@ def check_theme($t; $lbl):
        elif (["DejaVu Sans","Liberation Sans","Liberation Serif"] | index($t.font)) == null then
          fail($lbl + ".font : police non autorisee")
        else $t.font end
-     else $t end);
+     else $t end)
+  end;
 def check_relfile($v; $lbl; $exts):
   if ($v | type) != "string" then fail($lbl + " : texte attendu")
   elif ($v | length) < 1 or ($v | length) > 128 then

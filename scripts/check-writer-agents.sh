@@ -1486,6 +1486,29 @@ if [ "$fail" -eq 0 ]; then
     and (.system | contains("applique la grille des 8 axes ci-dessous"))
     and (.system | contains("40×40"))' "$atelier" >/dev/null \
     || err "atelier: grille de relecture visuelle a 8 axes absente du system prompt (section, etape Relire, cible tactile 40×40)"
+  # Direction visuelle et themes nommes (ADR-0101) : section dediee avant
+  # « Regles de design simples », forme exacte `"theme": "foret"` et les douze
+  # noms de theme presents dans le prompt.
+  jq -e '(.system | contains("## Direction visuelle"))
+    and (.system | contains("\n\n## Direction visuelle\n"))
+    and (.system | contains("\n\n## Règles de design simples\n"))
+    and ((.system | index("## Direction visuelle")) != null)
+    and ((.system | index("## Règles de design simples")) != null)
+    and ((.system | index("## Direction visuelle")) < (.system | index("## Règles de design simples")))
+    and (.system | contains("\"theme\": \"foret\""))
+    and (.system | contains("`foret`"))
+    and (.system | contains("`ocean`"))
+    and (.system | contains("`sable`"))
+    and (.system | contains("`nuit`"))
+    and (.system | contains("`futuriste`"))
+    and (.system | contains("`papier`"))
+    and (.system | contains("`nord`"))
+    and (.system | contains("`retro`"))
+    and (.system | contains("`aubergine`"))
+    and (.system | contains("`moka`"))
+    and (.system | contains("`solaire`"))
+    and (.system | contains("`ardoise`"))' "$atelier" >/dev/null \
+    || err "atelier: section Direction visuelle ou themes nommes absents du system prompt (section avant Regles de design, \"theme\": \"foret\", douze noms)"
   # Coherence de portee (ADR-0088) : l'exception texte simple est rappelee
   # dans « Question simple ou création » et dans « Images du web » (section
   # extraite par decoupage, pas une sous-chaine isolee) et renvoie a la
