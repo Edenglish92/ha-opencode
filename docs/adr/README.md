@@ -135,3 +135,4 @@ Four digits, assigned at creation, never reused. No file is deleted.
 | [0097](0097-portal-folder-delete.md) | Family portal: confirmed recursive folder deletion; Atelier: recursive `rmdir` (amends ADR-0094, ADR-0096) | accepted | 2026-12-26 |
 | [0098](0098-atelier-admin-usage-interactive.md) | Atelier admin: interactive 30-day usage chart and collapsible sections (amends ADR-0091) | accepted | 2026-12-27 |
 | [0099](0099-atelier-visual-review-grid.md) | Atelier: 8-axis visual review grid in the agent prompt | accepted | 2026-12-27 |
+| [0100](0100-portal-type-scale-and-targets.md) | Family portal: token type scale, 40 px base targets and `.file-meta` wrapping (amends ADR-0064, ADR-0066) | accepted | 2026-12-28 |

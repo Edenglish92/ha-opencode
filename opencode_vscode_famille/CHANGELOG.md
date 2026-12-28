@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.32.0
+
+- **Family portal: token type scale, 40 px base targets and `.file-meta`
+  wrapping (ADR-0100; amends ADR-0064, ADR-0066)**:
+  `opencode_vscode/family-portal/app.css` gains a five-step type scale in
+  `:root` (ratio 1,25 on the 16 px base, `:32-37`): `--fs-meta: 0.8rem`
+  (12.8 px), `--fs-body: 1rem`, `--fs-h3: 1.25rem`, `--fs-h2: 1.5625rem`,
+  `--fs-h1: 1.953rem` (31.25 px). Every `font-size` declaration previously
+  written as a literal (`0.72rem` to `1.4rem`, 20+ distinct values) now uses
+  one of these tokens: metadata/timestamps/badges/tooltips/chart labels/
+  `pre[data-lang]::before`/`.file-meta`/`.file-download`/`.folder-count`/
+  `.selection-count`/`.msg-meta`/`.thread-meta`/`.status`/`.small`/`.muted`/
+  `.viewer-position`/admin table `data-label` → `--fs-meta`; body, controls,
+  fields, suggestions, `.thread-name`, `table`, `pre`, `code`, `.typing`,
+  `.attach-*`, `.rename-form`, `.action button`, `.theme-options button`,
+  `.threads-selection button`, `.admin-sessions-link` → `--fs-body`;
+  `.markdown-body h3`/`.brand`/`.empty-state h3`/`.modal-panel h3`/folder and
+  file icons → `--fs-h3`; `h2`/`.markdown-body h2`/`.admin-section-title` →
+  `--fs-h2`; page `h1` and `.markdown-body h1` → `--fs-h1`. Explicit
+  exceptions (ADR-0100): `.admin-usage-svg text` keeps `10px` (SVG chart
+  geometry, commented, `:1739-1744`), `.viewer-glyph` uses
+  `calc(var(--fs-h1) * 1.5)` (`:2669-2673`), `pre code` keeps `inherit`, and
+  `html, body` keeps `16px` (`:225`). `text-wrap: balance` on `h1, h2, h3` and
+  `.markdown-body h1/h2/h3` (`:279-287`), `text-wrap: pretty` on
+  `.markdown-body p` and `.msg-bubble p` (`:1093-1097`). Base touch targets
+  are raised to at least 40x40 px: `.theme-options button` (38 → 40),
+  `.copy-btn`/`.code-copy` (32 → 40), `.attach-remove` (32 → 40),
+  `.toast-close` (32x32 → 40x40), `button.usage-chart-mode` (36 → 40),
+  `button.usage-chart-legend-item` (36 → 40), plus `min-height: 40px` on
+  `.file-download`, `.attach-label`, `.folder-open`, `.folder-crumb`,
+  `.action button`, `.threads-panel summary` and `button.linklike`
+  (natural text width); the `.thread-select` checkbox itself stays native
+  because `.thread-select-label` carries the 40x40 target (`:723-743`,
+  commented); the 44 px mobile list (`@media (max-width: 859px)`,
+  `:3184-3262`) is unchanged. `.file-meta` keeps `overflow-wrap: anywhere`
+  in `--fs-meta` (`:2445-2449`) so a long
+  MIME type breaks cleanly. The new static test `design-ui 0.32.0 (statique)`
+  (`scripts/test-family-portal.mjs:20993-21154`) asserts the five tokens,
+  the absence of literal `font-size` outside the documented exceptions, a
+  base height ≥ 40 px for every listed control (width ≥ 40 px only for the
+  square controls that declare it: `.toast-close`, `.thread-select-label`)
+  and the `.file-meta` wrap; full suite **168 tests green**. Docs:
+  `opencode_vscode_famille/DOCS.md` states the base ≥ 40 px rule (44 px under
+  860 px), the `--fs-*` scale (ratio 1,25) and the exceptions
+  (`:533-559`, `:818-828`, `:1646-1647`). ADR: 0100.
+
 ## 0.31.0
 
 - **Atelier: 8-axis visual review grid in the agent prompt (ADR-0099; amends
