@@ -1,0 +1,32 @@
+{
+  "verdict": "PASS",
+  "hash": "65856836d8638b4a4f4920ba2d25af2d422868ef8da2eabf3fdec79a6728f629",
+  "session": "ses_d4176146bffe04K2Lv0pOx3bkO",
+  "agent": "reviewer",
+  "created_at": "2026-12-28T21:25:33Z",
+  "findings": "J'ai relu le delta complet, vérifié les chemins d'exécution dans `opencode_vscode/atelier-image.mjs`, `opencode_vscode/atelier-image.sh`, les prompts d'agents et les tests associés :\n\n- le routage Workers AI → Muse (quota atteint ou HTTP 429, `quality: \"best\"` direct) est maintenant identique dans les deux modes, sans chemin résiduel qui refuserait `best` en mode principal ;\n- les plafonds Muse `Infinity` en mode principal sont bien appliqués via `Number.isFinite` et les compteurs restent incrémentés ;\n- la vérification de configuration Workers avant un repli non-`best` est correcte et couverte par le test ;\n- les tests (`test-atelier-image.sh`, `test-image-agent.sh`, `check-writer-agents.sh`) correspondent aux chaînes réellement présentes dans les prompts et au code ;\n- la cohérence des versions 0.35.0 et des citations de lignes dans la documentation est vérifiée ;\n- aucun chemin d'exécution ne contredit les risques acceptés (le version bump d'`opencode_vscode_ro` est couvert par la note sur `config.yaml`).\n\nAucun défaut réel constaté sur le delta.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "340853d277706dc32e4bc9534e4c0a36d14142dc",
+    "README.md": "7cf95061e2a83d08a66c0083a148a773ae8ff11b",
+    "docs/adr/0103-image-generation-routing.md": "cab46772eb9a6fe8d607d779352e3dfb6939ceb3",
+    "integrations/opencode_assist/manifest.json": "b1ae69e57c012293a716503ac235e31adcda2175",
+    "opencode_vscode/CHANGELOG.md": "340853d277706dc32e4bc9534e4c0a36d14142dc",
+    "opencode_vscode/DOCS.md": "114c89fb58492d59719dd83b2f51ccb30782d3f3",
+    "opencode_vscode/README.md": "6a08d6f04cc87900a9d89ff041c4750f6d393894",
+    "opencode_vscode/atelier-image.mjs": "bb866978abd992ca4a8fc86253703c1229759c3f",
+    "opencode_vscode/atelier-image.sh": "bd453098e73d098ebeedca11bc590a33f9d4cdbd",
+    "opencode_vscode/config.yaml": "7ad142883795932840ad2c12f423e365aba8c115",
+    "opencode_vscode/config/image-agent.json": "8c923c8db3bdb580f261e22b12d3967a0ccd4f06",
+    "opencode_vscode/config/orchestrator-agent.json": "af4709da64588ecc3f6888cfaf409fa4efc00b2b",
+    "opencode_vscode/run.sh": "473706450dce96fd816191ae76a6cfca8b4ab952",
+    "opencode_vscode_famille/CHANGELOG.md": "340853d277706dc32e4bc9534e4c0a36d14142dc",
+    "opencode_vscode_famille/DOCS.md": "91275bb4549f848e7dda85a8fd60f52008f95dd3",
+    "opencode_vscode_famille/README.md": "00b828a40a9a9f4e232548e4724972d7b2f6cfce",
+    "opencode_vscode_famille/config.yaml": "c9ac1717879210aa640d3d30da4308fe7aa7ee72",
+    "opencode_vscode_ro/CHANGELOG.md": "340853d277706dc32e4bc9534e4c0a36d14142dc",
+    "opencode_vscode_ro/config.yaml": "834284bef91177e3bfb0c9928f0b7aad2c0c2018",
+    "scripts/check-writer-agents.sh": "fc77e03c968322a7a30146fee9e06de472c0f93d",
+    "scripts/test-atelier-image.sh": "0d17ab56ece05dc1d8fb37bbf70a9cb353bd078d",
+    "scripts/test-image-agent.sh": "018b89844fac2d77df41a322fd8917a3f7c7fac1"
+  }
+}

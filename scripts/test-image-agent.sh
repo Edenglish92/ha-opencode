@@ -45,7 +45,7 @@ for act in read glob; do
 done
 jq -e '[.permissions[] | select(.action == "edit" and .effect == "allow") | .resource] == ["images/*", "/share/opencode/images/*"]' "$agent" >/dev/null \
   || err "agent: allow edit limite a images/ attendu"
-for pat in 'images/.atelier-image-request.json' 'description seule' '/etc/atelier-image.sh' 'preview' 'secret' 'images/' ; do
+for pat in 'images/.atelier-image-request.json' 'description seule' '/etc/atelier-image.sh' 'preview' 'secret' 'images/' '"quality":"best"' 'Muse Image 2' 'meilleure qualité' ; do
   jq -e --arg p "$pat" '.system | contains($p)' "$agent" >/dev/null \
     || err "agent: consigne absente du prompt : $pat"
 done
@@ -83,7 +83,7 @@ grep -Fq 'COPY config/image-agent.json /etc/image-agent.json' opencode_vscode/Do
   || err "Dockerfile: COPY image-agent.json absent"
 jq -e 'any(.permissions[]; .action == "subagent" and .resource == "image" and .effect == "allow")' "$orch" >/dev/null \
   || err "orchestrator: allow subagent image absent"
-jq -e '.system | contains("`image`") and contains("Workers AI")' "$orch" >/dev/null \
+jq -e '.system | contains("`image`") and contains("Workers AI") and contains("Muse Image 2") and contains("quality:\"best\"")' "$orch" >/dev/null \
   || err "orchestrator: routage image absent"
 
 grep -Fq 'MAIN_ROOT=/share/opencode' "$wrapper" || err "wrapper: MAIN_ROOT absent"

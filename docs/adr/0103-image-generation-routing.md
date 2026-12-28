@@ -2,7 +2,7 @@
 
 - Status: accepted
 - Date: 2026-12-28
-- Release: 0.34.0
+- Release: 0.34.0 (family atelier), 0.35.0 (main app)
 - Supersedes: — · Superseded by: —
 - Amends: ADR-0079, ADR-0081, ADR-0085
 
@@ -83,7 +83,7 @@ read by `reviewer` (verdict « clos », 2026-12-28).
 6. This amends the « generation only on explicit request » policy of ADR-0085
    for illustration needs.
 
-### Scope: family atelier in 0.34.0, main app in the next release (0.35)
+### Scope: family atelier delivered in 0.34.0, main app delivered in 0.35.0
 
 The decision applies to the two image-generation environments, delivered in
 two releases:
@@ -115,18 +115,19 @@ two releases:
      and charts stay SVG/`chart`, and a quota failure warns the user clearly
      without looping;
    - the main app mode of the same wrapper (`/share/opencode/images`) is
-     **unchanged**: Workers AI, 20/day, fail-closed, `quality: "best"`
-     refused with a clear message.
-2. **Main app** (`opencode_vscode`, `image` agent and orchestrator), **next
-   release 0.35**: same routing as the family atelier — Workers AI by default
-   until the daily quota, then Muse fallback, and explicit `quality: "best"`
-   → Muse direct — **with one difference decided explicitly by the user on
-   2026-12-28: no daily Muse spending cap for the main app**. Until 0.35 the
-   main app stays on the ADR-0079/ADR-0081 behaviour: the `image` agent
-   remains hard-wired to `/etc/atelier-image.sh` in its main mode (Workers AI,
-   20/day, fail-closed) and Muse exists only through the workspace script
-   `scripts/generate-image.sh`, which lives in `/share/opencode` and is not
-   part of the app image. Only `coder` (`shell *`,
+     **unchanged in 0.34.0**: Workers AI, 20/day, fail-closed,
+     `quality: "best"` refused with a clear message (changed in 0.35.0, see
+     below).
+2. **Main app** (`opencode_vscode`, `image` agent and orchestrator),
+   **delivered in 0.35.0**: same routing as the family atelier — Workers AI
+   by default until the daily quota, then Muse fallback, and explicit
+   `quality: "best"` → Muse direct — **with one difference decided explicitly
+   by the user on 2026-12-28: no daily Muse spending cap for the main app**.
+   Until 0.35.0 the main app stayed on the ADR-0079/ADR-0081 behaviour: the
+   `image` agent remained hard-wired to `/etc/atelier-image.sh` in its main
+   mode (Workers AI, 20/day, fail-closed) and Muse existed only through the
+   workspace script `scripts/generate-image.sh`, which lives in
+   `/share/opencode` and is not part of the app image. Only `coder` (`shell *`,
    `opencode_vscode/config/coder-agent.json:13`) and the built-in
    `build`/`general` agents kept active with a broad `shell` access
    (`builtin_agents: full`, `opencode_vscode/config.yaml:26`;
@@ -158,30 +159,37 @@ two releases:
   routing from 0.34.0**, with Muse caps of 10/day per account and 40/day
   global and the key read from `opencode auth export` (no new option);
   (2) the main VS Code app (`opencode_vscode`: `image` agent and
-  orchestrator) **implements the same routing in the next release 0.35**, with
-  an explicit user decision of 2026-12-28: **no daily Muse spending cap for the
+  orchestrator) **is delivered in 0.35.0** with the same routing, with an
+  explicit user decision of 2026-12-28: **no daily Muse spending cap for the
   main app**. `opencode_vscode_ro` is not concerned
   (`image_agent_enabled: false`, `opencode_vscode_ro/config.yaml:44`,
   ADR-0081).
-- **Current state**: the family atelier now generates images by default for
+- **Current state**: the family atelier generates images by default for
   illustrations, falls back to Muse beyond the Workers AI quota or on HTTP 429,
-  and sends an explicit best-quality request straight to Muse. The main app
-  stays on the ADR-0079/ADR-0081 behaviour until 0.35: its `image` agent is
-  hard-wired to Workers AI (20/day, fail-closed), Muse is reachable only
-  through the workspace script (`scripts/generate-image.sh`), and the shell
-  allowance analysis of the Scope section still governs any future bounded
-  path for the `image` agent.
+  and sends an explicit best-quality request straight to Muse. Since 0.35.0
+  the main VS Code app follows the same routing (Workers AI 20/day, then Muse
+  fallback, `quality: "best"` straight to Muse) **with no daily Muse spending
+  cap**; until 0.35.0 it stayed on the ADR-0079/ADR-0081 behaviour (Workers
+  AI 20/day, fail-closed, `quality: "best"` refused), and Muse was reachable
+  only through the workspace script (`scripts/generate-image.sh`).
 - **Implementation**: the family part is delivered in 0.34.0 (wrapper schema
   and routing, `opencode auth export` key source, Muse caps, prompt update,
   tests in `scripts/test-atelier-image.sh`, assertions in
-  `scripts/check-writer-agents.sh`, documentation). The main app part remains
-  to be delivered in 0.35: same routing, explicit `quality: "best"` flag, no
-  daily Muse spending cap; its `image` agent stays on Workers AI until then.
+  `scripts/check-writer-agents.sh`, documentation). The main app part is
+  delivered in 0.35.0: same routing in `atelier-image.mjs` (main mode uses
+  `museGlobalLimitForOutDir`/`museAccountLimitForOutDir` returning `Infinity`,
+  so `assertMuseQuotaAvailable` never refuses there and the Muse counters
+  stay informational), `image` agent and orchestrator prompts updated
+  (`quality: "best"` on explicit best-quality request), tests in
+  `scripts/test-atelier-image.sh`, `scripts/test-image-agent.sh` and
+  `scripts/check-writer-agents.sh`, documentation in
+  `opencode_vscode/DOCS.md` and `opencode_vscode_famille/DOCS.md`.
 - Cost: in the family atelier, bounded by the daily Workers AI quota plus the
   Muse caps (10/day per account, 40/day global); each Muse image costs about
-  0.01 $ observed on the paid balance. In the main app from 0.35, bounded by
-  the daily Workers AI quota only — **no daily Muse spending cap** (explicit
-  user decision of 2026-12-28); each Muse image costs about 0.01 $ observed.
+  0.01 $ observed on the paid balance. In the main app since 0.35.0, bounded
+  by the daily Workers AI quota only — **no daily Muse spending cap**
+  (explicit user decision of 2026-12-28); each Muse image costs about 0.01 $
+  observed.
 - `opencode auth export` is the key source the script uses; it accepts the
   active key of the `opencode` **or** `opencode-go` integration
   (`scripts/generate-image.sh:54-57`), and the key active during this test was
@@ -190,7 +198,7 @@ two releases:
   guarantee of the measured quota or price.
 - The quota file read-modify-write is **not locked** (same limit as
   ADR-0079): two concurrent accounts may lose an increment (under-count) or
-  slightly exceed the cap; no lock is added in 0.34.0.
+  slightly exceed the cap; no lock is added in 0.34.0 or 0.35.0.
 - Muse adds invented markings on clothes and shoes despite an explicit
   « no text »; no content inspection of the produced image (same limit as
   ADR-0049).
@@ -211,9 +219,11 @@ two releases:
 
 This record is **not deleted** (registry rule: no deletion, no number reuse).
 To undo the implementation, revert the family atelier change delivered in
-0.34.0: restore the Workers AI-only routing with fail-closed quota behaviour
-(ADR-0079, ADR-0081) and the « generation on explicit request only » prompt
-(ADR-0085); the main app had not implemented the routing before 0.35. If the
-decision itself is withdrawn, write a **superseding ADR** that cites this one.
+0.34.0 and the main app change delivered in 0.35.0: restore the Workers
+AI-only routing with fail-closed quota behaviour (ADR-0079, ADR-0081) and the
+« generation on explicit request only » prompt (ADR-0085); before 0.35.0 the
+main app used the ADR-0079/ADR-0081 behaviour (Workers AI, 20/day,
+fail-closed, `quality: "best"` refused). If the decision itself is withdrawn,
+write a **superseding ADR** that cites this one.
 Images already produced stay in the account session directories and
 `/share/opencode/images/`.

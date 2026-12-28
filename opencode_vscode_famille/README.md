@@ -67,7 +67,9 @@ portal on port `4097` (browser access HTTPS only, through the Cloudflare route).
 - **Creation, images, filtered web and file organisation** — the agent calls
   only four argument-free wrappers: `/etc/atelier-create.sh` (laid-out PPTX,
   charts, images, structured HTML and local PNG previews),
-  `/etc/atelier-image.sh` (generated images, on explicit request only),
+  `/etc/atelier-image.sh` (generated images by default for created
+  illustrations: Workers AI until the quota, then Muse Image 2;
+  `quality:"best"` → Muse direct; ADR-0103),
   `/etc/atelier-web.sh` (HTTPS fetch and search through Cloudflare for
   Families DNS, SafeSearch forced) and `/etc/atelier-files.sh` (file
   organisation, one operation or a `batch` of 1 to 50, including recursive

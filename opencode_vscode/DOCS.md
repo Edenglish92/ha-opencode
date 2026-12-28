@@ -86,9 +86,9 @@ points (tunnels `opencode` / `opencode-ro`, family portal on its HTTPS route).
 | `github_writer_agent_enabled` | boolean | `true` | Provisions the **`github-writer`** subagent (only `/etc/github-api.sh`: read, comment or PR on `Edenglish92/ha-opencode`; `--dry-run` default, `--apply` explicit; `read` covers `/share/opencode/*` and `/tmp/opencode/*` because the body path is free, with `/etc`, `/proc`, `/config`, `/data` and the secrets denied; no `glob`; the PAT never reaches the context, `argv` or a log). Dispatch for the scheduled-workflow fallback lives in a separate `/etc/github-dispatch.sh` wrapper (`opencode_vscode/github-dispatch.sh:6,64-77,100-118`), outside this agent's single `/etc/github-api.sh *` allow (ADR-0071). |
 | `docs_checker_agent_enabled` | boolean | `true` | Provisions the read-only **`docs-checker`** subagent (checks that every behavioural claim in a modified document is proved by a line of code or configuration; `read` and `glob` anywhere the external-directory rule reaches, minus the denied paths — among them `/share/opencode/opencode.json`, its `jsonc` variant and `.opencode`, in absolute and relative form, plus `/config/*`, `/data/*`, `/etc/*`, `/proc/*`, `/sys/*`, `*secrets.yaml`, `*/.git` and `*/.git/*`, `*/.storage` and `*/.storage/*`, `*/.git-credentials`, `*.env` and `*.env.*` — the `deny` rules placed **after** the `read *`/`glob *` allow, because the agent's working directory is `/share/opencode` and a relative workspace path is covered by no absolute allow; `external_directory` on `/share/opencode` and `/share/ha-opencode` only (bare path and contents); `skill`; no `shell`, `edit`, MCP, web or subagents; `steps: 40`; ends with `DOC_CHECK: PASS\|BLOCK`). For code commits it stays advisory and writes no receipt (ADR-0025); on a memory commit its non-PASS verdict stops `memory-writer` (ADR-0038), the gate keeping the decision. The gate passes the diff as an attachment (`--file`); `docs-checker` therefore gets no widened `/tmp` access — its `external_directory` covers the two shared trees only — and an unreadable attachment is a blocking finding, hence `DOC_CHECK: BLOCK`. |
 | `playwright_agent_enabled` | boolean | `true` | Provisions the **`playwright`** subagent for local visual captures (`steps: 10`, `model: opencode-go/deepseek-v4.1-flash#low`). One `shell` allow only: `/etc/playwright-capture.sh*` (anchored at the start of the command); `read` and `glob` with the sensitive paths denied (`/config/*`, `/data/*`, `/etc/*`, secrets, `.storage`, `.git`, `.git-credentials`, `.env`), `external_directory` limited to `/share/opencode`; no `edit`, no `skill`, no subagent, no MCP. The wrapper accepts `deck [--only <liste>] [--no-mobile] [--reduced-motion]` (implicit when no subcommand is given or the first argument starts with `-`), `page <fichier> [--viewport <WxH>] [--full-page] [--wait-ms <n>]` (HTML/HTM/SVG/PNG/JPG/JPEG/WEBP, Chromium, no network), `pdf <fichier> [--pages <spec>] [--dpi <n>]` and `office <fichier> [--pages <spec>] [--dpi <n>]` (PPTX/ODP via LibreOffice headless and Poppler). Files are confined under `/share/opencode` (`realpath -e`, regular file, no `.git`, matching extension, outgoing symlink refused); options are bounded (viewport 200–4096 per side, wait 0–15000 ms, 1-based pages ≤ 20 without duplicates, DPI 72–300), `--deck`/`--out`, unknown options, duplicates and metacharacters are refused, and output is fixed to `/share/opencode/captures/` for `page`/`pdf`/`office` (`deck` keeps `presentations/cyber-2026-12/shots/`, and a symlinked `captures/` is refused); `-h`/`--help` lists the commands. The wrapper fails explicitly if the script, Node, Chromium, `pdftoppm` or `soffice` is missing. `true` in both Home Assistant profiles; `false` in the family profile (ADR-0046, ADR-0047). |
-| `image_agent_enabled` | boolean | `true` | Provisions the **`image`** subagent for Cloudflare Workers AI image generation (`steps: 10`, `model: opencode-go/deepseek-v4.1-flash#low`). One literal `shell` allow only: `/etc/atelier-image.sh` (no wildcard, no argument); `read`, `glob` and `edit` limited to `images/*` and `/share/opencode/images/*`, the sensitive paths denied after the allows, and no `external_directory`, `skill`, `subagent`, `webfetch`, `websearch` or MCP. The wrapper accepts the main mode only when its real cwd is `/share/opencode`: request `images/.atelier-image-request.json` (`jq` then Node validation, consumed), `/share/opencode/images/` created with mode `755` if missing and refused if it is a symlink, output `<name>.png` there; any other cwd is refused. Quota **20/day total** in the main app mode (per-account limit 20 and global limit 20; family keeps 8/day per account and 30/day global Workers AI plus Muse caps 10/day per account and 40/day global) in `/data/portal/image-quota.json` (UTC reset, mode `600`; `/data/portal` created mode `700`); the provider call is bounded to 30 s, JSON ≤ 4 MiB, base64 ≤ 3 MiB, JPEG ≤ 4096 px, converted offline to PNG by the image's Chromium; reads `atelier_image_token`/`atelier_image_account_id` from `/data/options.json`, never in the environment or `argv`; fail-closed on quota/billing in the main app mode (`opencode_vscode/atelier-image.sh:118-150,163-171`, `opencode_vscode/atelier-image.mjs:154-183,217-223,736-760,826-835`). Family mode routes Workers AI → Muse fallback on quota reached or HTTP 429, and `quality: "best"` → Muse direct, with the Muse key read via `opencode auth export` (no new option; ADR-0103). `true` in the read-write app; `false` in the read-only and family profiles (ADR-0079, ADR-0081, ADR-0103). |
-| `atelier_image_token` | password | empty | Cloudflare Workers AI token read by `/etc/atelier-image.mjs` from `/data/options.json`; empty disables Workers AI image generation (the family Muse fallback uses the OpenCode key, no new option). Never in the environment or `argv` (`opencode_vscode/atelier-image.mjs:154-183`; ADR-0079, ADR-0081, ADR-0103). |
-| `atelier_image_account_id` | str | empty | Cloudflare account id (32 hexadecimal characters) for Workers AI; empty disables Workers AI image generation (`opencode_vscode/atelier-image.mjs:154-183`; ADR-0079, ADR-0081, ADR-0103). |
+| `image_agent_enabled` | boolean | `true` | Provisions the **`image`** subagent for image generation — Cloudflare Workers AI by default, Muse Image 2 fallback (`steps: 10`, `model: opencode-go/deepseek-v4.1-flash#low`). One literal `shell` allow only: `/etc/atelier-image.sh` (no wildcard, no argument); `read`, `glob` and `edit` limited to `images/*` and `/share/opencode/images/*`, the sensitive paths denied after the allows, and no `external_directory`, `skill`, `subagent`, `webfetch`, `websearch` or MCP. The wrapper accepts the main mode only when its real cwd is `/share/opencode`: request `images/.atelier-image-request.json` (`jq` then Node validation, consumed), `/share/opencode/images/` created with mode `755` if missing and refused if it is a symlink, output `<name>.png` there; any other cwd is refused. Quota **20/day total** in the main app mode (per-account limit 20 and global limit 20; family keeps 8/day per account and 30/day global Workers AI plus Muse caps 10/day per account and 40/day global) in `/data/portal/image-quota.json` (UTC reset, mode `600`; `/data/portal` created mode `700`); the provider call is bounded to 30 s, JSON ≤ 4 MiB, base64 ≤ 3 MiB, JPEG ≤ 4096 px, converted offline to PNG by the image's Chromium; reads `atelier_image_token`/`atelier_image_account_id` from `/data/options.json`, never in the environment or `argv`; HTTP 402 still fails closed (`opencode_vscode/atelier-image.sh:118-150,163-171`, `opencode_vscode/atelier-image.mjs:154-183,217-231,739-791,809-840`). Both modes route Workers AI → Muse fallback on quota reached or HTTP 429 only, and `quality: "best"` → Muse direct, with the Muse key read via `opencode auth export` (no new option); since 0.35.0 the main app mode has the same routing with **no daily Muse spending cap** (family keeps 10/day per account and 40/day global) (ADR-0103). `true` in the read-write app; `false` in the read-only and family profiles (ADR-0079, ADR-0081, ADR-0103). |
+| `atelier_image_token` | password | empty | Cloudflare Workers AI token read by `/etc/atelier-image.mjs` from `/data/options.json`; empty disables Workers AI image generation, and a non-`best` quota/HTTP 429 fallback requires Workers AI configured (so only an explicit `quality: "best"` reaches Muse); the Muse key is the OpenCode key, no new option (`opencode_vscode/atelier-image.mjs:154-183,825-831`). Never in the environment or `argv` (ADR-0079, ADR-0081, ADR-0103). |
+| `atelier_image_account_id` | str | empty | Cloudflare account id (32 hexadecimal characters) for Workers AI; empty disables Workers AI image generation, same effect on the Muse fallback as the token (`opencode_vscode/atelier-image.mjs:154-183,825-831`; ADR-0079, ADR-0081, ADR-0103). |
 
 The password and the MCP URL are never shown in the logs. The generated
 configuration also carries the root key `username: "opencode"`
@@ -500,7 +500,7 @@ subagents, each behind its own option (default `true`):
 | `git-writer` | Calls the image wrapper, which pins `#!/bin/bash -p` and `PATH`, validates the current branch and files, stages literally, runs the image review gate `/etc/review-gate.sh` with `REVIEW_GATE_NO_REUSE=1`, accepts only the receipt named by that gate output, commits and pushes `origin`; no direct git. Verifiable bounds: `--no-renames` in the index check, `.git` refused as a file or a directory, roots resolved with `realpath` before comparison, timeouts (API 10/60 s, push 120 s). | one `shell` allow: `/etc/git-writer.sh` (matched at the start of the command: a guardrail, not isolation, ADR-0020); no `read`, `glob`, `external_directory`, `skill` or `edit`; no direct git, no `git credential`. |
 | `github-writer` | Reads, comments or opens a pull request on the app repository. | one `shell` allow: `/etc/github-api.sh` (anchored at the start of the command); `read` covers `/share/opencode/*` and `/tmp/opencode/*` because the body path is free (no `read *`, no `glob`), with `/etc`, `/proc`, `/config`, `/data` and the secrets denied; `external_directory` limited to `/tmp/opencode/*`; no `edit`, no `skill`, no free shell, no direct `git`. The wrapper exposes `read`, `comment` and `pr` only; dispatch for `/etc/github-fallback.sh` lives in a separate `/etc/github-dispatch.sh` wrapper (`opencode_vscode/github-dispatch.sh:6,64-77`), outside this agent's allowed path (ADR-0071). |
 | `playwright` | Local visual captures (deck, HTML/SVG/image, PDF, PPTX/ODP) via `/etc/playwright-capture.sh`; outputs in `/share/opencode/captures/` (`deck` keeps `shots/`); the orchestrator routes captures here, not to `coder`. | one `shell` allow: `/etc/playwright-capture.sh*` (anchored at the start of the command; the wrapper validates subcommands, paths and options); `read` and `glob` with sensitive paths denied, `external_directory` on `/share/opencode` only; no `edit`, no `skill`, no subagent, no MCP; `steps: 10`; `model: opencode-go/deepseek-v4.1-flash#low` (ADR-0046, ADR-0047). |
-| `image` | Cloudflare Workers AI image generation from a description only in the main app mode, via `/etc/atelier-image.sh`; output in `/share/opencode/images/<name>.png` (default `image.png`); the orchestrator routes images here, never to `coder` or `playwright`; `quality: "best"` is refused in main mode (family routing and Muse fallback: ADR-0103). | one literal `shell` allow: `/etc/atelier-image.sh` (no wildcard, no argument); `read`, `glob`, `edit` on `images/*` and `/share/opencode/images/*` only, sensitive paths denied after the allows; no `external_directory`, `skill`, `subagent`, MCP or web; `steps: 10`; `model: opencode-go/deepseek-v4.1-flash#low` (ADR-0081, ADR-0103). |
+| `image` | Image generation from a description only in the main app mode, via `/etc/atelier-image.sh`: Cloudflare Workers AI by default until the daily quota, then automatic Muse Image 2 fallback (quota reached or HTTP 429 only), and Muse direct on `quality: "best"`; output in `/share/opencode/images/<name>.png` (default `image.png`); no daily Muse cap in the main app (ADR-0103, since 0.35.0); the orchestrator routes images here, never to `coder` or `playwright`. | one literal `shell` allow: `/etc/atelier-image.sh` (no wildcard, no argument); `read`, `glob`, `edit` on `images/*` and `/share/opencode/images/*` only, sensitive paths denied after the allows; no `external_directory`, `skill`, `subagent`, MCP or web; `steps: 10`; `model: opencode-go/deepseek-v4.1-flash#low` (ADR-0081, ADR-0103). |
 
 After a documentation change, the orchestrator runs `docs-checker`: a
 `DOC_CHECK: BLOCK` goes back to the `coder`, then the `reviewer`/gate decides.
@@ -591,12 +591,17 @@ global deny, `read`/`glob`/`edit` only on `images/*` and
 `/data`, `/etc`, `/proc`, `/sys`, secrets, `.storage`, `.git`,
 `.git-credentials`, `.env` and `..` traversal (`:6-83`); no
 `external_directory`, `skill`, `subagent`, `webfetch`, `websearch` or MCP.
-The prompt (`:85`) requires writing `images/.atelier-image-request.json` with
-`edit` (one JSON object `{"type":"image","prompt":"…","name":"…"}`; prompt
-1–500 printable characters, optional `name`, description only, never the
-conversation or personal data), calling `/etc/atelier-image.sh` alone with no
-argument, prefix, redirection or substitution, reading the printed absolute
-PNG path and re-reading the PNG with `read`; it forbids `preview`, secrets
+The prompt (`:85`; description `:2`) requires writing
+`images/.atelier-image-request.json` with `edit` (one JSON object
+`{"type":"image","prompt":"…","name":"…"}`; prompt 1–500 printable characters,
+optional `name`, optional `quality: "best"` only on an explicit
+« meilleure qualité » request; description only, never the conversation or
+personal data), calling `/etc/atelier-image.sh` alone with no argument,
+prefix, redirection or substitution, reading the printed absolute PNG path
+and re-reading the PNG with `read`; it states that generation runs through
+Workers AI until the daily quota then automatically falls back to Muse Image
+2, that `quality: "best"` goes straight to Muse, that a failure or quota
+error is reported simply without looping, and it forbids `preview`, secrets
 and sexual/violent/dangerous content.
 
 The wrapper (`opencode_vscode/atelier-image.sh:118-194`) keeps the family
@@ -611,7 +616,7 @@ Node; `opencode_vscode/atelier-image.sh:93-103`,
 `opencode_vscode/atelier-image.mjs:117-120`). The wrapper accepts exactly
 `/share/opencode` or a family session directory; any other cwd is refused
 (`:117-150`). The Node script
-(`opencode_vscode/atelier-image.mjs:46-77,154-183,217-300,514-532,800-836`)
+(`opencode_vscode/atelier-image.mjs:46-77,154-183,217-310,523-541,731-840`)
 reads `atelier_image_token` and `atelier_image_account_id` from
 `/data/options.json` (no environment, `argv` or logs), calls the fixed
 Cloudflare Workers AI provider `@cf/black-forest-labs/flux-1-schnell` with
@@ -621,16 +626,24 @@ disabled), and enforces **20/day total in main mode** (account and global caps
 both 20, account key `images`) while the family mode keeps 8/day per account
 and 30/day global in `/data/portal/image-quota.json` (UTC reset, atomic file
 write, mode `600`; `writeQuota` creates `/data/portal` mode `700` if missing;
-limits via `globalLimitForOutDir`/`accountLimitForOutDir`, `:217-223`). Quota
-or billing errors fail closed in main mode. The quota increment remains
-unlocked (ADR-0079 limit). In the **family profile** (ADR-0103), the same
-module adds `quality: "best"` → Muse direct (does not consume the Workers AI
-quota), otherwise Workers AI until the local quota then **fallback to Muse**
-(quota reached or HTTP 429 only), with Muse counters **10/day per account and
-40/day global** and the OpenCode API key read via `opencode auth export`
-(never printed, env or `argv`; no new option; `:534-782,800-836`). The
-**main app mode** stays on Workers AI and refuses `quality: "best"` with a
-clear message (`planRoute`, `:722-734`).
+limits via `globalLimitForOutDir`/`accountLimitForOutDir`, `:217-223`). An
+HTTP 402 answer still fails closed (`:380-407`); the quota increment remains
+unlocked (ADR-0079 limit). In **both modes** (ADR-0103; main app since
+0.35.0), the module routes `quality: "best"` → Muse direct (does not consume
+the Workers AI quota), otherwise Workers AI while the local quota remains,
+then **fallback to Muse** on the local quota reached or HTTP 429 only
+(`planRoute`, `:731-737`; `main`, `:809-840`; another Workers AI failure has
+no fallback, `shouldFallbackToMuse`, `:727-729`). The quota fallback requires
+Workers AI configured (checked before Muse for a non-`best` request,
+`:825-831`). Muse uses the OpenCode API key read via `opencode auth export`
+(never printed, env or `argv`; no new option; `:543-725,765-791`); the Muse
+counters **10/day per account and 40/day global** apply in family mode only
+— in the main app mode the Muse limits are `Infinity`
+(`museGlobalLimitForOutDir`/`museAccountLimitForOutDir`, `:225-231`,
+`assertMuseQuotaAvailable`, `:252-263`), so **no daily Muse spending cap**
+(explicit user decision of 2026-12-28; counters still incremented for
+information, `:778-781`). The Muse quota is counted and persisted right
+after the HTTP 2xx, before body parsing (`callMuse`, `:627-647`).
 `image_agent_enabled` is `true` in the read-write profile and `false` in the
 read-only and family profiles (`opencode_vscode/config.yaml:44-46,75-77`,
 `opencode_vscode_ro/config.yaml:44,73`); `run.sh` provisions `agents.image`

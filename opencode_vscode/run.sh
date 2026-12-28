@@ -960,7 +960,7 @@ if [ "$FAMILY_MODE" != "true" ] && [ "$SEED_AGENTS_MD" = "true" ] && [ ! -f /sha
   `page`/`pdf`/`office` ecrivent dans `/share/opencode/captures/`, `deck` dans
   `presentations/cyber-2026-12/shots/` ; options bornees, jamais `/config`),
   et l'image genere une image via `/etc/atelier-image.sh` a partir d'une
-  description seule, dans `/share/opencode/images/` (quota 20/jour).
+  description seule, dans `/share/opencode/images/` (Workers AI 20/jour puis Muse Image 2 en repli ; `quality:"best"` = Muse direct, sans plafond quotidien Muse).
   Pour utiliser l'orchestrator par defaut : option `default_agent: orchestrator`.
 - `/share/opencode` = espace de travail, `/config` = configuration Home Assistant,
   `/data` = etat prive de l'app.

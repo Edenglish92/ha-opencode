@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.35.0
+
+- **Main app: same image routing Workers AI → Muse Image 2 as the family
+  atelier, no daily Muse spending cap (ADR: 0103)**:
+  `opencode_vscode/atelier-image.mjs` applies in the main app mode
+  (`/share/opencode/images`) the routing already delivered for the family
+  atelier in 0.34.0: `quality: "best"` → Muse direct without consuming the
+  Workers AI quota (`planRoute`, `:731-737`); otherwise Workers AI while the
+  local daily quota remains (20/day total, account and global both 20), then
+  fallback to Muse when the quota is reached or the provider answers HTTP 429
+  only (`shouldFallbackToMuse`, `:727-729`; `main`, `:809-840`); no other
+  Workers AI failure triggers Muse. The non-`best` quota fallback requires
+  Workers AI configured, in the main app as in the family mode
+  (`:825-831`). **No daily Muse cap in the main app** (explicit user decision
+  of 2026-12-28): `museGlobalLimitForOutDir`/`museAccountLimitForOutDir`
+  return `Infinity` for `/share/opencode/images` (`:225-231`), so
+  `assertMuseQuotaAvailable` never refuses there (`:252-263`) while the Muse
+  counters are still incremented for information (`:778-781`); family mode
+  keeps 10/day per account and 40/day global. Muse key unchanged: active
+  OpenCode API key read through `opencode auth export` (`/data/bin/opencode`),
+  never printed, env or `argv`, no new option. `opencode_vscode/atelier-image.sh`
+  comment updated (schema `quality` unchanged);
+  `opencode_vscode/config/image-agent.json` (`description` line 2, `system`
+  line 85) and `opencode_vscode/config/orchestrator-agent.json` (`system`
+  line 58) route images through `/etc/atelier-image.sh` (Workers AI then Muse,
+  `quality: "best"` on an explicit best-quality request, simple failure
+  message without looping), keeping the security rules, permissions and
+  `steps: 10`; `opencode_vscode/run.sh` seeded AGENTS.md line updated
+  (`:962-963`). Tests: `scripts/test-atelier-image.sh` (main `best` → Muse,
+  main quota reached → Muse, no daily Muse cap in main, family 10/40 kept,
+  quota fallback configuration check), `scripts/test-image-agent.sh`,
+  `scripts/check-writer-agents.sh`. Documentation: `opencode_vscode/DOCS.md`,
+  `opencode_vscode_famille/DOCS.md`, `README.md`,
+  `opencode_vscode/README.md`, ADR-0103 (main app delivered in 0.35.0).
+
 ## 0.34.0
 
 - **Family atelier: image routing Workers AI then Muse Image 2, explicit

@@ -876,8 +876,8 @@ if [ "$fail" -eq 0 ]; then
   expect_effect "$img" 'bash /etc/atelier-image.sh' deny "image wrapper prefixe bash"
   expect_effect "$img" '/etc/atelier-image.sh ; cat /data/options.json' deny "image wrapper suffixe ; cat"
   expect_effect "$img" 'cat /data/options.json' deny "image cat direct"
-  jq -e '.system | contains("images/.atelier-image-request.json") and contains("description seule") and contains("/etc/atelier-image.sh") and contains("preview") and contains("secret")' "$img" >/dev/null \
-    || err "image: prompt incomplet (protocole, description seule, wrapper, preview, secret)"
+  jq -e '.system | contains("images/.atelier-image-request.json") and contains("description seule") and contains("/etc/atelier-image.sh") and contains("preview") and contains("secret") and contains("\"quality\":\"best\"") and contains("Muse Image 2")' "$img" >/dev/null \
+    || err "image: prompt incomplet (protocole, description seule, wrapper, preview, secret, quality/Muse)"
   grep -Fq 'COPY config/image-agent.json /etc/image-agent.json' opencode_vscode/Dockerfile \
     || err "Dockerfile: COPY image-agent.json absent"
   grep -Fq 'IMAGE_AGENT=' opencode_vscode/run.sh \
@@ -886,7 +886,7 @@ if [ "$fail" -eq 0 ]; then
     || err "run.sh: defaut image_agent_enabled false attendu"
   jq -e 'any(.permissions[]; .action == "subagent" and .resource == "image" and .effect == "allow")' "$orch" >/dev/null \
     || err "orchestrator: allow subagent image absent"
-  jq -e '.system | contains("`image`") and contains("Workers AI")' "$orch" >/dev/null \
+  jq -e '.system | contains("`image`") and contains("Workers AI") and contains("Muse Image 2") and contains("quality:\"best\"")' "$orch" >/dev/null \
     || err "orchestrator: routage image absent du prompt"
   grep -Fq -- '--slurpfile imagefile /etc/image-agent.json' opencode_vscode/run.sh \
     || err "run.sh: slurpfile image absent"

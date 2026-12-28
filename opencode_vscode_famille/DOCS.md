@@ -42,8 +42,8 @@ Defaults are those of `opencode_vscode_famille/config.yaml:11-62`:
 | --- | --- | --- | --- |
 | `opencode_password` | password | empty | **Required**, at least 16 characters. Basic-auth password of the OpenCode API (user `opencode`); the app refuses to start below 16 (`opencode_vscode/run.sh:110-114`). |
 | `portal_admin_password` | password | empty | **Required in family mode**, at least 16 characters (`opencode_vscode/run.sh:118-126`). Used only to bootstrap the `admin` account when `/data/portal/accounts.json` does not exist (`family-portal.mjs:3297-3321`). |
-| `atelier_image_token` | password | empty | Cloudflare Workers AI token read by `/etc/atelier-image.mjs` from `/data/options.json`; empty disables Workers AI image generation. With token or account empty, only explicit `quality: "best"` requests reach Muse; the quota/HTTP 429 fallback requires Workers AI configured (the configuration failure arrives before the provider call/quota; ADR-0103). Never in the environment or `argv` (`opencode_vscode/atelier-image.mjs:154-183,816-822`; ADR-0079, ADR-0103). |
-| `atelier_image_account_id` | str | empty | Cloudflare account id (32 hexadecimal characters) for Workers AI; empty disables Workers AI image generation (same effect on Muse: only explicit `quality: "best"` requests reach it, the quota/HTTP 429 fallback requires Workers AI configured; ADR-0103) (`opencode_vscode/atelier-image.mjs:154-183,816-822`; ADR-0079, ADR-0103). |
+| `atelier_image_token` | password | empty | Cloudflare Workers AI token read by `/etc/atelier-image.mjs` from `/data/options.json`; empty disables Workers AI image generation. With token or account empty, only explicit `quality: "best"` requests reach Muse; the quota/HTTP 429 fallback requires Workers AI configured (the configuration failure arrives before the provider call/quota; ADR-0103; the same routing applies to the main app since 0.35.0). Never in the environment or `argv` (`opencode_vscode/atelier-image.mjs:154-183,825-831`; ADR-0079, ADR-0103). |
+| `atelier_image_account_id` | str | empty | Cloudflare account id (32 hexadecimal characters) for Workers AI; empty disables Workers AI image generation (same effect on Muse: only explicit `quality: "best"` requests reach it, the quota/HTTP 429 fallback requires Workers AI configured; ADR-0103; same routing in the main app since 0.35.0) (`opencode_vscode/atelier-image.mjs:154-183,825-831`; ADR-0079, ADR-0103). |
 | `portal_port` | port | `4097` | Portal TCP port, integer 1024–65535, HTTPS-only for browsers (`opencode_vscode/run.sh:127-136`, `family-portal.mjs:33,90-91,8319-8325`). |
 | `family_mode` | boolean | `true` | Enables the family branch: workspace `/data/atelier`, loopback OpenCode service, portal, forbidden `webfetch`/`websearch`, `plan`/`explore` disabled, `atelier` merged (`opencode_vscode/run.sh:6,49-51,147-151,871-874,1033-1035,1116-1118`). |
 | `atelier_agent_enabled` | boolean | `true` | Must stay `true` in family mode: the app exits if it is `false` (`opencode_vscode/run.sh:9-12`). |
@@ -1372,42 +1372,43 @@ at `:1214-1217`). CSP is unchanged, with
   (`opencode_vscode/atelier-image.sh:93-103`,
   `opencode_vscode/atelier-image.mjs:93-125`). Only the description is sent,
   never the conversation thread, account name or personal data.
-- **Provider and routing (family)**: `/etc/atelier-image.mjs` reads
+- **Provider and routing (family; same routing in the main app since
+  0.35.0)**: `/etc/atelier-image.mjs` reads
   `atelier_image_token` and `atelier_image_account_id` (32 hexadecimal
   characters) from `/data/options.json`, both empty by default (disabled);
   the token is never in the environment, `argv` or logs (`:154-183`). Workers
   AI calls the fixed host `api.cloudflare.com` with `POST
   /client/v4/accounts/<account_id>/ai/run/@cf/black-forest-labs/flux-1-schnell`
-  and `{"prompt":…,"steps":4}` (`:303-398`), bounded to 30 s, JSON response
+  and `{"prompt":…,"steps":4}` (`:312-407`), bounded to 30 s, JSON response
   ≤ 4 MiB, decoded base64 ≤ 3 MiB, JPEG signature `FF D8 FF`, dimensions
-  ≤ 4096 px (`:46-77,400-452`). The JPEG is converted to PNG by Chromium in
+  ≤ 4096 px (`:46-77,409-461`). The JPEG is converted to PNG by Chromium in
   the image (offline, JavaScript disabled, `data:`/`blob:`/`about:blank` only,
-  `:469-512`), verified, and written `<name>.png` (default `name` = `image`,
-  `-2`, `-3`… on collision, mode `644`, delete on failure, `:514-532`); the
-  absolute path is printed on stdout. In family mode the routing
-  (`planRoute`, `:722-734`; `main`, `:800-836`) is: `quality: "best"` →
+  `:478-521`), verified, and written `<name>.png` (default `name` = `image`,
+  `-2`, `-3`… on collision, mode `644`, delete on failure, `:523-541`); the
+  absolute path is printed on stdout. The routing
+  (`planRoute`, `:731-737`; `main`, `:809-840`) is: `quality: "best"` →
   **Muse direct** (does not consume the Workers AI quota); otherwise Workers
   AI while the local daily quota remains, and **fallback to Muse** when the
   local Workers AI quota is reached or the provider answers HTTP 429
-  (`shouldFallbackToMuse`, `:718-720`); any other Workers AI failure (network,
+  (`shouldFallbackToMuse`, `:727-729`); any other Workers AI failure (network,
   HTTP 400, content refusal) fails without Muse. The quota fallback requires
   Workers AI to be configured: for a non-`best` request the configuration
-  check runs before Muse (`main`, `:816-822`), so with empty Cloudflare
+  check runs before Muse (`main`, `:825-831`), so with empty Cloudflare
   credentials only an explicit `quality: "best"` reaches Muse. If Muse is
-  required but the key is missing or its cap is reached, an explicit error is
-  returned on stderr (`[atelier-image] erreur: …`, non-zero exit) with no
-  other fallback.
+  required but the key is missing or its cap is reached (family only), an
+  explicit error is returned on stderr (`[atelier-image] erreur: …`, non-zero
+  exit) with no other fallback.
 - **Muse call and key**: `POST https://opencode.ai/inference/openai/v1/images/generations`,
   `Authorization: Bearer <key>` built in memory, body
   `{"model":"muse-image-2.0","prompt":…,"size":"1024x1024","output_format":"png"}`
-  (`buildMuseRequest`, `:534-554`), 30 s timeout, response ≤ 4 MiB
-  (`:556-616`); `data[0].b64_json` decoded, PNG signature and dimensions
-  ≤ 4096 px verified (`:640-667`), written `<name>.png` with the same helper
+  (`buildMuseRequest`, `:543-563`), 30 s timeout, response ≤ 4 MiB
+  (`:565-625`); `data[0].b64_json` decoded, PNG signature and dimensions
+  ≤ 4096 px verified (`:649-676`), written `<name>.png` with the same helper
   (exclusive `wx` creation, collision suffix, mode `644`, delete on failure,
   absolute path on stdout; the atomic write applies to the quota file only);
   no Chromium conversion for Muse. The Muse quota is counted and persisted
   right after the 2xx status, **before any body parsing** and before PNG
-  decode/write (`callMuse`/`generateMuse`, `:618-638,762-782`): even a 2xx
+  decode/write (`callMuse`/`generateMuse`, `:627-647,765-791`): even a 2xx
   with invalid JSON or without image keeps the quota counted; a rejected PNG
   or a write failure keeps it counted and deletes only the local file; a
   `writeQuota` failure propagates and no image is written. The key is the
@@ -1416,7 +1417,7 @@ at `:1214-1217`). CSP is unchanged, with
   "key"`, `integrationID` `opencode` or `opencode-go`, key matching
   `^[A-Za-z0-9._-]+$`), read by `spawnSync('/data/bin/opencode', ['auth',
   'export'])` with a bounded timeout/maxBuffer and only `PATH`/`HOME` in env
-  (`:669-716`); read only when Muse is needed, held in memory only, never
+  (`:678-725`); read only when Muse is needed, held in memory only, never
   printed, passed in env or `argv`; **no new app option**. If `opencode` is
   missing or no key is found, Muse fails closed with an explicit message.
 - **Quota and failure**: `/data/portal/image-quota.json` (mode `600`, atomic
@@ -1425,22 +1426,26 @@ at `:1214-1217`). CSP is unchanged, with
   in the main app mode (per-account and global caps both 20;
   `globalLimitForOutDir`/`accountLimitForOutDir`, `:217-223`; main-mode key
   `images`); Muse counters (`museGlobal`, `museAccounts`) enforce **10
-  images/day per account and 40/day globally** in family mode, backward
+  images/day per account and 40/day globally** in family mode only, backward
   compatible with an existing file without Muse fields (`normalizeQuota`,
-  `:189-215`; `assertMuseQuotaAvailable`, `:244-254`; `incrementMuseQuota`,
-  `:263-270`). At the Muse cap the wrapper returns an explicit error naming
-  the daily high-quality quota (10/day per account and 40/day global) and does
-  not fall back further. The quota file read-modify-write is **not locked**
-  (ADR-0079 limit; `readQuota`/`writeQuota`, `:272-301`): two concurrent
-  accounts may lose an increment (under-count) or slightly exceed the cap; no
-  lock is added. The missing `/data/portal` directory is created mode
-  `700` (`:290-300`). In the **main app mode the behaviour is unchanged**:
-  Workers AI only, 20/day, fail-closed, and `quality: "best"` is refused with
-  a clear message (`:722-734`); family Muse caps do not apply there.
-  Moderation relies on provider filters and prompt rules (refusal of sexual,
-  violent or dangerous content); the produced image is not content-inspected
-  (ADR-0049 limit), the wrapper prints its path on stdout
-  (`atelier-image.mjs:752-755,776-777`) and the agent re-reads the PNG with
+  `:189-215`; `assertMuseQuotaAvailable`, `:252-263`; `incrementMuseQuota`,
+  `:272-279`). In the **main app mode** since 0.35.0 the Muse limits are
+  `Infinity` (`museGlobalLimitForOutDir`/`museAccountLimitForOutDir`,
+  `:225-231`; explicit user decision of 2026-12-28): there is **no daily
+  Muse spending cap**; the counters are still incremented for information
+  (`:778-781`). At the family Muse cap the wrapper returns an explicit error
+  naming the daily high-quality quota (10/day per account and 40/day global)
+  and does not fall back further. The quota file read-modify-write is **not
+  locked** (ADR-0079 limit; `readQuota`/`writeQuota`, `:281-310`): two
+  concurrent accounts may lose an increment (under-count) or slightly exceed
+  the cap; no lock is added. The missing `/data/portal` directory is created
+  mode `700` (`:299-309`). In the **main app mode** the routing is the same
+  as family since 0.35.0: Workers AI 20/day then Muse fallback, `quality:
+  "best"` → Muse direct, with no daily Muse cap (`planRoute`, `:731-737`;
+  `main`, `:809-840`). Moderation relies on provider filters and prompt rules
+  (refusal of sexual, violent or dangerous content); the produced image is
+  not content-inspected (ADR-0049 limit), the wrapper prints its path on
+  stdout (`atelier-image.mjs:758,786`) and the agent re-reads the PNG with
   `read` when vision is available
   (`opencode_vscode/config/atelier-agent.json:191`).
 - **Gallery unchanged**: `ALLOWED_FILE_EXTS`
