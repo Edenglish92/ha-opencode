@@ -530,18 +530,33 @@ follows the image pin (ADR-0037).
   « Voir les fichiers des comptes » link was removed from `/admin`
   (`2012`); the nav carries `Fichiers des comptes` and
   « Voir les sessions OpenCode » stays.
-- **Mobile targets and motion**: under 860 px the controls listed in the
-  `@media (max-width: 859px)` block (`opencode_vscode/family-portal/app.css:2645-2712`,
-  selectors `:2646-2679`, declarations `:2680-2681`) have a 44 px clickable area
+- **Mobile targets and motion**: autonomous interactive controls (buttons,
+  form controls, thread/file/folder actions, theme options) have a clickable
+  area of at least 40x40 px in the base stylesheet, and 44 px under 860 px
+  (ADR-0100); inline links inside Markdown text stay inline (see below).
+  Base controls: `.theme-options button` (`app.css:424-434`),
+  `.copy-btn`/`.code-copy` (`:1057-1070`), `.attach-remove` (`:1522-1530`),
+  `.toast-close` 40x40 (`:1582-1596`), `button.usage-chart-mode`
+  (`:1995-2005`), `button.usage-chart-legend-item` (`:2018-2033`),
+  `.file-download` (`:2470-2481`), `.attach-label` (`:1454-1459`),
+  `.folder-open` (`:2290-2305`), `.folder-crumb` (`:2380-2392`),
+  `.action button` (`:2228-2231`), `.threads-panel summary` (`:2736-2742`),
+  `button.linklike` (`:538-549`, natural text width);
+  `.thread-select-label` carries the 40x40 target while the native
+  `.thread-select` checkbox itself stays small (`:723-743`). Under 860 px the
+  controls listed in the `@media (max-width: 859px)` block
+  (`opencode_vscode/family-portal/app.css:3184-3262`, selectors `:3185-3221`,
+  declarations `:3222-3223`) have a 44 px clickable area
   (`min-height`/`min-width: 44px` for buttons, nav links, the theme summary and
   options, thread items/actions, copy/attach/toast/scroll controls, admin and
   gallery action links, `main p a`/`.file-name`/`.thread-admin-item a` and
-  `label.check`; visible fields are at least 44 px high, `:2684-2688`); inline
+  `label.check`; visible fields are at least 44 px high, `:3226-3230`); inline
   links rendered inside Markdown text (`li`/`th`/`td`/headings) remain inline
-  (`markdown.js:494-497`, `.markdown-body a` `app.css:1192-1201`). Desktop
-  keeps the base 40 px thread actions (`app.css:803-818`) and
+  (`markdown.js:556-568`; contexts `:576,598-610,629-638`,
+  `.markdown-body a` `app.css:1215-1224`). Desktop
+  keeps the base 40 px thread actions (`app.css:813-835`) and
   `prefers-reduced-motion` disables animations, smooth scrolling and
-  spinner/refresh animations (`:2824-2841`).
+  spinner/refresh animations (`:3387-3404`).
 - **Thread list**: each item shows the thread title, date, active marker
   (`aria-current="true"`), rename and delete icon actions (delete disabled
   while the thread is busy) and the « Nouvelle discussion » button
@@ -549,11 +564,11 @@ follows the image pin (ADR-0037).
   The rename/delete `.thread-actions`/`.thread-action` controls stretch to
   the full height of the `.thread-item`/`.thread-open` block
   (`align-items/align-self: stretch`, `height: auto`, matching 10 px radii
-  and transparent border, `opencode_vscode/family-portal/app.css:795-817`);
+  and transparent border, `opencode_vscode/family-portal/app.css:813-835`);
   the base target is 40 px on desktop (the former 36 px override was removed)
-  and 44 px under 860 px (`app.css:2645-2681`), and no
+  and 44 px under 860 px (`app.css:3184-3262`), and no
   `flat`/`3d`/`glass`/`paper` block reimposes height, alignment or flex on
-  those controls (`app.css:2216-2563`).
+  those controls (`app.css:2755-3102`).
   Selection also accepts `#thread=<id>` (`app.js:2010-2041`); `refreshThreads`
   relaunches polling after a selection reset (`app.js:3145-3161`).
 - **Multiple selection and deletion of threads (0.21.0)**: in the
@@ -601,9 +616,10 @@ follows the image pin (ADR-0037).
   enabled, else `#new-thread` (`focusThreadsAfterDelete`, `app.js:2115-2127`).
   CSS: `.threads-selection` (flex-wrap), `.threads-selection button`,
   `.thread-select-label`, `.thread-select` and `.thread-select:disabled`
-  (`opencode_vscode/family-portal/app.css:694-726`); 44 px mobile targets are
-  kept for `.thread-select-label` and `.threads-selection button`
-  (`:2653-2654,2672,2698`). Tests:
+  (`opencode_vscode/family-portal/app.css:710-743`); base 40 px and 44 px
+  mobile targets are kept for `.thread-select-label` and
+  `.threads-selection button` (`:3184-3262`, `.thread-select-label`
+  `:3192,3214`, `.threads-selection button` `:3193`). Tests:
   `scripts/test-family-portal.mjs:13190-13376` (HTTP route, persistence, cap),
   `:13378-13475` (markup, CSS), `:13879-14180` (VM `initChat`
   selection/modal/focus), `:14182-14277` (failed save keeps API, memory,
@@ -755,10 +771,10 @@ follows the image pin (ADR-0037).
   (`family-portal.mjs:2016-2545`).
 - **Themes, palettes and design styles**: light / dark / system (default
   `prefers-color-scheme`) and blue / violet / amber accents are CSS custom
-  properties (`opencode_vscode/family-portal/app.css:1-198`), including
+  properties (`opencode_vscode/family-portal/app.css:1-204`), including
   dark-accent blocks for `:root:not([data-theme])[data-accent="violet"|"amber"]`
-  (`:151-167`); `--border-strong` is `#8a8a80` in light (`:14`) and `#6b7280`
-  in dark (`:71,127`), applied to meaningful borders (`:464,498,529,1402`).
+  (`:157-173`); `--border-strong` is `#8a8a80` in light (`:14`) and `#6b7280`
+  in dark (`:77,133`), applied to meaningful borders (`:479,513,545,1425`).
   A separate device preference (`atelier-style`, default `classic`) selects
   one of five design styles: `classic` (unchanged base appearance), `flat`
   (2 px radii, strong borders, no shadow/gradient), `3d` (relief shadows,
@@ -767,14 +783,14 @@ follows the image pin (ADR-0037).
   `-webkit-backdrop-filter`, highlight borders, decorative radial background,
   opaque `@supports not (backdrop-filter: blur(1px))` fallback) and `paper`
   (warm CSS washes, soft sheet shadow, 4 px radii, system serif titles)
-  (`app.css:2216-2563`). En thème système sombre, les mêmes variables sont
+  (`app.css:2755-3102`). En thème système sombre, les mêmes variables sont
   reprises sous `@media (prefers-color-scheme: dark)` pour
   `:root:not([data-theme])[data-style="3d"|"glass"|"paper"]`
-  (`app.css:171-197`), avec un bloc sans effet pour `flat`.
+  (`app.css:177-203`), avec un bloc sans effet pour `flat`.
   La barre `.bar` en style glass reste translucide par la couleur, sans
-  `backdrop-filter` (`app.css:2378-2387`), et porte `z-index: 105`
-  (`app.css:293-296`) au-dessus des toasts (`z-index: 100`,
-  `app.css:1522-1536`) pour que le panneau thème mobile fixe reste positionné
+  `backdrop-filter` (`app.css:2917-2926`), et porte `z-index: 105`
+  (`app.css:308-311`) au-dessus des toasts (`z-index: 100`,
+  `app.css:1546-1560`) pour que le panneau thème mobile fixe reste positionné
   par le viewport et au-dessus des toasts ; ni `.bar` ni `body` n'utilise
   `transform`/`filter`/`perspective`/`contain`. Styles are scoped to
   `:root[data-style="…"]` and
@@ -782,9 +798,9 @@ follows the image pin (ADR-0037).
   never the text colour variables; glass surfaces are composited over
   `--bg` and the two decorative gradient colours in the AA test
   (`scripts/test-family-portal.mjs:9415-9453`). The Design buttons form a
-  three-column grid (`app.css:404-407`) and `prefers-reduced-motion` (`:2824-2841`)
+  three-column grid (`app.css:419-422`) and `prefers-reduced-motion` (`:3387-3404`)
   neutralises the added transitions, including the `.msg-enter` arrival
-  animation (`:2837`). The header « Thème » menu
+  animation (`:958-959`). The header « Thème » menu
   (`themeMenuHtml`, `family-portal.mjs:1562-1590`) is present
   on signed-in pages and on the anonymous login/TOTP/setup pages (`layout`,
   `1396-1450`); `theme.js` is loaded in `<head>` before `app.css`, without
@@ -799,7 +815,18 @@ follows the image pin (ADR-0037).
   `aria-pressed`, system-change listener and service-worker registration, and
   returns focus to the menu `<summary>` when a click or Escape closes the
   `<details>` (`pwa.js:78-138,205-209`). The UI uses
-  system fonts; chat controls use inline SVG icons built in DOM (`svgIcon`,
+  system fonts and the portal type scale, defined as CSS tokens in `:root`
+  (`--fs-meta: 0.8rem`, `--fs-body: 1rem`, `--fs-h3: 1.25rem`,
+  `--fs-h2: 1.5625rem`, `--fs-h1: 1.953rem`, ratio 1,25 on a 16 px base,
+  `app.css:32-37`; ADR-0100); every `font-size` uses one of these tokens,
+  with four explicit exceptions (ADR-0100): the `html, body` 16 px base
+  (`app.css:225`), `.admin-usage-svg text` at 10 px for the SVG chart
+  geometry (`app.css:1739-1744`), `.viewer-glyph` at
+  `calc(var(--fs-h1) * 1.5)` (`app.css:2669-2673`) and
+  `pre code { font-size: inherit }` (`app.css:1201-1206`), with
+  `text-wrap: balance` on headings and `text-wrap: pretty` on paragraphs
+  (`app.css:279-287,1093-1097`). Chat
+  controls use inline SVG icons built in DOM (`svgIcon`,
   `app.js:99-122`) while gallery file icons are emoji glyphs (`iconFor`,
   `app.js:48-58`; rendered with `textContent` in `renderGallery`,
   `app.js:532-650`). No external font, icon library or network resource, and
@@ -807,9 +834,10 @@ follows the image pin (ADR-0037).
   `family-portal.mjs:132-135`).
 - **Accessibility details**: visible focus is kept on the textarea and the
   « Joindre » label (`#attach-input:focus-visible + .attach-label`,
-  `aria-label="Joindre un fichier"`, `app.css:1447-1450`,
-  `family-portal.mjs:1849`); 44 px targets on mobile and reduced-motion rules
-  are described in « Layout » above; screen-reader announcements use
+  `aria-label="Joindre un fichier"`, `app.css:1471-1475`,
+  `family-portal.mjs:1849`); base 40x40 px and 44 px mobile targets, the type
+  scale and reduced-motion rules are described in « Layout » and
+  « Themes » above; screen-reader announcements use
   `#live-announcer` only (`family-portal.mjs:1841`, `app.js:4933-4971`).
   `#typing` is `aria-hidden="true"` (its moving label is not a second live
   region); only `#status` (`role="status"`) announces the current activity or
@@ -1432,7 +1460,7 @@ at `:1214-1217`). CSP is unchanged, with
   `createElement`/`textContent`, no `innerHTML`. The controls are a wrapping
   flex row (`opencode_vscode/family-portal/app.css:1850-1856`), readable in
   all five styles and two themes without changing base text colours, and
-  `select` keeps its 44 px mobile height (`app.css:2684-2688`).
+  `select` keeps its 44 px mobile height (`app.css:3226-3230`).
 - **Selection and deletion (0.14.6)**: `renderFilesPage` adds a
   `.gallery-selection` bar above `#gallery` (`#gallery-select-all`,
   `#gallery-selected-count` `aria-live="polite"`,
@@ -1576,7 +1604,8 @@ at `:1214-1217`). CSP is unchanged, with
   rows are rendered `hidden` initially so the server markup matches the root
   view, and empty states are adapted to the current view. CSS adds
   `.folders`/`.folder-open`/breadcrumb
-  styles and 44 px mobile targets (`opencode_vscode/family-portal/app.css:1890-2019,2787-2865`);
+  styles, 40 px base controls and 44 px mobile targets
+  (`opencode_vscode/family-portal/app.css:2282-2411,3184-3262`);
   tests `scripts/test-family-portal.mjs:18647-19313`.
 - **Confirmed recursive folder deletion in `Ma galerie` and `Fichiers des
   comptes` (0.29.0, ADR-0097, amending ADR-0094/0096)**: the 0.28 limitation
@@ -1613,7 +1642,9 @@ at `:1214-1217`). CSP is unchanged, with
   Escape/backdrop/Cancel, focus on Cancel and restoration, all
   `textContent`) and show the path, recursive listed-file count when > 0 and
   « Le dossier et tout son contenu seront supprimés définitivement. ».
-  `renderGallery` creates a single `.file-meta` per card (`app.js:793`).
+  `renderGallery` creates a single `.file-meta` per card (`app.js:793`),
+  which wraps a long MIME type with `overflow-wrap: anywhere` in `--fs-meta`
+  (`opencode_vscode/family-portal/app.css:2445-2449`; ADR-0100).
   Confirmation sends `POST` JSON with `X-CSRF-Token`/`Accept`; 401 redirects
   to `/login`, HTTP/network errors go to `#gallery-error` /
   `#admin-files-error`, success sets `Dossier supprimé.` in
@@ -1622,8 +1653,9 @@ at `:1214-1217`). CSP is unchanged, with
   files from the DOM, keeps other accounts and unrelated selection, updates
   counters/empty states and selection) and moves focus
   (`app.js:1572-1576,1698-1735,1895-1955,2217-2315,2616-2692`). CSS adds
-  `.folder` (`1890-1896`) and `.folder-delete` with focus-visible outline and 44 px mobile targets
-  (`app.css:1923-1945,2815,2844`); no dependency, CSP unchanged, no
+  `.folder` (`2282-2288`) and `.folder-delete` with focus-visible outline, base
+  40 px controls (`.folder-open`, `.folder-crumb`, `2316-2328`) and 44 px mobile
+  targets (`app.css:3184-3262`); no dependency, CSP unchanged, no
   `innerHTML`, no persistent state. Tests `scripts/test-family-portal.mjs:19319-20188`
   (six new tests, suite 163 green).
 - **Server-side deletion routes (0.14.6)**: `POST /api/me/files/delete`
@@ -1722,13 +1754,14 @@ at `:1214-1217`). CSP is unchanged, with
   `body.modal-open` locks scrolling (`setViewerBackgroundInert`,
   `app.js:993-1019`; `app.css:231-233`). Long titles keep a full `title`
   attribute (`app.js:1176-1179`) and wrap (`white-space: normal;
-  overflow-wrap: anywhere`, `app.css:2082-2088`); meta wraps with
-  `overflow-wrap: anywhere` (`app.css:2157-2163`). The viewer styles
-  (`app.css:2050-2180`) respond in all five design styles (`flat`, `3d`,
-  `glass` with opaque fallback, `paper`, default `classic`), keep 44 px mobile
-  targets for `.file-download`/`.viewer-download`/`.viewer-actions button`
-  (`app.css:2669-2675`), fit a 600 px viewport (`app.css:2567-2593`),
-  neutralise motion under `prefers-reduced-motion` (`app.css:2824-2841`) and
+  overflow-wrap: anywhere`, `app.css:2619-2625`); meta wraps with
+  `overflow-wrap: anywhere` (`app.css:2695-2702`). The viewer styles
+  (`app.css:2587-2714`) respond in all five design styles (`flat`, `3d`,
+  `glass` with opaque fallback, `paper`, default `classic`), keep base 40 px
+  and 44 px mobile targets for
+  `.file-download`/`.viewer-download`/`.viewer-actions button`
+  (`app.css:3184-3262`), fit a 600 px viewport (`app.css:3106-3132`),
+  neutralise motion under `prefers-reduced-motion` (`app.css:3387-3404`) and
   reference no external resource. Limits: no rendered `.pptx` preview, HTML
   and SVG previews capped at 1 MiB, iframe keyboard relay and
   click/auxclick interception silently disabled if `contentDocument` is
@@ -1997,9 +2030,9 @@ Administrator-only pages (`family-portal.mjs:6287-6305,8135-8231`):
   (`app.css:1848-1850`). CSS adds card relief and animated chevrons for the
   sections (`app.css:1809-1920`) and chart controls (`app.css:1952-2172`),
   with 44 px mobile targets for the new buttons inside the preserved
-  ADR-0092 block (`app.css:3233-3354`; buttons `:3342-3345`,
-  `.admin-usage-svg { max-width: 100%; }` at `:3338-3340`, session link
-  `:3351-3353`). Routes, OpenCode reads, budgets, caches and privacy are
+  ADR-0092 block (`app.css:3267-3385`; buttons `:3373-3376`,
+  `.admin-usage-svg { max-width: 100%; }` at `:3369-3371`, session link
+  `:3382-3384`). Routes, OpenCode reads, budgets, caches and privacy are
   unchanged; no dependency, no persistent state. Tests:
   `scripts/test-family-portal.mjs:20330-20991` adds 4 tests (JSON escaping
   and structure, three closed `/admin` sections with `app.js` and JSON,
@@ -2009,7 +2042,7 @@ Administrator-only pages (`family-portal.mjs:6287-6305,8135-8231`):
   values, patterns/reduced motion/guard); existing markup assertions were
   adapted and the full suite is green.
 - **Mobile administration cards (0.24.0, ADR-0092)** — on
-  `@media (max-width: 859px)` (`app.css:3233-3354`), both admin tables
+  `@media (max-width: 859px)` (`app.css:3267-3385`), both admin tables
   (`.admin-table` on Comptes `family-portal.mjs:2683-2687` and Usage
   `:2615-2619`, plus the chart data table `:2522-2525`) become stacked cards:
   `thead` kept in the DOM and visually hidden (`position: absolute; 1px;

@@ -20989,3 +20989,166 @@ test('admin 0.30.0 (VM initAdminUsageChart) : motifs >8 comptes, reduced motion,
   );
   assert.doesNotThrow(() => context.__usageChart.initAdminUsageChart());
 });
+
+// ---------------------------------------------------------------------------
+// 27. Echelle typographique, cibles tactiles 40 px et .file-meta (0.32.0)
+// ---------------------------------------------------------------------------
+
+test('design-ui 0.32.0 (statique) : jetons --fs-*, aucune taille litterale < 16px, cibles 40 px, .file-meta', () => {
+  const cssText = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'app.css'), 'utf8');
+  const rootVars = parseRootVars(cssText).get(':root');
+  assert.ok(rootVars, 'bloc :root present');
+
+  // 1. Echelle de rapport 1,25 (base 16px).
+  assert.equal(rootVars['--fs-meta'], '0.8rem');
+  assert.equal(rootVars['--fs-body'], '1rem');
+  assert.equal(rootVars['--fs-h3'], '1.25rem');
+  assert.equal(rootVars['--fs-h2'], '1.5625rem');
+  assert.equal(rootVars['--fs-h1'], '1.953rem');
+
+  // Regles de base uniquement : on retire les blocs @media (imbriques compris).
+  const cleanCss = cssText.replace(/\/\*[\s\S]*?\*\//g, '');
+  let baseCss = '';
+  for (let i = 0; i < cleanCss.length; ) {
+    const at = cleanCss.indexOf('@media', i);
+    if (at === -1) {
+      baseCss += cleanCss.slice(i);
+      break;
+    }
+    baseCss += cleanCss.slice(i, at);
+    let j = cleanCss.indexOf('{', at);
+    let depth = 0;
+    for (; j < cleanCss.length; j += 1) {
+      if (cleanCss[j] === '{') depth += 1;
+      else if (cleanCss[j] === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          j += 1;
+          break;
+        }
+      }
+    }
+    i = j;
+  }
+  const ruleList = [...baseCss.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({
+    selectors: m[1]
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean),
+    declarations: m[2],
+  }));
+  const valuesOf = (declarations, property) =>
+    [...declarations.matchAll(new RegExp(`(?:^|;)\\s*${property}\\s*:\\s*([^;]+)`, 'g'))].map((m) =>
+      m[1].trim(),
+    );
+  const rulesFor = (selector) => ruleList.filter((rule) => rule.selectors.includes(selector));
+
+  // 2. Aucune declaration font-size litterale hors jetons et exceptions.
+  const tokenValue = /^var\(--fs-(?:meta|body|h3|h2|h1)\)$/;
+  const tokenCalc = /^calc\(var\(--fs-(?:meta|body|h3|h2|h1)\) \* [0-9.]+\)$/;
+  let tokenUses = 0;
+  for (const rule of ruleList) {
+    for (const value of valuesOf(rule.declarations, 'font-size')) {
+      if (tokenValue.test(value) || tokenCalc.test(value)) {
+        tokenUses += 1;
+        continue;
+      }
+      if (value === 'inherit') continue;
+      const isHtmlBody =
+        value === '16px' && rule.selectors.every((s) => s === 'html' || s === 'body');
+      const isSvgAxis = value === '10px' && rule.selectors.includes('.admin-usage-svg text');
+      assert.ok(
+        isHtmlBody || isSvgAxis,
+        `font-size litterale hors jetons: ${rule.selectors.join(', ')} -> ${value}`,
+      );
+    }
+  }
+  assert.ok(tokenUses >= 40, `jetons --fs-* employes (${tokenUses} declarations)`);
+
+  // 3. Cibles tactiles de base >= 40x40 px (la liste mobile 44 px reste a part).
+  const baseTargets = [
+    '.theme-options button',
+    '.copy-btn',
+    '.code-copy',
+    '.attach-remove',
+    '.toast-close',
+    'button.usage-chart-mode',
+    'button.usage-chart-legend-item',
+    '.file-download',
+    '.attach-label',
+    '.folder-open',
+    '.folder-crumb',
+    '.action button',
+    '.threads-panel summary',
+    'button.linklike',
+  ];
+  for (const selector of baseTargets) {
+    const rules = rulesFor(selector);
+    assert.ok(rules.length > 0, `regle de base presente: ${selector}`);
+    const sized = rules.some((rule) => {
+      const heights = [...valuesOf(rule.declarations, 'min-height'), ...valuesOf(rule.declarations, 'height')];
+      return heights.some((value) => parseFloat(value) >= 40);
+    });
+    assert.ok(sized, `cible tactile de base >= 40px: ${selector}`);
+  }
+  // Largeur minimale >= 40px uniquement pour les controles carres qui la
+  // declarent : les autres gardent leur largeur naturelle de texte.
+  for (const selector of ['.toast-close', '.thread-select-label']) {
+    const sized = rulesFor(selector).some((rule) =>
+      [...valuesOf(rule.declarations, 'min-width'), ...valuesOf(rule.declarations, 'width')].some(
+        (value) => parseFloat(value) >= 40,
+      ),
+    );
+    assert.ok(sized, `largeur de base >= 40px: ${selector}`);
+  }
+  // La case elle-meme reste petite : le label porte la cible 40x40.
+  const threadSelectLabel = rulesFor('.thread-select-label');
+  assert.ok(
+    threadSelectLabel.some(
+      (rule) =>
+        valuesOf(rule.declarations, 'min-height').some((v) => parseFloat(v) >= 40) &&
+        valuesOf(rule.declarations, 'min-width').some((v) => parseFloat(v) >= 40),
+    ),
+    '.thread-select-label porte la cible 40x40',
+  );
+  for (const rule of rulesFor('.thread-select')) {
+    for (const property of ['min-height', 'min-width', 'height', 'width']) {
+      for (const value of valuesOf(rule.declarations, property)) {
+        assert.ok(
+          parseFloat(value) < 40,
+          `.thread-select non agrandie (${property}: ${value})`,
+        );
+      }
+    }
+  }
+
+  // 4. .file-meta : type MIME long coupe proprement.
+  const fileMeta = rulesFor('.file-meta');
+  assert.ok(fileMeta.length > 0, 'regle .file-meta presente');
+  assert.ok(
+    fileMeta.some((rule) => /overflow-wrap\s*:\s*anywhere/.test(rule.declarations)),
+    '.file-meta porte overflow-wrap: anywhere',
+  );
+
+  // 5. Equilibrage des titres et paragraphes.
+  assert.ok(
+    ruleList.some(
+      (rule) =>
+        /text-wrap\s*:\s*balance/.test(rule.declarations) &&
+        rule.selectors.includes('h1') &&
+        rule.selectors.includes('h2') &&
+        rule.selectors.includes('h3') &&
+        rule.selectors.includes('.markdown-body h3'),
+    ),
+    'text-wrap: balance sur h1/h2/h3 (y compris markdown)',
+  );
+  assert.ok(
+    ruleList.some(
+      (rule) =>
+        /text-wrap\s*:\s*pretty/.test(rule.declarations) &&
+        rule.selectors.includes('.markdown-body p') &&
+        rule.selectors.includes('.msg-bubble p'),
+    ),
+    'text-wrap: pretty sur les paragraphes',
+  );
+});
