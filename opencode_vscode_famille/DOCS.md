@@ -172,7 +172,7 @@ follows the image pin (ADR-0037).
   (`family-portal.mjs:4360-4363,5016-5101,5889-5935`). Creating
   a thread or deleting an idle thread remains allowed during a turn. The
   single request file `.atelier-request.json` of the account directory
-  (`opencode_vscode/atelier-create.sh:44-48,376-458`) is thus never contested
+  (`opencode_vscode/atelier-create.sh:44-48,382-464`) is thus never contested
   by two concurrent prompts.
 - **Hiding a discussion (ADR-0089)**: `DELETE /api/me/threads/<id>` does
   **not** delete the thread data nor its OpenCode session: it moves the thread
@@ -960,7 +960,21 @@ never `transition: all`, 150–250 ms micro-interactions), consistency (same
 colour roles and type scale across slides, pages and documents), export and
 print (stable margins, clean pagination, nothing clipped); a FAIL means one
 localised correction, a new request and a new preview, re-captured before
-declaring PASS — and a « Génération d'images » section (request
+declaring PASS — a « Direction visuelle » section (ADR-0101,
+`atelier-agent.json:191`, decoded prompt lines 94-105, placed before « Règles
+de design simples ») asking for one line of direction first (audience, format,
+intention), a **named theme** preferred to invented hex colours
+(`"theme": "foret"`, twelve names, `papier` and `sable` in serif) with the
+object `theme` still accepted when the user imposes colours, four colour roles
+only (background, text, primary, rare accent), one signature element held
+throughout (the template master already carries the accent bar and footer
+rule), one theme per document, three looks to avoid (purple gradient with
+frosted glass, flat grey with no hierarchy, overloaded neon) and no invented
+effects or sizes since the layout comes from the templates (`layout`) and the
+8-axis grid stays the verification after `preview`; the theme line of the
+schema section (`atelier-agent.json:191`, decoded line 36) now reads « un nom
+parmi les douze … ou un objet », and the `pptx` example uses
+`"theme":"foret"` — and a « Génération d'images » section (request
 `{"type":"image","prompt":"…","name":"…"}`, description only, no personal
 data, `.atelier-image-request.json`, only `/etc/atelier-image.sh`, read the
 PNG with `read`, used for a new or imagined image **only on the user's
@@ -1019,14 +1033,17 @@ Markdown images stay limited to root files `/api/me/files/<nom>`; a nested
 file uses the segment-encoded gallery/download URL
 `/api/me/files/dossier/image-web.png` (`:191`).
 `scripts/check-writer-agents.sh:1386-1387` asserts `steps == 90` and
-`:1388-1537` asserts the key substrings of those sections in the prompt (including
+`:1388-1560` asserts the key substrings of those sections in the prompt (including
 the image placement clauses at `:1435-1441`, ADR-0086, the batch prompt and
-recursive `rmdir` clauses at `:1510-1537`, the style section at `:1447-1473`,
+recursive `rmdir` clauses at `:1533-1560`, the style section at `:1447-1473`,
 the heading layout checks at `:1474-1482` — `\n\n## Style de la réponse\n\n`,
 clean separation before `## Protocole`, no glued heading and no triple blank
 line — the 8-axis visual review grid checks at `:1483-1488` (`## Grille de
 relecture visuelle`, its application at step 6 « Relire » and `40×40`,
-ADR-0099) and the scope coherence checks at `:1489-1509` asserting inside the
+ADR-0099), the named-theme and visual-direction checks at `:1489-1511`
+(`## Direction visuelle` placed before `## Règles de design simples`, the exact
+form `"theme": "foret"` and the twelve theme names, ADR-0101) and the scope
+coherence checks at `:1512-1532` asserting inside the
 extracted « Question simple ou création », « Images du web » and « Style de la
 réponse » sections the plain-text exception, `texte brut strict`, no web
 `image` call and the pointer to « Style de la réponse », ADR-0088).
@@ -1036,29 +1053,30 @@ directory of the session (`.atelier-request.json`, `.atelier-image-request.json`
 `.atelier-web-request.json` or `.atelier-files-request.json`). For the
 creation, web and files wrappers the cwd must be a direct subdirectory of
 `/data/atelier` named `[A-Za-z0-9_-]+`
-(`opencode_vscode/atelier-create.sh:369-371,373-383`,
+(`opencode_vscode/atelier-create.sh:375-377,379-389`,
 `atelier-web.sh:149-163`, `opencode_vscode/atelier-files.sh:158-169`); the image wrapper also
 accepts the main-app mode when its real cwd is exactly `/share/opencode`, with
 the request in `/share/opencode/images/.atelier-image-request.json` (images
 directory created mode `755` if missing, symlink refused)
 (`atelier-image.sh:108-152`). The request must be a regular non-symlink file
 (2 MiB max for creation, 64 KiB for image, web and files), is validated with
-`jq` before Node (`atelier-create.sh:397-400`, `atelier-image.sh:154-162`,
+`jq` before Node (`atelier-create.sh:403-406`, `atelier-image.sh:154-162`,
 `atelier-files.sh:182-185`), then moved to a private temporary file and
-consumed (`atelier-create.sh:465-468`, `atelier-image.sh:168-185`,
+consumed (`atelier-create.sh:471-474`, `atelier-image.sh:168-185`,
 `atelier-web.sh:166-229`, `atelier-files.sh:210-217`). A `jq` refusal leaves
 the request in place; once validated and moved, a Node execution refusal also
 consumes it (`atelier-files.sh:10-14,171-178`).
 
 ### Creation — `/etc/atelier-create.sh`
 
-Accepted request `type` (`atelier-create.sh:13-18,127-133,408-438`,
-`atelier-create.mjs:39-41,445-466`): `pptx`, `chart`, `image`, `html`,
+Accepted request `type` (`atelier-create.sh:13-18,133-139,414-444`,
+`atelier-create.mjs:45,479-500`): `pptx`, `chart`, `image`, `html`,
 `preview`. Requests are validated by `jq` before Node and re-validated by Node
-(`atelier-create.mjs:95-466`).
+(`atelier-create.mjs:123-500`).
 
 - **`pptx`** — title, optional subtitle, 1–20 slides, optional `theme`
-  (`primary`, `accent`, `background`, `text` as `#rrggbb`, `font` among
+  (a named theme among the twelve below, or an object: `primary`, `accent`,
+  `background`, `text` as `#rrggbb`, `font` among
   `DejaVu Sans`, `Liberation Sans`, `Liberation Serif`). Each slide has an
   optional `layout` (default `bullets`): `title` or `section` (title required),
   `bullets` (0–12 bullets as strings or `{text, level}` with level 0–2),
@@ -1069,8 +1087,8 @@ Accepted request `type` (`atelier-create.sh:13-18,127-133,408-438`,
   `bullets`), `quote` (`text` ≤ 500, optional `author` ≤ 200), `table`
   (`headers` 2–6 columns ≤ 120 chars, `rows` 1–20 rows of the same width,
   cells ≤ 120) and `chart` (embedded `chart` object). Optional `notes` ≤ 500;
-  texts ≤ 300 except as stated (`atelier-create.sh:103-286`,
-  `atelier-create.mjs:41,217-236,298-364`). Rendered with **PptxGenJS**
+  texts ≤ 300 except as stated (`atelier-create.sh:103-292`,
+  `atelier-create.mjs:46,251-270,332-398`). Rendered with **PptxGenJS**
   (pinned in `opencode_vscode/package.json` and `package-lock.json`; ADR-0070)
   as a themed 16:9 deck: a `defineSlideMaster` content master carries the
   background, top accent bar and footer rule; the per-slide page number is
@@ -1078,22 +1096,23 @@ Accepted request `type` (`atelier-create.sh:13-18,127-133,408-438`,
   derive from the theme; bullet sizes decrease by level (base, base−2, base−4,
   floor 10) with distinct glyphs (bullet, dash, dot); columns and quotes use
   the theme (`opencode_vscode/Dockerfile:109-145`,
-  `atelier-create.mjs:1633-1745,1811-1974,1976-2250`). A table that cannot fit
-  fails with an explicit message (`atelier-create.mjs:1901-1933`).
+  `atelier-create.mjs:1670-1782,1848-2011,2013-2287`). A table that cannot fit
+  fails with an explicit message (`atelier-create.mjs:1938-1970`).
 - **`chart`** — `bar`, `line`, `pie`, `doughnut`, `area` or `stacked-bar`
   (pie/doughnut: exactly one series), 1–50 labels (≤ 300), 1–3 series with
   finite values `|v| ≤ 1e12`, optional `title`, `xLabel`/`yLabel` (≤ 100),
   `unit` (≤ 20), `legend`, `palette` (1–8 `#rrggbb`), `width` 640–2048,
   `height` 480–1536, `scale` 1–2 (default 2); output PNG per side ≤ 4096 px
-  (`atelier-create.sh:171-219`, `atelier-create.mjs:41-69,238-296,1206-1342,1589-1591`).
+  (`atelier-create.sh:177-225`, `atelier-create.mjs:46-48,72-97,272-330,1240-1376,1623-1625`).
 - **`image`** — SVG ≤ 131 072 bytes, written as `.svg` or rendered as PNG
   (`format` `png` default or `svg`; `width`/`height` 200–2048, default
   1280×800); SVG `viewBox` must be four finite numbers with positive size
-  (`atelier-create.sh:65-84,287-296`, `atelier-create.mjs:182-186,366-376,692-710`, controls `:698-709`).
-- **`html`** — two exclusive forms (`atelier-create.sh:297-334`,
-  `atelier-create.mjs:378-421,2258-2426`):
+  (`atelier-create.sh:65-84,293-302`, `atelier-create.mjs:216-220,400-410,726-744`, controls `:732-743`).
+- **`html`** — two exclusive forms (`atelier-create.sh:303-340`,
+  `atelier-create.mjs:412-455,2295-2463`):
   - legacy `content`: raw HTML ≤ 262 144 bytes, written as-is;
-  - structured: `title`, optional `subtitle`/`theme`, 1–20 `blocks` with
+  - structured: `title`, optional `subtitle`/`theme` (named theme or object,
+    as for `pptx`), 1–20 `blocks` with
     `heading`, `paragraphs` (1–20, ≤ 400), `bullets` (0–12), `image` (inline
     `svg` or relative `file`, optional `caption`), a `table` block (`headers`
     2–6 columns ≤ 120 chars, `rows` 1–20 rows of the same width, cells ≤ 120)
@@ -1102,9 +1121,9 @@ Accepted request `type` (`atelier-create.sh:13-18,127-133,408-438`,
     text, primary-derived zebra, derived borders), CSS and print rules are
     embedded (`@page` margin, `print-color-adjust: exact`, `break-inside: avoid`
     on tables), and the page keeps the same `default-src 'none'` CSP
-    (`atelier-create.mjs:78-79,2258-2426`).
+    (`atelier-create.mjs:106-107,2295-2463`).
 - **`preview`** — renders a file of the session directory to PNG(s)
-  (`atelier-create.sh:326-340`, `atelier-create.mjs:408-428,2306-2512`):
+  (`atelier-create.sh:342-356`, `atelier-create.mjs:457-477,2483-2621,2623-2689`):
   - `source`: simple relative name, extension `.html`, `.htm`, `.svg`, `.png`,
     `.jpg`, `.jpeg`, `.webp`, `.pptx` or `.odp`;
   - options: `pages` (1-based, 1–20, no duplicate; `.pptx`/`.odp`), `dpi`
@@ -1112,36 +1131,72 @@ Accepted request `type` (`atelier-create.sh:13-18,127-133,408-438`,
     (HTML), `scale` 1–2;
   - HTML/SVG/images: Chromium with `javaScriptEnabled: false`, offline mode,
     requests limited to `data:`, `blob:`, `about:blank` and `file:` inside the
-    session directory, WebSockets closed (`atelier-create.mjs:1363-1521`);
+    session directory, WebSockets closed (`atelier-create.mjs:1412-1460,1472-1570`);
   - `.pptx`/`.odp`: LibreOffice headless with an isolated profile, then
-    `pdfinfo`/`pdftoppm` (`atelier-create.mjs:2306-2417`);
+    `pdfinfo`/`pdftoppm` (`atelier-create.mjs:2483-2621,2499-2523,2540-2550,2571-2583`);
   - PNGs `<name>-<page>.png` (default `apercu`, base suffix `-2`, `-3`… on
     collision); all output sides ≤ 4096 px, oversized pages/HTML refused
-    (`atelier-create.sh:406-446`, `atelier-create.mjs:526-545,1499-1503,2460-2505`);
+    (`atelier-create.sh:450-462`, `atelier-create.mjs:557-593,2567-2569`,
+    bounds `:1548-1551,1577-1578,1599-1600,2643,2658-2659,2670-2671`);
   - LibreOffice temporaries (copied source, profile, conversion directory)
     are created with `mkdtemp` under `os.tmpdir()` (`/tmp`) and deleted in a
     `finally` block; Chromium is launched headless without a persistent profile
-    and closed after the run (`atelier-create.mjs:1335-1361,2306-2444,2587-2589`).
+    and closed after the run (`atelier-create.mjs:2484,2610-2620,1384-1410,2769-2771`).
     On failure, the office path deletes outputs already recorded in `produced`,
     but a `pdftoppm` failure or timeout on the current page can leave a partial
     `<name>-<page>.png` (`outPath` is recorded only after `pdftoppm` succeeds,
-    `atelier-create.mjs:2394-2408,2428-2432`); the non-office path removes its
-    `outPath` on failure (`atelier-create.mjs:2467-2509`).
+    `atelier-create.mjs:2567-2594,2605-2609`); the non-office path removes its
+    `outPath` on failure (`atelier-create.mjs:2683-2686,2729-2732`).
   - after the PNG paths, Node prints a last line `REPORT: {json}` with `pages`,
-    optional `title` and `warnings` (`atelier-create.mjs:2576-2582`).
+    optional `title` and `warnings` (`atelier-create.mjs:2760-2764`).
+
+**Named themes (ADR-0101).** For `pptx` and structured `html`, `theme` accepts
+a **string** naming one of twelve palettes (`"theme": "foret"`) or, as before,
+an **object** (`primary`, `accent`, `background`, `text`, `font`)
+(`opencode_vscode/atelier-create.mjs:49-71,198-205,1647-1659`,
+`opencode_vscode/atelier-create.sh:103-120`). The wrapper's `jq` program
+accepts exactly the same twelve names and the same object (strict parity with
+Node `--validate`, asserted in `scripts/test-atelier-create.sh:390-409,642-655`);
+an unknown name is refused (`theme : theme inconnu: <nom>`), and a neither
+string nor object `theme` (number, list) is refused (`objet attendu`). Six
+themes are inspired by public palettes (Nord, Gruvbox light, Dracula, Catppuccin
+Mocha, Solarized dark, One Dark), six are original; all twelve are verified for
+WCAG AA contrast — text/background and primary/background ≥ 4.5:1, and the
+derived header ink `contrastText(primary)` ≥ 4.5:1 on the primary — by an
+inline Node check in `scripts/test-atelier-create.sh:722-803` reading the
+`--themes` output of `atelier-create.mjs:2744-2748` (JSON on stdout, no side
+effect; the wrapper always calls the four-argument mode, so the agent cannot
+reach `--themes` or `--validate`). `solaire`'s primary is lightened to
+`#4ec3b9` (Solarized's `#2aa198` fails the derived-ink check).
+
+| name | background | text | primary | accent | font |
+| --- | --- | --- | --- | --- | --- |
+| `foret` | `#f0f7f0` | `#102a1a` | `#1f6f43` | `#a16207` | DejaVu Sans |
+| `ocean` | `#f0f6f9` | `#0d2b3a` | `#0e6b85` | `#b45309` | DejaVu Sans |
+| `sable` | `#f7f1e3` | `#2b241b` | `#7c5a2a` | `#b23a48` | Liberation Serif |
+| `nuit` | `#0f172a` | `#e6edf7` | `#7aa2ff` | `#fbbf24` | DejaVu Sans |
+| `futuriste` | `#0b1020` | `#e5f2ff` | `#22d3ee` | `#ff5cf0` | DejaVu Sans |
+| `papier` | `#faf6ec` | `#1f1b16` | `#1f4e79` | `#9b1c1c` | Liberation Serif |
+| `nord` | `#2e3440` | `#d8dee9` | `#88c0d0` | `#ebcb8b` | Liberation Sans |
+| `retro` | `#fbf1c7` | `#282828` | `#076678` | `#af3a03` | Liberation Sans |
+| `aubergine` | `#282a36` | `#f8f8f2` | `#bd93f9` | `#ff79c6` | Liberation Sans |
+| `moka` | `#1e1e2e` | `#cdd6f4` | `#89b4fa` | `#fab387` | DejaVu Sans |
+| `solaire` | `#002b36` | `#839496` | `#4ec3b9` | `#b58900` | Liberation Sans |
+| `ardoise` | `#282c34` | `#abb2bf` | `#61afef` | `#e5c07b` | DejaVu Sans |
 
 Optional `name` matches `^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$` (defaults
 `presentation`, `graphique`, `image`, `page`, `apercu`); an existing name
-becomes `-2`, `-3`… (`atelier-create.sh:406-446`). Files are written only in the
+becomes `-2`, `-3`… (`atelier-create.sh:450-462`, `atelier-create.mjs:557-573`).
+Files are written only in the
 session directory; the produced absolute paths are printed on stdout, one per
-line, followed by `REPORT:` for `preview` (`atelier-create.mjs:2576-2588`).
+line, followed by `REPORT:` for `preview` (`atelier-create.mjs:2758-2767`).
 
 The Chromium renderer runs with `javaScriptEnabled: false`, allows only
 `data:`, `blob:`, `about:blank` (and, for `preview`, `file:` under the session
 directory) requests, aborts the rest and closes WebSockets; the HTML wrapper
 and generated pages carry a CSP with `default-src 'none'`
-(`atelier-create.mjs:77-78,1363-1454,1461`). Creation performs no network access
-(`atelier-create.mjs:1363-1454`).
+(`atelier-create.mjs:106-107,1412-1460,1472-1570`). Creation performs no network access
+(`atelier-create.mjs:1412-1460,1472-1570`).
 
 ### Filtered web — `/etc/atelier-web.sh`
 
@@ -2197,7 +2252,7 @@ mobile browser allows installing it as "Atelier Famille".
   `docs/adr/0050-family-portal.md`).
 - **One active turn per account**: parallel prompts would contest the single
   `.atelier-request.json` of the account directory; the portal serializes turns
-  and returns `409` (`opencode_vscode/atelier-create.sh:44-48,376-458`,
+  and returns `409` (`opencode_vscode/atelier-create.sh:44-48,382-464`,
   `family-portal.mjs:4360-4363,5016-5101,5889-5935`).
 - **Secrets**: `opencode_password` and `portal_admin_password` live in the app
   options (`/data/options.json`); the portal reads them itself, they are never
@@ -2226,6 +2281,6 @@ mobile browser allows installing it as "Atelier Famille".
 | Agent cannot organise a file or folder | Check the `.atelier-files-request.json` path and wrapper stderr (`[atelier-files]`): paths are relative, 1–4 segments, no hidden segment, no segment containing `..`, no `upload-*` segment at any level (root included; every operation, `move` source/target and `batch` refused); `move` checks an existing destination before renaming (race window assumed without `RENAME_NOREPLACE`: the portal writes and deletes in this folder, but no concurrent writer can create a valid destination, `upload-*` names being refused as destination) and refuses an extension change, `delete` refuses folders/symlinks and `rmdir` a non-empty folder unless `recursive:true` (strict boolean, explicit user request, full preflight, no symlink/hidden/`upload-*` at any level, entry/depth caps, post-order deletion); a `jq` refusal leaves the request in place while an execution refusal consumes it (`opencode_vscode/atelier-files.sh:16-36,102-157`, `opencode_vscode/atelier-files.mjs:125-161,163-180,460-671`). |
 | Attachment refused (`413`, `415`, `409`, `429`) | Check size (5 Mio max), extension and real content (PNG/JPEG/WEBP/GIF magic bytes or UTF-8 text, no SVG/HTML/PDF/Office/archive), account quota (100 `upload-*` files or 100 Mio) and whether another upload is already in flight for the same account (`family-portal.mjs:111-115,278-366,5979-6095`). |
 | Upload times out | A body that stops arriving is closed after 15 s (`UPLOAD_BODY_TIMEOUT_MS`, `family-portal.mjs:115,2664-2736`); the account upload slot is released in `finally`. |
-| Agent cannot create or search | Check its request JSON in the session directory and the wrapper error on stderr (`atelier-create.sh:354-390`, `atelier-web.sh:144-147`). |
-| `preview` returns no PNG or a `409` page error | Read the `REPORT:` line and stderr: `.pptx`/`.odp` need `pages` 1–20, an output side is capped at 4096 px, and a too-long document only renders the first 20 pages with a warning (`atelier-create.mjs:2363-2417,2576-2582`). |
+| Agent cannot create or search | Check its request JSON in the session directory and the wrapper error on stderr (`atelier-create.sh:360-396`, `atelier-web.sh:144-147`). |
+| `preview` returns no PNG or a `409` page error | Read the `REPORT:` line and stderr: `.pptx`/`.odp` need `pages` 1–20, an output side is capped at 4096 px, and a too-long document only renders the first 20 pages with a warning (`atelier-create.mjs:2483-2621,2643,2758-2764`). |
 | Web content missing | The filter refuses a blocked or non-public host (`atelier-web.mjs:347-354,379-425`); no bypass exists. |

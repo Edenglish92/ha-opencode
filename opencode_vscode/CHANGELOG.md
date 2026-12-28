@@ -1,5 +1,54 @@
 # Changelog
 
+## 0.33.0
+
+- **Atelier: named themes and visual direction in the agent prompt (ADR: 0101;
+  amends ADR-0053, ADR-0099)**:
+  `opencode_vscode/atelier-create.mjs` gains a `THEMES` table
+  (`:49-71`) of twelve named palettes `name → { primary, accent, background,
+  text, font }` — `foret`, `ocean`, `sable`, `nuit`, `futuriste`, `papier`,
+  `nord`, `retro`, `aubergine`, `moka`, `solaire`, `ardoise`; six inspired by
+  public palettes (Nord, Gruvbox light, Dracula, Catppuccin Mocha, Solarized
+  dark, One Dark), six original — all verified for WCAG AA
+  (text/background and primary/background ≥ 4.5:1, and the derived header ink
+  `contrastText(primary)` ≥ 4.5:1; `solaire`'s primary is lightened to
+  `#4ec3b9` for that last ratio). `theme` now accepts a **string** naming one
+  of the twelve (`"theme": "foret"`) or the existing **object**
+  (`primary`, `accent`, `background`, `text` as `#rrggbb`, `font` among
+  `DejaVu Sans`, `Liberation Sans`, `Liberation Serif`), unchanged:
+  `validateTheme` (`:198-214`) refuses an unknown name with
+  `theme : theme inconnu: <nom>`, `themeOf` (`:1647-1659`) returns a copy of
+  the named row. A local `--themes` mode (`:2744-2748`, documented in the
+  header) prints the table as JSON on stdout without side effect; the wrapper
+  still calls the four-argument mode only, so the agent cannot reach it. The
+  wrapper's `jq` program mirrors the rules exactly
+  (`opencode_vscode/atelier-create.sh:103-120`): the same twelve names or the
+  same object, strict parity with Node `--validate`.
+  `opencode_vscode/config/atelier-agent.json` (`system`, raw line 191) gains
+  a « Direction visuelle » section (decoded prompt lines 94-105) placed before
+  « Règles de design simples »: one line of direction first (audience, format,
+  intention), a named theme preferred to invented hex colours, four colour roles
+  only (background, text, primary, rare accent), one signature element held
+  throughout (the template master carries the accent bar and footer rule), one
+  theme per document, three looks to avoid (purple gradient with frosted glass,
+  flat grey with no hierarchy, overloaded neon), no invented effects or sizes
+  since the layout comes from the templates (`layout`), and the 8-axis grid
+  (ADR-0099) as the verification after `preview`; the theme line of the schema
+  section (decoded line 36) lists the twelve names and the `pptx` example
+  (decoded line 52) uses `"theme":"foret"`. `steps: 90` and the `permissions`
+  list are unchanged. Tests in `scripts/test-atelier-create.sh`: valid `pptx`
+  and structured `html` requests with `theme` `foret` and `nuit`
+  (`:390-409`), refusals of an unknown name and of a non-string/non-object
+  theme (`:296-300`), Node parity on the same cases plus a valid object
+  (`:642-655`), and a contrast test (`:722-803`) that runs
+  `node atelier-create.mjs --themes` and computes the WCAG ratios and the
+  `contrastText` rule for every theme, failing with the theme name. Gate:
+  `scripts/check-writer-agents.sh:1489-1511` asserts `## Direction visuelle`
+  before `## Règles de design simples`, the exact form `"theme": "foret"` and
+  the twelve names. `opencode_vscode_famille/DOCS.md` documents the named
+  themes with their table, the « Direction visuelle » section and the shifted
+  line ranges.
+
 ## 0.32.0
 
 - **Family portal: token type scale, 40 px base targets and `.file-meta`
