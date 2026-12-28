@@ -1,0 +1,28 @@
+{
+  "verdict": "PASS",
+  "hash": "ba615e2a3099564b8b14002c300b7c4a3d3ed6c798b81be1bdaa41d7795a09c2",
+  "session": "ses_d4194c8d9ffeHlykLDg39Ho4Au",
+  "agent": "reviewer",
+  "created_at": "2026-12-28T20:50:47Z",
+  "findings": "Analyse du delta (`scripts/test-family-portal.mjs`, lignes 15685-15707) : les quatre needles positifs ajoutés (`la **réponse par défaut** est une image **générée**`, `**images web** restent pour les **sujets réels ou existants**`, `\"quality\":\"best\"`, `quota quotidien d'images haute qualité atteint`) sont tous présents dans le prompt décodé du diff complet (`opencode_vscode/config/atelier-agent.json:191`). La découpe `split(\"## Génération d'images\")[1].split('## Protocole web')[0]` cible bien la section modifiée, et les quatre clauses ADR-0085 vérifiées négativement (`uniquement sur demande explicite`, `**Jamais automatique**`, `jamais en repli`, `veux-tu que je génère une image ?`) sont effectivement absentes de cette section dans le nouveau prompt (la formule « jamais une image générée … pour eux » ne correspond à aucun needle). Aucune régression manifeste par rapport au diff complet ni aux risques acceptés.\n\nAucun constat retenu.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "3a34a79962af96dc7f2c74435e8e51bc81416357",
+    "docs/adr/0103-image-generation-routing.md": "88a87c17ead9b80827e63ef5fe469ac89091b0ae",
+    "docs/adr/README.md": "d75bfb196defa8d5b8a6413e646f2430a1f1c592",
+    "integrations/opencode_assist/manifest.json": "78e85ff17e8381873037733cdb1ad1c35a46cd07",
+    "opencode_vscode/CHANGELOG.md": "3a34a79962af96dc7f2c74435e8e51bc81416357",
+    "opencode_vscode/DOCS.md": "91efa32678a91802edbf94857f7f343bcb253f0a",
+    "opencode_vscode/atelier-image.mjs": "27d3268aca41852ca903f0e6f4b196fc5ac9c20b",
+    "opencode_vscode/atelier-image.sh": "281fb6cdb068f3b3e496f04382a7d9d84df48a9f",
+    "opencode_vscode/config.yaml": "9f2e373174f3663d9c5f52179a281901d5601d10",
+    "opencode_vscode/config/atelier-agent.json": "72be0e90f83bbfae536d484791edec1505179f51",
+    "opencode_vscode_famille/CHANGELOG.md": "3a34a79962af96dc7f2c74435e8e51bc81416357",
+    "opencode_vscode_famille/DOCS.md": "0f6f153082fbc2ad7f92049ab3ed91d5e5139e38",
+    "opencode_vscode_famille/config.yaml": "7ae794997fcc90b4e478710f6468f087de1dd287",
+    "opencode_vscode_ro/CHANGELOG.md": "3a34a79962af96dc7f2c74435e8e51bc81416357",
+    "opencode_vscode_ro/config.yaml": "f84a66f708e51d7a6ebb4bd713d5a4eed1f986f6",
+    "scripts/check-writer-agents.sh": "ba3c72457e1f00e0bc15a01c636b91ced150e2d4",
+    "scripts/test-atelier-image.sh": "1c33c825d2e4c4684d97c47bd618b5323a6aa255",
+    "scripts/test-family-portal.mjs": "bc4fadbdd6bb9c6985e6ffed8d69b9d7d77f707a"
+  }
+}
