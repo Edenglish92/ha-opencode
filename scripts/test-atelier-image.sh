@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Test hermetique du wrapper opencode_vscode/atelier-image.sh (profil famille) :
+# Test hermetique du wrapper opencode_vscode/atelier-image.sh (modes famille
+# et principal) :
 # aucun acces reseau ni Node reel n'est utilise pour le wrapper. Une copie du
 # wrapper est adaptee (racine /data/atelier, script, navigateurs, PATH de test)
 # avec un faux `node` qui journalise son cwd, ses arguments et son
@@ -21,7 +22,9 @@
 #       syntaxe de atelier-image.mjs verifiee avec node --check si dispo ;
 #   (f) un message clair si jeton/account_id absents, jeton jamais dans
 #       l'environnement ou argv (controle statique et journal du faux node),
-#       bornes de quota unitaires.
+#       bornes de quota unitaires, routage Workers AI puis Muse Image 2
+#       (quality "best" -> Muse direct, repli quota/HTTP 429, aucun plafond
+#       Muse en mode principal, 10/40 en famille).
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
@@ -72,6 +75,21 @@ grep -Fq 'MUSE_DAILY_ACCOUNT_LIMIT = 10' "$mjs" \
   || { echo "atelier-image.mjs: plafond Muse compte 10 absent" >&2; exit 1; }
 grep -Fq 'MUSE_DAILY_GLOBAL_LIMIT = 40' "$mjs" \
   || { echo "atelier-image.mjs: plafond Muse global 40 absent" >&2; exit 1; }
+if grep -Fq 'indisponible en mode application principale' "$mjs"; then
+  echo "atelier-image.mjs: le mode principal refuse encore quality best" >&2; exit 1
+fi
+# Repli quota non-best : dans main(), entre le test route === 'muse' et
+# generateMuse, l'appel readImageOptions() doit etre garde par la condition
+# quality === 'best' (seul un best explicite s'en passe).
+main_body="$(sed -n '/^async function main()/,/^const isDirectRun/p' "$mjs")"
+main_route="$(printf '%s\n' "$main_body" | grep -nF "if (route === 'muse')" | head -n1 | cut -d: -f1)"
+main_quality="$(printf '%s\n' "$main_body" | grep -nF "if (!(has(req, 'quality') && req.quality === 'best'))" | head -n1 | cut -d: -f1)"
+main_options="$(printf '%s\n' "$main_body" | grep -nF 'await readImageOptions();' | head -n1 | cut -d: -f1)"
+main_muse="$(printf '%s\n' "$main_body" | grep -nF 'await generateMuse(req, outDir, account, quota, today);' | head -n1 | cut -d: -f1)"
+[ -n "$main_route" ] && [ -n "$main_quality" ] && [ -n "$main_options" ] && [ -n "$main_muse" ] \
+  && [ "$main_route" -lt "$main_quality" ] && [ "$main_quality" -lt "$main_options" ] \
+  && [ "$main_options" -lt "$main_muse" ] \
+  || { echo "atelier-image.mjs: readImageOptions() doit etre garde par quality === 'best' entre route muse et generateMuse dans main()" >&2; exit 1; }
 grep -Fq "['auth', 'export']" "$mjs" \
   || { echo "atelier-image.mjs: lecture opencode auth export absente" >&2; exit 1; }
 # Muse : onPaid est appele des le statut 2xx, avant tout parsing du corps ;
@@ -638,14 +656,24 @@ if (m.planRoute({ request: { type: 'image', prompt: 'x', quality: 'best' }, outD
 if (m.planRoute({ request: { type: 'image', prompt: 'x' }, outDir: famDir, account: 'lea', quota: { date: day, global: 30, accounts: { lea: 0 } }, date: day }) !== 'muse') throw new Error('quota global Workers atteint doit aller a Muse');
 if (m.planRoute({ request: { type: 'image', prompt: 'x' }, outDir: famDir, account: 'lea', quota: { date: day, global: 1, accounts: { lea: 8 } }, date: day }) !== 'muse') throw new Error('quota compte Workers atteint doit aller a Muse');
 if (m.planRoute({ request: { type: 'image', prompt: 'x' }, outDir: famDir, account: 'lea', quota: { date: day, global: 1, accounts: { lea: 0 } }, date: day }) !== 'workers') throw new Error('quota libre doit rester Workers');
-if (m.planRoute({ request: { type: 'image', prompt: 'x' }, outDir: mainDir, account: 'images', quota: null, date: day }) !== 'workers') throw new Error('mode principal doit rester Workers');
-let mainBest = false;
+if (m.planRoute({ request: { type: 'image', prompt: 'x' }, outDir: mainDir, account: 'images', quota: null, date: day }) !== 'workers') throw new Error('mode principal quota libre doit rester Workers');
+if (m.planRoute({ request: { type: 'image', prompt: 'x', quality: 'best' }, outDir: mainDir, account: 'images', quota: null, date: day }) !== 'muse') throw new Error('mode principal quality best doit aller a Muse');
+if (m.planRoute({ request: { type: 'image', prompt: 'x' }, outDir: mainDir, account: 'images', quota: { date: day, global: 20, accounts: { images: 0 } }, date: day }) !== 'muse') throw new Error('mode principal quota global Workers 20 atteint doit aller a Muse');
+if (m.planRoute({ request: { type: 'image', prompt: 'x' }, outDir: mainDir, account: 'images', quota: { date: day, global: 1, accounts: { images: 20 } }, date: day }) !== 'muse') throw new Error('mode principal quota compte Workers 20 atteint doit aller a Muse');
+if (m.planRoute({ request: { type: 'image', prompt: 'x' }, outDir: mainDir, account: 'images', quota: { date: day, global: 19, accounts: { images: 19 } }, date: day }) !== 'workers') throw new Error('mode principal sous le quota doit rester Workers');
+// Muse : aucun plafond en mode principal, 10/40 en famille.
+if (m.museGlobalLimitForOutDir(mainDir) !== Infinity || m.museAccountLimitForOutDir(mainDir) !== Infinity) throw new Error('mode principal doit avoir des plafonds Muse infinis');
+if (m.museGlobalLimitForOutDir(famDir) !== 40 || m.museAccountLimitForOutDir(famDir) !== 10) throw new Error('plafonds Muse famille 40/10');
+m.assertMuseQuotaAvailable({ date: day, museGlobal: 1000, museAccounts: { images: 1000 } }, 'images', day, m.museGlobalLimitForOutDir(mainDir), m.museAccountLimitForOutDir(mainDir));
+const overCapMain = m.incrementMuseQuota({ date: day, museGlobal: 1000, museAccounts: { images: 1000 } }, 'images', day);
+if (overCapMain.museGlobal !== 1001 || overCapMain.museAccounts.images !== 1001) throw new Error('compteurs Muse informationnels en mode principal');
+let mainMuseStillCapped = false;
 try {
-  m.planRoute({ request: { type: 'image', prompt: 'x', quality: 'best' }, outDir: mainDir, account: 'images', quota: null, date: day });
+  m.assertMuseQuotaAvailable({ date: day, museGlobal: 40, museAccounts: { lea: 1 } }, 'lea', day, m.museGlobalLimitForOutDir(famDir), m.museAccountLimitForOutDir(famDir));
 } catch (err) {
-  mainBest = /application principale/.test(err.message) && /Muse/.test(err.message);
+  mainMuseStillCapped = /haute qualité/.test(err.message) && err.message.includes('40');
 }
-if (!mainBest) throw new Error('mode principal quality best non refuse');
+if (!mainMuseStillCapped) throw new Error('plafond Muse famille 40 perdu');
 const q429 = new m.AtelierImageError('quota fournisseur atteint (HTTP 429)');
 q429.providerStatus = 429;
 if (!m.shouldFallbackToMuse(q429)) throw new Error('HTTP 429 doit declencher Muse');

@@ -17,7 +17,7 @@
  * Chromium de l'image (hors ligne, JavaScript desactive), puis ecrite dans le
  * dossier de sortie sous <name>.png (defaut image.png).
  *
- * Mode famille uniquement (dossier de session sous /data/atelier/<compte>) :
+ * Routage (mode famille et mode app VS Code /share/opencode/images) :
  *   - quality "best" -> Muse Image 2 direct (sans consommer le quota Workers AI) ;
  *   - sinon Workers AI tant que le quota local du jour reste disponible ;
  *     quota local atteint ou reponse fournisseur HTTP 429 -> repli Muse Image 2 ;
@@ -25,13 +25,13 @@
  *     ne declenche de repli ;
  *   - Muse utilise la cle active de l'API OpenCode lue par
  *     `opencode auth export` (jamais affichee, jamais dans l'environnement ni
- *     argv), plafonds 10/jour par compte et 40/jour au total.
- * Mode app VS Code (/share/opencode/images) : comportement inchange (Workers
- * AI, 20/jour, fail-closed), quality "best" refuse.
+ *     argv).
  *
- * Quotas suivis dans /data/portal/image-quota.json (8/jour par compte et
- * 30/jour global Workers AI en mode famille, 20/jour au total pour l'app VS
- * Code, 10/jour par compte et 40/jour global Muse en mode famille).
+ * Quotas suivis dans /data/portal/image-quota.json : Workers AI 8/jour par
+ * compte et 30/jour global en mode famille, 20/jour au total pour l'app VS
+ * Code ; Muse 10/jour par compte et 40/jour global en mode famille, aucun
+ * plafond quotidien en mode app VS Code (compteurs Muse incrementes a titre
+ * d'information seulement).
  *
  * Erreurs sur stderr avec le prefixe [atelier-image], code 1. Aucun secret
  * n'est journalise.
@@ -222,6 +222,14 @@ export function accountLimitForOutDir(outDir) {
   return path.resolve(outDir) === MAIN_IMAGES_DIR ? MAIN_DAILY_ACCOUNT_LIMIT : DAILY_ACCOUNT_LIMIT;
 }
 
+export function museGlobalLimitForOutDir(outDir) {
+  return path.resolve(outDir) === MAIN_IMAGES_DIR ? Infinity : MUSE_DAILY_GLOBAL_LIMIT;
+}
+
+export function museAccountLimitForOutDir(outDir) {
+  return path.resolve(outDir) === MAIN_IMAGES_DIR ? Infinity : MUSE_DAILY_ACCOUNT_LIMIT;
+}
+
 export function hasWorkerQuota(quota, account, date = utcDate(), globalLimit = DAILY_GLOBAL_LIMIT, accountLimit = DAILY_ACCOUNT_LIMIT) {
   const state = normalizeQuota(quota, date);
   if (state.global >= globalLimit) return false;
@@ -243,11 +251,12 @@ export function assertQuotaAvailable(quota, account, date = utcDate(), globalLim
 
 export function assertMuseQuotaAvailable(quota, account, date = utcDate(), globalLimit = MUSE_DAILY_GLOBAL_LIMIT, accountLimit = MUSE_DAILY_ACCOUNT_LIMIT) {
   const state = normalizeQuota(quota, date);
-  if (state.museGlobal >= globalLimit) {
+  // Un plafond Infinity (mode app VS Code) ne refuse jamais.
+  if (Number.isFinite(globalLimit) && state.museGlobal >= globalLimit) {
     fail(`quota quotidien d'images haute qualité atteint (${globalLimit}/jour au total)`);
   }
   const used = Number.isInteger(state.museAccounts[account]) ? state.museAccounts[account] : 0;
-  if (used >= accountLimit) {
+  if (Number.isFinite(accountLimit) && used >= accountLimit) {
     fail(`quota quotidien d'images haute qualité atteint (${accountLimit}/jour et par compte, réessayer demain)`);
   }
   return state;
@@ -721,12 +730,6 @@ export function shouldFallbackToMuse(err) {
 
 export function planRoute({ request, outDir, account, quota, date = utcDate() }) {
   const quality = has(request, 'quality') ? request.quality : null;
-  if (path.resolve(outDir) === MAIN_IMAGES_DIR) {
-    if (quality === 'best') {
-      fail('qualité « best » (Muse) indisponible en mode application principale : Workers AI seulement');
-    }
-    return 'workers';
-  }
   if (quality === 'best') return 'muse';
   const globalLimit = globalLimitForOutDir(outDir);
   const accountLimit = accountLimitForOutDir(outDir);
@@ -760,7 +763,13 @@ async function generateWorkers(req, outDir, account, quota, today) {
 }
 
 async function generateMuse(req, outDir, account, quota, today) {
-  assertMuseQuotaAvailable(quota, account, today);
+  assertMuseQuotaAvailable(
+    quota,
+    account,
+    today,
+    museGlobalLimitForOutDir(outDir),
+    museAccountLimitForOutDir(outDir),
+  );
   const key = requireMuseKey();
   // Appel fournisseur paye des le statut 2xx : onPaid compte et persiste le
   // quota Muse avant le parsing du corps, le decodage et l'ecriture locale.
@@ -814,17 +823,12 @@ async function main() {
   const quota = await readQuota();
   const route = planRoute({ request: req, outDir, account, quota, date: today });
   if (route === 'muse') {
-    if (path.resolve(outDir) !== MAIN_IMAGES_DIR
-        && !(has(req, 'quality') && req.quality === 'best')) {
+    if (!(has(req, 'quality') && req.quality === 'best')) {
       // Repli sur quota : Workers AI doit etre configure ; l'echec de
       // configuration arrive avant le repli (seul quality "best" s'en passe).
       await readImageOptions();
     }
     await generateMuse(req, outDir, account, quota, today);
-    return;
-  }
-  if (path.resolve(outDir) === MAIN_IMAGES_DIR) {
-    await generateWorkers(req, outDir, account, quota, today);
     return;
   }
   try {

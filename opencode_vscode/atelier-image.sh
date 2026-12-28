@@ -22,8 +22,8 @@
 # Schema accepte : {"type":"image","prompt":"...","name":"...","quality":"best"}
 #   - prompt  : 1 a 500 caracteres imprimables, sans octet de controle ;
 #   - name    : optionnel, [A-Za-z0-9][A-Za-z0-9_-]{0,39} ;
-#   - quality : optionnel, seule valeur admise "best" (Muse direct, atelier
-#     famille uniquement ; refuse en mode app principale par Node) ;
+#   - quality : optionnel, seule valeur admise "best" (Muse direct, dans les
+#     deux modes depuis 0.35.0 ; sans quality, Workers AI puis repli Muse) ;
 # champs inconnus refuses, type different refuse.
 #
 # Le wrapper construit les arguments de /etc/atelier-image.mjs (chemin du JSON
