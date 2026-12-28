@@ -22,8 +22,11 @@ per discussion thread with the imposed agent `atelier` and directory
 ## Requirements
 
 - Home Assistant OS, **aarch64** (Raspberry Pi 4/5) or **amd64**.
-- Outbound Internet access on 443 (portal page, OpenCode models, filtered web).
+- Outbound Internet access on 443 (portal page, OpenCode models, filtered
+  web, and `opencode.ai` for Muse Image 2 when the atelier falls back to it).
 - A model provider key configured for OpenCode, as for the other profiles.
+  The active OpenCode API key is also the Muse Image 2 key
+  (`opencode auth export`, no new option, ADR-0103).
 - A Cloudflare hostname for browser access, serving HTTPS and pointing to the
   container on port `4097` (e.g. `https://famille.orcel.org` → internal target
   `http://<conteneur>:4097`). The target is internal to the tunnel, not a browser
@@ -39,8 +42,8 @@ Defaults are those of `opencode_vscode_famille/config.yaml:11-62`:
 | --- | --- | --- | --- |
 | `opencode_password` | password | empty | **Required**, at least 16 characters. Basic-auth password of the OpenCode API (user `opencode`); the app refuses to start below 16 (`opencode_vscode/run.sh:110-114`). |
 | `portal_admin_password` | password | empty | **Required in family mode**, at least 16 characters (`opencode_vscode/run.sh:118-126`). Used only to bootstrap the `admin` account when `/data/portal/accounts.json` does not exist (`family-portal.mjs:3297-3321`). |
-| `atelier_image_token` | password | empty | Cloudflare Workers AI token read by `/etc/atelier-image.mjs` from `/data/options.json`; empty disables image generation. Never in the environment or `argv` (`opencode_vscode/atelier-image.mjs:126-155`; ADR-0079). |
-| `atelier_image_account_id` | str | empty | Cloudflare account id (32 hexadecimal characters) for Workers AI; empty disables image generation (`opencode_vscode/atelier-image.mjs:126-155`; ADR-0079). |
+| `atelier_image_token` | password | empty | Cloudflare Workers AI token read by `/etc/atelier-image.mjs` from `/data/options.json`; empty disables Workers AI image generation. With token or account empty, only explicit `quality: "best"` requests reach Muse; the quota/HTTP 429 fallback requires Workers AI configured (the configuration failure arrives before the provider call/quota; ADR-0103). Never in the environment or `argv` (`opencode_vscode/atelier-image.mjs:154-183,816-822`; ADR-0079, ADR-0103). |
+| `atelier_image_account_id` | str | empty | Cloudflare account id (32 hexadecimal characters) for Workers AI; empty disables Workers AI image generation (same effect on Muse: only explicit `quality: "best"` requests reach it, the quota/HTTP 429 fallback requires Workers AI configured; ADR-0103) (`opencode_vscode/atelier-image.mjs:154-183,816-822`; ADR-0079, ADR-0103). |
 | `portal_port` | port | `4097` | Portal TCP port, integer 1024–65535, HTTPS-only for browsers (`opencode_vscode/run.sh:127-136`, `family-portal.mjs:33,90-91,8319-8325`). |
 | `family_mode` | boolean | `true` | Enables the family branch: workspace `/data/atelier`, loopback OpenCode service, portal, forbidden `webfetch`/`websearch`, `plan`/`explore` disabled, `atelier` merged (`opencode_vscode/run.sh:6,49-51,147-151,871-874,1033-1035,1116-1118`). |
 | `atelier_agent_enabled` | boolean | `true` | Must stay `true` in family mode: the app exits if it is `false` (`opencode_vscode/run.sh:9-12`). |
@@ -925,9 +928,11 @@ the PNGs only when `preview` ran, applying the 8-axis visual review grid and
 noting PASS, FAIL or n/a per axis (`atelier-agent.json:191`, ADR-0099),
 correct with a new request if needed, list
 the produced files — a « Question simple ou création » rule (a simple question
-gets an illustrated text answer by default — 3 relevant web images, maximum
-4, through the web `image` type — without creating a document or calling the
-creation wrapper; a document is created only when the request produces one), a
+gets an illustrated text answer by default — web images for a real or existing
+subject, 3 relevant web images, maximum 4, through the web `image` type, and a
+generated image for a created illustration — without creating a document or
+calling the creation wrapper; a document is created only when the request
+produces one), a
 « Style de la réponse » section (ADR-0088: by default a lively Markdown answer
 — warm tone, short hook line, short `##`/`###` sections, 1–3 sentence
 paragraphs, bullet lists with bold keywords, a `>` quote for a tip or « à
@@ -974,22 +979,27 @@ effects or sizes since the layout comes from the templates (`layout`) and the
 8-axis grid stays the verification after `preview`; the theme line of the
 schema section (`atelier-agent.json:191`, decoded line 36) now reads « un nom
 parmi les douze … ou un objet », and the `pptx` example uses
-`"theme":"foret"` — and a « Génération d'images » section (request
-`{"type":"image","prompt":"…","name":"…"}`, description only, no personal
-data, `.atelier-image-request.json`, only `/etc/atelier-image.sh`, read the
-PNG with `read`, used for a new or imagined image **only on the user's
-explicit request** — « génère », « crée », « dessine », « invente une image… »
-— never automatic, never as a fallback when no web image is found, never to
-illustrate an answer; if the user did not ask for generation the agent does
-not call `/etc/atelier-image.sh` and may suggest « veux-tu que je génère une
-image ? » awaiting explicit agreement; schemas/icons/charts stay SVG/`chart`),
-a « Images du
+`"theme":"foret"` — and a « Génération d'images (par défaut pour les
+illustrations) » section (request `{"type":"image","prompt":"…","name":"…"}`,
+optional `quality: "best"` for an explicit best-quality request; description
+only, no personal data, `.atelier-image-request.json`, only
+`/etc/atelier-image.sh`, read the PNG with `read`; generated images are the
+**default answer** for a created illustration or photo — « dessine »,
+« génère », « crée une image de… »; web images remain for real or existing
+subjects (place, person, object, work, news) and on explicit request; schemas,
+icons and charts stay SVG/`chart`, never a generated image, paid or free; a
+quota failure warns the user clearly — e.g. « quota quotidien d'images haute
+qualité atteint : 10 par jour et par compte, réessayer demain » — without
+looping, and answers in text or with relevant web images; ADR-0085 amended by
+ADR-0103), a « Images du
 web et affichage dans la réponse » section (by default every answer, unless
 refusing sensitive/dangerous content or an explicit user request « sans
-image », presents 3 relevant web images, maximum 4; one single `image` call
+image », presents 3 relevant web images, maximum 4 for real or existing
+subjects; one single `image` call
 per answer with `max` 3 or 4; fewer than 3 relevant images means showing only
 the relevant ones; type web `image` for an existing and real image — person,
-place, object, work, news — or to illustrate a document with real images;
+place, object, work, news — or to illustrate a document with real images; a
+created illustration goes through generation by default;
 sources Commons first then Openverse as a complement; the `image` query is
 subject keywords only, never a name, first name or personal data; PNG re-read
 and refusal, source/author/licence citation, inline
@@ -1033,17 +1043,20 @@ Markdown images stay limited to root files `/api/me/files/<nom>`; a nested
 file uses the segment-encoded gallery/download URL
 `/api/me/files/dossier/image-web.png` (`:191`).
 `scripts/check-writer-agents.sh:1386-1387` asserts `steps == 90` and
-`:1388-1560` asserts the key substrings of those sections in the prompt (including
-the image placement clauses at `:1435-1441`, ADR-0086, the batch prompt and
-recursive `rmdir` clauses at `:1533-1560`, the style section at `:1447-1473`,
-the heading layout checks at `:1474-1482` — `\n\n## Style de la réponse\n\n`,
+`:1388-1564` asserts the key substrings of those sections in the prompt (including
+the image generation policy assertions at `:1394-1421` — generated images by
+default for illustrations, web images for real or existing subjects,
+`quality:"best"`, quota warning — ADR-0103, the image placement clauses at
+`:1440-1446`, ADR-0086, the batch prompt and
+recursive `rmdir` clauses at `:1538-1564`, the style section at `:1455-1478`,
+the heading layout checks at `:1483-1487` — `\n\n## Style de la réponse\n\n`,
 clean separation before `## Protocole`, no glued heading and no triple blank
-line — the 8-axis visual review grid checks at `:1483-1488` (`## Grille de
+line — the 8-axis visual review grid checks at `:1490-1493` (`## Grille de
 relecture visuelle`, its application at step 6 « Relire » and `40×40`,
-ADR-0099), the named-theme and visual-direction checks at `:1489-1511`
+ADR-0099), the named-theme and visual-direction checks at `:1497-1516`
 (`## Direction visuelle` placed before `## Règles de design simples`, the exact
 form `"theme": "foret"` and the twelve theme names, ADR-0101) and the scope
-coherence checks at `:1512-1532` asserting inside the
+coherence checks at `:1521-1537` asserting inside the
 extracted « Question simple ou création », « Images du web » and « Style de la
 réponse » sections the plain-text exception, `texte brut strict`, no web
 `image` call and the pointer to « Style de la réponse », ADR-0088).
@@ -1058,11 +1071,11 @@ creation, web and files wrappers the cwd must be a direct subdirectory of
 accepts the main-app mode when its real cwd is exactly `/share/opencode`, with
 the request in `/share/opencode/images/.atelier-image-request.json` (images
 directory created mode `755` if missing, symlink refused)
-(`atelier-image.sh:108-152`). The request must be a regular non-symlink file
+(`atelier-image.sh:118-150`). The request must be a regular non-symlink file
 (2 MiB max for creation, 64 KiB for image, web and files), is validated with
-`jq` before Node (`atelier-create.sh:403-406`, `atelier-image.sh:154-162`,
+`jq` before Node (`atelier-create.sh:403-406`, `atelier-image.sh:163-171`,
 `atelier-files.sh:182-185`), then moved to a private temporary file and
-consumed (`atelier-create.sh:471-474`, `atelier-image.sh:168-185`,
+consumed (`atelier-create.sh:471-474`, `atelier-image.sh:184-194`,
 `atelier-web.sh:166-229`, `atelier-files.sh:210-217`). A `jq` refusal leaves
 the request in place; once validated and moved, a Node execution refusal also
 consumes it (`atelier-files.sh:10-14,171-178`).
@@ -1216,9 +1229,10 @@ and generated pages carry a CSP with `default-src 'none'`
   used to find an **existing and real** image (person, place, object, work,
   news) or to illustrate a document with real images; it is presented by
   default (3 relevant images, max 4, one `image` call) in every answer unless
-  the user asks « sans image »; a created or imagined image goes to
-  `/etc/atelier-image.sh` only on the user's explicit request (ADR-0085
-  amending ADR-0084 and ADR-0083). It queries the Wikimedia Commons API
+  the user asks « sans image » for real or existing subjects; a created
+  illustration or photo goes to `/etc/atelier-image.sh` by default, and an
+  explicit best-quality request carries `quality: "best"` → Muse direct
+  (ADR-0103, amending ADR-0085, ADR-0084 and ADR-0083). It queries the Wikimedia Commons API
   without a key (`action=query&generator=search&gsrnamespace=6`,
   `prop=imageinfo`, `iiprop=url|size|mime|extmetadata`, metadata filtered to
   `Artist|LicenseShortName|LicenseUrl|ObjectName|Credit`; bounded retries on
@@ -1332,58 +1346,105 @@ at `:1214-1217`). CSP is unchanged, with
 
 ### Image generation — `/etc/atelier-image.sh`
 
-- **Request**: `/etc/atelier-image.sh` (no argument) creates a **new or
-  imagined** image from a description, **only on the user's explicit request**
-  (« génère », « crée », « dessine », « invente une image de… »); it is never
-  automatic, never a fallback when no web image is found, never used to
-  illustrate an answer; if the user did not ask for generation the agent does
-  not call it and may offer « veux-tu que je génère une image ? » awaiting
-  explicit agreement; schemas, icons and charts stay SVG/`chart`. If generation
-  is unavailable (unconfigured, quota reached, service failing) the agent does
-  not loop, says so simply and answers in text or with relevant web images,
-  e.g. « dessine un dragon qui lit » ⇒ generation (explicit request)
-  (`opencode_vscode/config/atelier-agent.json:191`; ADR-0085 amending
-  ADR-0084 and ADR-0083). In family mode it reads `.atelier-image-request.json` (regular
-  non-symlink, ≤ 65 536 bytes, one direct level below `/data/atelier`); in the
-  main app (same wrapper, cwd exactly `/share/opencode`) it reads
-  `images/.atelier-image-request.json`, creates `/share/opencode/images` mode
-  `755` if missing and refuses a symlinked directory; output lands in
-  `<name>.png` there (family: in the session directory). It validates the
-  request with `jq` (`opencode_vscode/atelier-image.sh:65-97,104-162`) before
-  Node; the request is moved and consumed (`:168-185`). Schema:
-  `{"type":"image","prompt":"…","name":"…"}` — `prompt` 1–500 printable
-  characters without control characters, optional `name`
-  (`^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$`), unknown fields refused. Only the
-  description is sent, never the conversation thread, account name or personal
-  data.
-- **Provider and bounds**: `/etc/atelier-image.mjs` reads
+- **Request and policy**: generated images are the **default answer** for a
+  created illustration or photo (« dessine », « génère », « crée une image
+  de… »); web images remain for real or existing subjects (place, person,
+  object, work, news) and on explicit request; schemas, icons and charts stay
+  SVG/`chart`, never a generated image paid or free (ADR-0085 amended by
+  ADR-0103, `opencode_vscode/config/atelier-agent.json:191`). If generation
+  is unavailable or fails on quota the agent does not loop: it warns the user
+  clearly (e.g. « quota quotidien d'images haute qualité atteint : 10 par jour
+  et par compte, réessayer demain ») and answers in text or with relevant web
+  images; example « dessine un dragon qui lit » ⇒ generation. In family mode
+  it reads `.atelier-image-request.json` (regular non-symlink, ≤ 65 536 bytes,
+  one direct level below `/data/atelier`); in the main app (same wrapper, cwd
+  exactly `/share/opencode`) it reads `images/.atelier-image-request.json`,
+  creates `/share/opencode/images` mode `755` if missing and refuses a
+  symlinked directory; output lands in `<name>.png` there (family: in the
+  session directory) (`opencode_vscode/atelier-image.sh:118-150`). It
+  validates the request with `jq` (`opencode_vscode/atelier-image.sh:67-105,152-171`)
+  before Node; the request is moved and consumed (`:177-194`). Schema:
+  `{"type":"image","prompt":"…","name":"…","quality":"best"}` — `prompt` 1–500
+  printable characters without control characters, optional `name`
+  (`^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$`), optional `quality`, sole admitted
+  value `best` (an explicit « meilleure qualité » request goes straight to
+  Muse); unknown fields refused; strict `jq`/Node parity
+  (`opencode_vscode/atelier-image.sh:93-103`,
+  `opencode_vscode/atelier-image.mjs:93-125`). Only the description is sent,
+  never the conversation thread, account name or personal data.
+- **Provider and routing (family)**: `/etc/atelier-image.mjs` reads
   `atelier_image_token` and `atelier_image_account_id` (32 hexadecimal
   characters) from `/data/options.json`, both empty by default (disabled);
-  the token is never in the environment, `argv` or logs (`:126-155`). It calls
-  the fixed host `api.cloudflare.com` with `POST
+  the token is never in the environment, `argv` or logs (`:154-183`). Workers
+  AI calls the fixed host `api.cloudflare.com` with `POST
   /client/v4/accounts/<account_id>/ai/run/@cf/black-forest-labs/flux-1-schnell`
-  and `{"prompt":…,"steps":4}` (`:235-328`), bounded to 30 s, JSON response
+  and `{"prompt":…,"steps":4}` (`:303-398`), bounded to 30 s, JSON response
   ≤ 4 MiB, decoded base64 ≤ 3 MiB, JPEG signature `FF D8 FF`, dimensions
-  ≤ 4096 px (`:32-44,330-397`). The JPEG is converted to PNG by Chromium in
+  ≤ 4096 px (`:46-77,400-452`). The JPEG is converted to PNG by Chromium in
   the image (offline, JavaScript disabled, `data:`/`blob:`/`about:blank` only,
-  `:399-442`), verified, and written `<name>.png` (default `name` = `image`, so `image.png`;
-  `-2`, `-3`… on collision, mode `644`, delete on failure, `:444-462,509-516`); the absolute
-  path is printed on stdout.
+  `:469-512`), verified, and written `<name>.png` (default `name` = `image`,
+  `-2`, `-3`… on collision, mode `644`, delete on failure, `:514-532`); the
+  absolute path is printed on stdout. In family mode the routing
+  (`planRoute`, `:722-734`; `main`, `:800-836`) is: `quality: "best"` →
+  **Muse direct** (does not consume the Workers AI quota); otherwise Workers
+  AI while the local daily quota remains, and **fallback to Muse** when the
+  local Workers AI quota is reached or the provider answers HTTP 429
+  (`shouldFallbackToMuse`, `:718-720`); any other Workers AI failure (network,
+  HTTP 400, content refusal) fails without Muse. The quota fallback requires
+  Workers AI to be configured: for a non-`best` request the configuration
+  check runs before Muse (`main`, `:816-822`), so with empty Cloudflare
+  credentials only an explicit `quality: "best"` reaches Muse. If Muse is
+  required but the key is missing or its cap is reached, an explicit error is
+  returned on stderr (`[atelier-image] erreur: …`, non-zero exit) with no
+  other fallback.
+- **Muse call and key**: `POST https://opencode.ai/inference/openai/v1/images/generations`,
+  `Authorization: Bearer <key>` built in memory, body
+  `{"model":"muse-image-2.0","prompt":…,"size":"1024x1024","output_format":"png"}`
+  (`buildMuseRequest`, `:534-554`), 30 s timeout, response ≤ 4 MiB
+  (`:556-616`); `data[0].b64_json` decoded, PNG signature and dimensions
+  ≤ 4096 px verified (`:640-667`), written `<name>.png` with the same helper
+  (exclusive `wx` creation, collision suffix, mode `644`, delete on failure,
+  absolute path on stdout; the atomic write applies to the quota file only);
+  no Chromium conversion for Muse. The Muse quota is counted and persisted
+  right after the 2xx status, **before any body parsing** and before PNG
+  decode/write (`callMuse`/`generateMuse`, `:618-638,762-782`): even a 2xx
+  with invalid JSON or without image keeps the quota counted; a rejected PNG
+  or a write failure keeps it counted and deletes only the local file; a
+  `writeQuota` failure propagates and no image is written. The key is the
+  active OpenCode API key from
+  `opencode auth export` (array entry `active === true`, `value.type ===
+  "key"`, `integrationID` `opencode` or `opencode-go`, key matching
+  `^[A-Za-z0-9._-]+$`), read by `spawnSync('/data/bin/opencode', ['auth',
+  'export'])` with a bounded timeout/maxBuffer and only `PATH`/`HOME` in env
+  (`:669-716`); read only when Muse is needed, held in memory only, never
+  printed, passed in env or `argv`; **no new app option**. If `opencode` is
+  missing or no key is found, Muse fails closed with an explicit message.
 - **Quota and failure**: `/data/portal/image-quota.json` (mode `600`, atomic
-  write, UTC date reset at 00:00 UTC) enforces 8 images/day per account and
-  30/day globally in family mode, and **20 images/day in total** in the main
-  app mode (per-account and global caps both 20; `globalLimitForOutDir`/
-  `accountLimitForOutDir`, `:177-183`; main-mode key `images`); the missing
-  `/data/portal` directory is created mode `700` (`:222-233`). HTTP 429/402
-  and quota excess fail closed with an explicit message; there is no paid
-  fallback. Moderation relies on provider
-  filters and prompt rules (refusal of sexual, violent or dangerous content);
-  the produced image is not content-inspected (ADR-0049 limit), the wrapper
-  prints its path on stdout (`atelier-image.mjs:509-513`) and the agent
-  re-reads the PNG with `read` when vision is available
+  write, UTC date reset at 00:00 UTC) enforces 8 Workers AI images/day per
+  account and 30/day globally in family mode, and **20 images/day in total**
+  in the main app mode (per-account and global caps both 20;
+  `globalLimitForOutDir`/`accountLimitForOutDir`, `:217-223`; main-mode key
+  `images`); Muse counters (`museGlobal`, `museAccounts`) enforce **10
+  images/day per account and 40/day globally** in family mode, backward
+  compatible with an existing file without Muse fields (`normalizeQuota`,
+  `:189-215`; `assertMuseQuotaAvailable`, `:244-254`; `incrementMuseQuota`,
+  `:263-270`). At the Muse cap the wrapper returns an explicit error naming
+  the daily high-quality quota (10/day per account and 40/day global) and does
+  not fall back further. The quota file read-modify-write is **not locked**
+  (ADR-0079 limit; `readQuota`/`writeQuota`, `:272-301`): two concurrent
+  accounts may lose an increment (under-count) or slightly exceed the cap; no
+  lock is added. The missing `/data/portal` directory is created mode
+  `700` (`:290-300`). In the **main app mode the behaviour is unchanged**:
+  Workers AI only, 20/day, fail-closed, and `quality: "best"` is refused with
+  a clear message (`:722-734`); family Muse caps do not apply there.
+  Moderation relies on provider filters and prompt rules (refusal of sexual,
+  violent or dangerous content); the produced image is not content-inspected
+  (ADR-0049 limit), the wrapper prints its path on stdout
+  (`atelier-image.mjs:752-755,776-777`) and the agent re-reads the PNG with
+  `read` when vision is available
   (`opencode_vscode/config/atelier-agent.json:191`).
 - **Gallery unchanged**: `ALLOWED_FILE_EXTS`
-  (`family-portal.mjs:171-180`) already accepts `.pptx`,
+  (`family-portal.mjs:184-193`) already accepts `.pptx`,
   `.png`, `.svg`, `.html`, `.jpg`, `.jpeg`, `.webp` and `.gif`; no allowlist
   change is needed and the wrapper still emits PNG to stay within the
   `image`/`pptx`/`html` conventions and not depend on the provider's JPEG
@@ -1719,7 +1780,7 @@ at `:1214-1217`). CSP is unchanged, with
   authenticated member, a bounded JSON body (`MAX_API_BYTES`, `:101`), Origin
   and CSRF (`guardOriginAndCsrfJson`), and `{names}` with 1–100 entries
   (`MAX_DELETE_BATCH`, `family-portal.mjs:4532`), unique names validated by `isValidFilePath`
-  (`family-portal.mjs:3704-3713`, allowed extensions at `:171-180`); any invalid entry returns
+  (`family-portal.mjs:3704-3713`, allowed extensions at `:184-193`); any invalid entry returns
   `400` before any deletion (`validateDeleteNames`, `family-portal.mjs:4534-4556`). Each name
   goes through `deleteAccountFile` (`family-portal.mjs:3913-3944`): the account directory is
   opened by descriptor with `O_DIRECTORY|O_NOFOLLOW` (`openAccountDirFd`,
@@ -1827,7 +1888,7 @@ at `:1214-1217`). CSP is unchanged, with
   ADR-0069.
 - Regular files with an allowed final extension (`.pptx`, `.png`, `.svg`,
   `.html`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `ALLOWED_FILE_EXTS`
-  `family-portal.mjs:171-180`) are listed, at the account root or up to 3
+  `family-portal.mjs:184-193`) are listed, at the account root or up to 3
   folder levels deep; each path segment follows the existing rules (≤ 120
   characters, no leading dot, `..`, backslash or control characters), paths
   ≤ 240 characters (`:3683-3713,4032-4148`). Hidden folders/files, symlinks
@@ -2277,7 +2338,7 @@ mobile browser allows installing it as "Atelier Famille".
 | « Limite de 20 discussions atteinte » | Delete an old discussion from « Mes discussions » (individually or with the selection bar « Supprimer la sélection ») to create a new one; the cap is 20 threads per account (`family-portal.mjs:125,6947-6951,6963-6967`). |
 | A message is refused with `409` | A turn is already running for this account (same or another thread); wait for it to end (`family-portal.mjs:5889-5935`). |
 | Thread deletion or admin disable refused with `409` | A turn is active for that thread/account; retry after the turn ends (`family-portal.mjs:6113-6119,6361-6374`). In a batch, the busy thread is reported per entry in `errors` while the other valid threads are still hidden (`:6170-6226`). |
-| Member cannot download a file | Only `.pptx`, `.png`, `.svg`, `.html`, `.jpg`, `.jpeg`, `.webp`, `.gif` regular files in its own `/data/atelier/<compte>` (up to 4 path segments, no hidden segment, no segment containing `..`, no symlink; listing capped at 500 files / 2000 entries) are listed; uploaded `.txt/.md/.csv` are for the agent, not the gallery (`family-portal.mjs:171-180,3683-3713,4032-4148`). |
+| Member cannot download a file | Only `.pptx`, `.png`, `.svg`, `.html`, `.jpg`, `.jpeg`, `.webp`, `.gif` regular files in its own `/data/atelier/<compte>` (up to 4 path segments, no hidden segment, no segment containing `..`, no symlink; listing capped at 500 files / 2000 entries) are listed; uploaded `.txt/.md/.csv` are for the agent, not the gallery (`family-portal.mjs:184-193,3683-3713,4032-4148`). |
 | Agent cannot organise a file or folder | Check the `.atelier-files-request.json` path and wrapper stderr (`[atelier-files]`): paths are relative, 1–4 segments, no hidden segment, no segment containing `..`, no `upload-*` segment at any level (root included; every operation, `move` source/target and `batch` refused); `move` checks an existing destination before renaming (race window assumed without `RENAME_NOREPLACE`: the portal writes and deletes in this folder, but no concurrent writer can create a valid destination, `upload-*` names being refused as destination) and refuses an extension change, `delete` refuses folders/symlinks and `rmdir` a non-empty folder unless `recursive:true` (strict boolean, explicit user request, full preflight, no symlink/hidden/`upload-*` at any level, entry/depth caps, post-order deletion); a `jq` refusal leaves the request in place while an execution refusal consumes it (`opencode_vscode/atelier-files.sh:16-36,102-157`, `opencode_vscode/atelier-files.mjs:125-161,163-180,460-671`). |
 | Attachment refused (`413`, `415`, `409`, `429`) | Check size (5 Mio max), extension and real content (PNG/JPEG/WEBP/GIF magic bytes or UTF-8 text, no SVG/HTML/PDF/Office/archive), account quota (100 `upload-*` files or 100 Mio) and whether another upload is already in flight for the same account (`family-portal.mjs:111-115,278-366,5979-6095`). |
 | Upload times out | A body that stops arriving is closed after 15 s (`UPLOAD_BODY_TIMEOUT_MS`, `family-portal.mjs:115,2664-2736`); the account upload slot is released in `finally`. |

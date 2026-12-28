@@ -15685,10 +15685,23 @@ test('reponses vivantes 0.22.0 : style Markdown, emoticones, exception texte sim
   for (const needle of [
     '3 images web pertinentes (maximum 4)',
     '**Placement dans la réponse**',
+    'la **réponse par défaut** est une image **générée**',
+    '**images web** restent pour les **sujets réels ou existants**',
+    '"quality":"best"',
+    "quota quotidien d'images haute qualité atteint",
+  ]) {
+    assert.ok(sys.includes(needle), `prompt atelier (ADR-0103) conserve: ${needle}`);
+  }
+  // ADR-0103 : les clauses d'ADR-0085 (génération uniquement sur demande) ont disparu
+  // de la section « Génération d'images » (la formule peut subsister ailleurs, ex. rmdir).
+  const genSection = sys.split("## Génération d'images")[1].split('## Protocole web')[0];
+  for (const needle of [
     'uniquement sur demande explicite',
     '**Jamais automatique**',
+    'jamais en repli',
+    'veux-tu que je génère une image ?',
   ]) {
-    assert.ok(sys.includes(needle), `prompt atelier conserve: ${needle}`);
+    assert.ok(!genSection.includes(needle), `prompt atelier: clause ADR-0085 retirée absente (${needle})`);
   }
 
   // 2. CSS : Markdown enrichi, animation d arrivee et mouvement reduit.

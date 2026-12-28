@@ -60,6 +60,43 @@ if grep -Fq "image-\${name}" "$mjs"; then
   echo "atelier-image.mjs: prefixe image- encore present dans le nom de sortie" >&2
   exit 1
 fi
+grep -Fq "MUSE_HOST = 'opencode.ai'" "$mjs" \
+  || { echo "atelier-image.mjs: hote Muse fixe absent" >&2; exit 1; }
+grep -Fq "MUSE_MODEL = 'muse-image-2.0'" "$mjs" \
+  || { echo "atelier-image.mjs: modele Muse absent" >&2; exit 1; }
+grep -Fq "MUSE_PATH = '/inference/openai/v1/images/generations'" "$mjs" \
+  || { echo "atelier-image.mjs: chemin Muse absent" >&2; exit 1; }
+grep -Fq "OPENCODE_BIN = '/data/bin/opencode'" "$mjs" \
+  || { echo "atelier-image.mjs: chemin opencode absent" >&2; exit 1; }
+grep -Fq 'MUSE_DAILY_ACCOUNT_LIMIT = 10' "$mjs" \
+  || { echo "atelier-image.mjs: plafond Muse compte 10 absent" >&2; exit 1; }
+grep -Fq 'MUSE_DAILY_GLOBAL_LIMIT = 40' "$mjs" \
+  || { echo "atelier-image.mjs: plafond Muse global 40 absent" >&2; exit 1; }
+grep -Fq "['auth', 'export']" "$mjs" \
+  || { echo "atelier-image.mjs: lecture opencode auth export absente" >&2; exit 1; }
+# Muse : onPaid est appele des le statut 2xx, avant tout parsing du corps ;
+# generateMuse compte et persiste le quota dans onPaid, avant decodePngBase64.
+muse_call_body="$(sed -n '/^async function callMuse/,/^export function extractMuseImageBase64/p' "$mjs")"
+cb_paid="$(printf '%s\n' "$muse_call_body" | grep -n 'await onPaid()' | head -n1 | cut -d: -f1)"
+cb_parse="$(printf '%s\n' "$muse_call_body" | grep -n 'JSON.parse' | head -n1 | cut -d: -f1)"
+[ -n "$cb_paid" ] && [ -n "$cb_parse" ] && [ "$cb_paid" -lt "$cb_parse" ] \
+  || { echo "atelier-image.mjs: onPaid doit etre appele avant JSON.parse dans callMuse" >&2; exit 1; }
+muse_body="$(sed -n '/^async function generateMuse/,/^async function resolveOutDir/p' "$mjs")"
+muse_call="$(printf '%s\n' "$muse_body" | grep -n 'await callMuse' | head -n1 | cut -d: -f1)"
+muse_inc="$(printf '%s\n' "$muse_body" | grep -n 'incrementMuseQuota' | head -n1 | cut -d: -f1)"
+muse_write="$(printf '%s\n' "$muse_body" | grep -n 'await writeQuota' | head -n1 | cut -d: -f1)"
+muse_decode="$(printf '%s\n' "$muse_body" | grep -n 'decodePngBase64' | head -n1 | cut -d: -f1)"
+muse_inc_count="$(printf '%s\n' "$muse_body" | grep -c 'incrementMuseQuota' || true)"
+[ -n "$muse_call" ] && [ -n "$muse_inc" ] && [ -n "$muse_write" ] && [ -n "$muse_decode" ] \
+  && [ "$muse_inc_count" -eq 1 ] \
+  && [ "$muse_call" -lt "$muse_inc" ] && [ "$muse_inc" -lt "$muse_write" ] \
+  && [ "$muse_write" -lt "$muse_decode" ] \
+  || { echo "atelier-image.mjs: quota Muse doit etre compte et persiste dans onPaid avant decodePngBase64" >&2; exit 1; }
+workers_body="$(sed -n '/^async function generateWorkers/,/^async function generateMuse/p' "$mjs")"
+workers_write="$(printf '%s\n' "$workers_body" | grep -n 'writePngExclusive' | head -n1 | cut -d: -f1)"
+workers_inc="$(printf '%s\n' "$workers_body" | grep -n 'incrementQuota' | head -n1 | cut -d: -f1)"
+[ -n "$workers_write" ] && [ -n "$workers_inc" ] && [ "$workers_write" -lt "$workers_inc" ] \
+  || { echo "atelier-image.mjs: comportement generateWorkers modifie (writePngExclusive puis increment)" >&2; exit 1; }
 
 tmpdir="$(mktemp -d /tmp/atelier-image-test.XXXXXX)"
 trap 'rm -rf "$tmpdir"' EXIT
@@ -250,6 +287,9 @@ refuse_in "$session" "prompt retour a la ligne"
 refuse_request "name non texte" '{"type":"image","prompt":"chat","name":42}'
 refuse_request "name vide" '{"type":"image","prompt":"chat","name":""}'
 refuse_request "name debut tiret" '{"type":"image","prompt":"chat","name":"-bad"}'
+refuse_request "quality invalide" '{"type":"image","prompt":"chat","quality":"high"}'
+refuse_request "quality non texte" '{"type":"image","prompt":"chat","quality":42}'
+refuse_request "quality vide" '{"type":"image","prompt":"chat","quality":""}'
 jq -nc --arg n "$(printf 'a%.0s' {1..41})" '{type:"image",prompt:"chat",name:$n}' \
   > "$session/.atelier-image-request.json"
 refuse_in "$session" "name trop long"
@@ -259,6 +299,7 @@ rm -f "$session/.atelier-image-request.json"
 valid_case "image valide" '{"type":"image","prompt":"un chat sur un mur"}'
 valid_case "image avec nom" '{"type":"image","prompt":"une maison au bord de la mer","name":"maison"}'
 valid_case "prompt 500 caracteres" "$(jq -nc '{type:"image",prompt:("x"*500)}')"
+valid_case "image quality best" '{"type":"image","prompt":"un chat sur un mur","name":"chat","quality":"best"}'
 
 # (c2) mode principal : cwd exactement MAIN_ROOT, dossier images/ cree 755,
 # demande dans images/, sortie dans images/, refus des liens symboliques et
@@ -430,6 +471,10 @@ if [ -n "$real_node" ]; then
   parity_case "type inconnu" refuse '{"type":"pdf","prompt":"x"}'
   parity_case "champ inconnu" refuse '{"type":"image","prompt":"x","extra":1}'
   parity_case "name invalide" refuse '{"type":"image","prompt":"x","name":"-bad"}'
+  parity_case "quality best valide" accept '{"type":"image","prompt":"une pomme","quality":"best"}'
+  parity_case "quality valeur invalide" refuse '{"type":"image","prompt":"x","quality":"high"}'
+  parity_case "quality non texte" refuse '{"type":"image","prompt":"x","quality":true}'
+  parity_case "quality vide" refuse '{"type":"image","prompt":"x","quality":""}'
 
   parity_main_case() {
     local label="$1" expect="$2" json="$3"
@@ -453,6 +498,8 @@ if [ -n "$real_node" ]; then
   }
   parity_main_case "image valide" accept '{"type":"image","prompt":"une pomme","name":"pomme"}'
   parity_main_case "prompt vide" refuse '{"type":"image","prompt":""}'
+  parity_main_case "quality best schema" accept '{"type":"image","prompt":"une pomme","quality":"best"}'
+  parity_main_case "quality invalide" refuse '{"type":"image","prompt":"une pomme","quality":"high"}'
 
   cat > "$tmpdir/unit.mjs" <<UNIT
 const m = await import('$mjs_url');
@@ -533,6 +580,162 @@ const fileSt = await fsMod.stat(quotaFile);
 if ((fileSt.mode & 0o777) !== 0o600) throw new Error('mode fichier quota: ' + (fileSt.mode & 0o777).toString(8));
 const quotaRead = JSON.parse(await fsMod.readFile(quotaFile, 'utf8'));
 if (quotaRead.global !== 1 || quotaRead.accounts.images !== 1) throw new Error('contenu quota');
+// --- Muse : constantes, schema quality, quotas 10/40, routage, cle, PNG ---
+if (m.MUSE_DAILY_ACCOUNT_LIMIT !== 10) throw new Error('limite Muse compte');
+if (m.MUSE_DAILY_GLOBAL_LIMIT !== 40) throw new Error('limite Muse globale');
+if (m.MUSE_HOST !== 'opencode.ai') throw new Error('hote Muse');
+if (m.MUSE_PATH !== '/inference/openai/v1/images/generations') throw new Error('chemin Muse');
+if (m.MUSE_MODEL !== 'muse-image-2.0') throw new Error('modele Muse');
+if (m.OPENCODE_BIN !== '/data/bin/opencode') throw new Error('binaire opencode');
+m.validateImageRequest({ type: 'image', prompt: 'chat', quality: 'best' });
+let badQ = 0;
+for (const q of ['high', 42, true, null, '']) {
+  try {
+    m.validateImageRequest({ type: 'image', prompt: 'chat', quality: q });
+  } catch (err) {
+    if (/quality/.test(err.message)) badQ += 1;
+  }
+}
+if (badQ !== 5) throw new Error('quality invalide acceptee');
+m.assertMuseQuotaAvailable(null, 'lea', date);
+let mq = m.incrementMuseQuota(null, 'lea', date);
+mq = m.incrementMuseQuota(mq, 'lea', date);
+if (mq.museGlobal !== 2 || mq.museAccounts.lea !== 2) throw new Error('increment Muse');
+m.assertMuseQuotaAvailable({ date, museGlobal: 39, museAccounts: { lea: 9 } }, 'lea', date);
+let museAccountFull = false;
+try {
+  m.assertMuseQuotaAvailable({ date, museGlobal: 1, museAccounts: { lea: 10 } }, 'lea', date);
+} catch (err) {
+  museAccountFull = /haute qualité/.test(err.message) && err.message.includes('10');
+}
+if (!museAccountFull) throw new Error('quota Muse compte 10 non refuse');
+let museGlobalFull = false;
+try {
+  m.assertMuseQuotaAvailable({ date, museGlobal: 40, museAccounts: { lea: 1 } }, 'lea', date);
+} catch (err) {
+  museGlobalFull = /haute qualité/.test(err.message) && err.message.includes('40');
+}
+if (!museGlobalFull) throw new Error('quota Muse global 40 non refuse');
+const legacy = { date, global: 2, accounts: { lea: 1 } };
+const legacyNorm = m.normalizeQuota(legacy, date);
+if (legacyNorm.museGlobal !== 0 || Object.keys(legacyNorm.museAccounts).length !== 0) throw new Error('normalize legacy Muse');
+const legacyMuse = m.incrementMuseQuota(legacy, 'lea', date);
+if (legacyMuse.global !== 2 || legacyMuse.accounts.lea !== 1 || legacyMuse.museGlobal !== 1 || legacyMuse.museAccounts.lea !== 1) throw new Error('retrocompat increment Muse');
+const workersAfterMuse = m.incrementQuota(legacyMuse, 'lea', date);
+if (workersAfterMuse.global !== 3 || workersAfterMuse.accounts.lea !== 2 || workersAfterMuse.museGlobal !== 1 || workersAfterMuse.museAccounts.lea !== 1) throw new Error('Muse ecrase par increment Workers');
+const reset = m.normalizeQuota({ date: '2026-12-20', museGlobal: 40, museAccounts: { lea: 10 } }, date);
+if (reset.museGlobal !== 0 || reset.museAccounts.lea !== undefined) throw new Error('reset Muse a la date');
+const legacyFile = quotaDir + '/legacy-quota.json';
+await m.writeQuota(legacy, legacyFile);
+const legacyStat = await fsMod.stat(legacyFile);
+if ((legacyStat.mode & 0o777) !== 0o600) throw new Error('mode fichier quota legacy');
+const legacyRead = await m.readQuota(legacyFile);
+if (m.normalizeQuota(legacyRead, date).museGlobal !== 0) throw new Error('lecture quota legacy sans Muse');
+const famDir = '/tmp/famille-test/lea';
+const mainDir = m.MAIN_IMAGES_DIR;
+const day = '2026-12-21';
+if (m.planRoute({ request: { type: 'image', prompt: 'x', quality: 'best' }, outDir: famDir, account: 'lea', quota: null, date: day }) !== 'muse') throw new Error('best famille doit aller a Muse');
+if (m.planRoute({ request: { type: 'image', prompt: 'x' }, outDir: famDir, account: 'lea', quota: { date: day, global: 30, accounts: { lea: 0 } }, date: day }) !== 'muse') throw new Error('quota global Workers atteint doit aller a Muse');
+if (m.planRoute({ request: { type: 'image', prompt: 'x' }, outDir: famDir, account: 'lea', quota: { date: day, global: 1, accounts: { lea: 8 } }, date: day }) !== 'muse') throw new Error('quota compte Workers atteint doit aller a Muse');
+if (m.planRoute({ request: { type: 'image', prompt: 'x' }, outDir: famDir, account: 'lea', quota: { date: day, global: 1, accounts: { lea: 0 } }, date: day }) !== 'workers') throw new Error('quota libre doit rester Workers');
+if (m.planRoute({ request: { type: 'image', prompt: 'x' }, outDir: mainDir, account: 'images', quota: null, date: day }) !== 'workers') throw new Error('mode principal doit rester Workers');
+let mainBest = false;
+try {
+  m.planRoute({ request: { type: 'image', prompt: 'x', quality: 'best' }, outDir: mainDir, account: 'images', quota: null, date: day });
+} catch (err) {
+  mainBest = /application principale/.test(err.message) && /Muse/.test(err.message);
+}
+if (!mainBest) throw new Error('mode principal quality best non refuse');
+const q429 = new m.AtelierImageError('quota fournisseur atteint (HTTP 429)');
+q429.providerStatus = 429;
+if (!m.shouldFallbackToMuse(q429)) throw new Error('HTTP 429 doit declencher Muse');
+const q400 = new m.AtelierImageError('reponse fournisseur HTTP 400');
+if (m.shouldFallbackToMuse(q400)) throw new Error('HTTP 400 ne doit pas declencher Muse');
+if (m.shouldFallbackToMuse(new Error('reseau'))) throw new Error('erreur reseau ne doit pas declencher Muse');
+const fakeKey = 'sk-test-fake_key.123';
+const museReq = m.buildMuseRequest(fakeKey, 'un chat sur un mur');
+if (museReq.hostname !== 'opencode.ai' || museReq.port !== 443 || museReq.path !== '/inference/openai/v1/images/generations' || museReq.method !== 'POST') throw new Error('requete Muse URL');
+if (museReq.headers.Authorization !== 'Bearer ' + fakeKey) throw new Error('en-tete Authorization Muse');
+if (museReq.headers['Content-Type'] !== 'application/json') throw new Error('content-type Muse');
+const museBody = JSON.parse(museReq.body.toString('utf8'));
+if (museBody.model !== 'muse-image-2.0' || museBody.prompt !== 'un chat sur un mur' || museBody.size !== '1024x1024' || museBody.output_format !== 'png') throw new Error('corps Muse');
+function makePng(w, h) {
+  const b = Buffer.alloc(33);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(b, 0);
+  b.writeUInt32BE(13, 8);
+  b.write('IHDR', 12, 'ascii');
+  b.writeUInt32BE(w, 16);
+  b.writeUInt32BE(h, 20);
+  return b;
+}
+const pngBuf = makePng(1024, 1024);
+const decodedPng = m.decodePngBase64(pngBuf.toString('base64'));
+if (!decodedPng.equals(pngBuf)) throw new Error('decodage PNG Muse');
+let badSig = false;
+try {
+  const b = makePng(1024, 1024);
+  b[1] = 0;
+  m.decodePngBase64(b.toString('base64'));
+} catch (err) {
+  badSig = /PNG/.test(err.message);
+}
+if (!badSig) throw new Error('signature PNG invalide acceptee');
+let tooBig = false;
+try {
+  m.decodePngBase64(makePng(4097, 1024).toString('base64'));
+} catch (err) {
+  tooBig = /trop grande/.test(err.message);
+}
+if (!tooBig) throw new Error('PNG > 4096 accepte');
+if (m.extractMuseImageBase64({ data: [{ b64_json: pngBuf.toString('base64') }] }) !== pngBuf.toString('base64')) throw new Error('extraction b64 Muse');
+let noImg = false;
+try {
+  m.extractMuseImageBase64({ data: [] });
+} catch (err) {
+  noImg = /sans image/.test(err.message);
+}
+if (!noImg) throw new Error('reponse Muse sans image acceptee');
+const secretMarker = 'sk-test-secret-marker_42';
+const authJson = JSON.stringify([
+  { active: false, integrationID: 'opencode', value: { type: 'key', key: 'sk-old' } },
+  { active: true, integrationID: 'opencode-go', value: { type: 'key', key: secretMarker } },
+]);
+if (m.extractActiveOpencodeKey(authJson) !== secretMarker) throw new Error('cle active opencode-go');
+if (m.extractActiveOpencodeKey(JSON.stringify([{ active: true, integrationID: 'opencode', value: { type: 'key', key: secretMarker } }])) !== secretMarker) throw new Error('cle active opencode');
+if (m.extractActiveOpencodeKey(JSON.stringify([{ active: true, integrationID: 'other', value: { type: 'key', key: secretMarker } }])) !== null) throw new Error('integration autre acceptee');
+if (m.extractActiveOpencodeKey(JSON.stringify([{ active: true, integrationID: 'opencode', value: { type: 'oauth', key: secretMarker } }])) !== null) throw new Error('type non key accepte');
+if (m.extractActiveOpencodeKey('not-json') !== null) throw new Error('JSON invalide accepte');
+if (m.extractActiveOpencodeKey('[]') !== null) throw new Error('aucune cle doit renvoyer null');
+let badKey = false;
+try {
+  m.extractActiveOpencodeKey(JSON.stringify([{ active: true, integrationID: 'opencode', value: { type: 'key', key: 'bad key!' } }]));
+} catch (err) {
+  badKey = /invalide/.test(err.message) && !err.message.includes('bad key');
+}
+if (!badKey) throw new Error('cle invalide non refusee');
+let spawnSeen = null;
+const fakeSpawn = (bin, args, opts) => {
+  spawnSeen = { bin, args, opts };
+  return { status: 0, stdout: authJson };
+};
+if (m.readOpencodeKey(fakeSpawn) !== secretMarker) throw new Error('lecture cle via spawn');
+if (spawnSeen.bin !== '/data/bin/opencode') throw new Error('binaire opencode');
+if (JSON.stringify(spawnSeen.args) !== JSON.stringify(['auth', 'export'])) throw new Error('arguments auth export');
+const envKeys = Object.keys(spawnSeen.opts.env).sort().join(',');
+if (envKeys !== 'HOME,PATH') throw new Error('env spawn minimal: ' + envKeys);
+if (!(spawnSeen.opts.timeout > 0 && spawnSeen.opts.timeout <= 30000)) throw new Error('timeout spawn non borne');
+if (!(spawnSeen.opts.maxBuffer > 0 && spawnSeen.opts.maxBuffer <= 4 * 1024 * 1024)) throw new Error('maxBuffer spawn non borne');
+if (JSON.stringify(spawnSeen).includes(secretMarker)) throw new Error('secret dans argv/env');
+if (m.readOpencodeKey(() => ({ error: new Error('ENOENT') })) !== null) throw new Error('opencode absent doit renvoyer null');
+if (m.readOpencodeKey(() => ({ status: 1, stdout: authJson })) !== null) throw new Error('echec auth export doit renvoyer null');
+let noKey = false;
+try {
+  m.requireMuseKey(() => ({ error: new Error('ENOENT') }));
+} catch (err) {
+  noKey = /clé API OpenCode introuvable/.test(err.message) && !err.message.includes(secretMarker);
+}
+if (!noKey) throw new Error('cle absente doit echouer ferme');
+if (m.requireMuseKey(fakeSpawn) !== secretMarker) throw new Error('requireMuseKey cle');
 console.log('unite-ok');
 UNIT
   unit_out="$("$real_node" "$tmpdir/unit.mjs" 2>&1)" \

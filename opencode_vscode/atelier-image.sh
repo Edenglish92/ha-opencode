@@ -19,9 +19,11 @@
 # pour etre consommee (aucune relecture). En cas de refus, la demande reste en
 # place.
 #
-# Schema accepte : {"type":"image","prompt":"...","name":"..."}
-#   - prompt : 1 a 500 caracteres imprimables, sans octet de controle ;
-#   - name   : optionnel, [A-Za-z0-9][A-Za-z0-9_-]{0,39} ;
+# Schema accepte : {"type":"image","prompt":"...","name":"...","quality":"best"}
+#   - prompt  : 1 a 500 caracteres imprimables, sans octet de controle ;
+#   - name    : optionnel, [A-Za-z0-9][A-Za-z0-9_-]{0,39} ;
+#   - quality : optionnel, seule valeur admise "best" (Muse direct, atelier
+#     famille uniquement ; refuse en mode app principale par Node) ;
 # champs inconnus refuses, type different refuse.
 #
 # Le wrapper construit les arguments de /etc/atelier-image.mjs (chemin du JSON
@@ -88,10 +90,17 @@ def check_name($r):
       fail("name : forme invalide (1 a 40 caracteres [A-Za-z0-9_-], debut alphanumerique)")
     else $r.name end
   else "" end;
+def check_quality($r):
+  if ($r | has("quality")) then
+    if ($r.quality | type) != "string" then fail("quality : texte attendu")
+    elif $r.quality != "best" then fail("quality : valeur invalide (seule valeur admise: best)")
+    else $r.quality end
+  else "" end;
 . as $r
 | (check_type($r)) as $type
-| (check_keys($r; ["type","prompt","name"]; "image") | check_prompt($r.prompt) | true)
+| (check_keys($r; ["type","prompt","name","quality"]; "image") | check_prompt($r.prompt) | true)
 | ($r | check_name(.)) as $name
+| ($r | check_quality(.)) as $quality
 | [$type, $name, "ok"] | join("\n")
 JQ
 )

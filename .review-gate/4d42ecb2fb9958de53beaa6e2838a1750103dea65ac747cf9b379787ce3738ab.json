@@ -1,0 +1,27 @@
+{
+  "verdict": "PASS",
+  "hash": "4d42ecb2fb9958de53beaa6e2838a1750103dea65ac747cf9b379787ce3738ab",
+  "session": "ses_d41b61b4effen6nBNfDvy38IqY",
+  "agent": "reviewer",
+  "created_at": "2026-12-28T20:19:39Z",
+  "findings": "- `opencode_vscode/atelier-image.mjs:592-595,630` — **à corriger** : `postToMuse` lit tout le corps et rejette si la réponse dépasse 4 Mio (ou si la lecture échoue/expire) avant de transmettre le statut à `callMuse`; `await onPaid()` n'est donc pas exécuté pour un 2xx déjà reçu et facturé. Cela contredit la garantie ADR-0103/CHANGELOG « statut 2xx = quota Muse compté avant tout traitement du corps » : un 200 surdimensionné ou interrompu laisse le quota sous-compté.\n- `opencode_vscode/atelier-image.mjs:206-211,263-270` — **à corriger** : `museAccounts` est un objet nu et `account`, issu de `path.basename(outDir)`, est validé par `^[A-Za-z0-9_-]+$` (`opencode_vscode/atelier-image.mjs:794`, wrapper `:147`), ce qui autorise `__proto__`. Pour un compte nommé `__proto__`, l'affectation passe par le setter de `Object.prototype` et ne crée aucune propriété : le compteur reste à 0 et le plafond de 10/jour/compte est contourné, seul le plafond global de 40 s'appliquant. Le même schéma affecte `accounts`/`hasWorkerQuota`, mais la nouvelle map Muse introduit ce contournement du plafond par compte.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "3a34a79962af96dc7f2c74435e8e51bc81416357",
+    "docs/adr/0103-image-generation-routing.md": "88a87c17ead9b80827e63ef5fe469ac89091b0ae",
+    "docs/adr/README.md": "d75bfb196defa8d5b8a6413e646f2430a1f1c592",
+    "integrations/opencode_assist/manifest.json": "78e85ff17e8381873037733cdb1ad1c35a46cd07",
+    "opencode_vscode/CHANGELOG.md": "3a34a79962af96dc7f2c74435e8e51bc81416357",
+    "opencode_vscode/DOCS.md": "91efa32678a91802edbf94857f7f343bcb253f0a",
+    "opencode_vscode/atelier-image.mjs": "27d3268aca41852ca903f0e6f4b196fc5ac9c20b",
+    "opencode_vscode/atelier-image.sh": "281fb6cdb068f3b3e496f04382a7d9d84df48a9f",
+    "opencode_vscode/config.yaml": "9f2e373174f3663d9c5f52179a281901d5601d10",
+    "opencode_vscode/config/atelier-agent.json": "72be0e90f83bbfae536d484791edec1505179f51",
+    "opencode_vscode_famille/CHANGELOG.md": "3a34a79962af96dc7f2c74435e8e51bc81416357",
+    "opencode_vscode_famille/DOCS.md": "0f6f153082fbc2ad7f92049ab3ed91d5e5139e38",
+    "opencode_vscode_famille/config.yaml": "7ae794997fcc90b4e478710f6468f087de1dd287",
+    "opencode_vscode_ro/CHANGELOG.md": "3a34a79962af96dc7f2c74435e8e51bc81416357",
+    "opencode_vscode_ro/config.yaml": "f84a66f708e51d7a6ebb4bd713d5a4eed1f986f6",
+    "scripts/check-writer-agents.sh": "ba3c72457e1f00e0bc15a01c636b91ced150e2d4",
+    "scripts/test-atelier-image.sh": "1c33c825d2e4c4684d97c47bd618b5323a6aa255"
+  }
+}

@@ -11,14 +11,27 @@
  * Cloudflare sont lus dans /data/options.json (options atelier_image_token et
  * atelier_image_account_id), jamais dans l'environnement ni dans argv.
  *
- * Fournisseur : Cloudflare Workers AI, hote fixe api.cloudflare.com, modele
- * @cf/black-forest-labs/flux-1-schnell. La reponse base64 JPEG est decodee,
- * controlee (signature, taille, dimensions), convertie en PNG par le Chromium
- * de l'image (hors ligne, JavaScript desactive), puis ecrite dans le dossier
- * de sortie sous <name>.png (defaut image.png). Le quota est suivi dans
- * /data/portal/image-quota.json (8/jour par compte et 30/jour global en mode
- * famille, 20/jour au total pour l'app VS Code sous /share/opencode/images)
- * et toute erreur de quota/facturation echoue sans repli payant.
+ * Fournisseur par defaut : Cloudflare Workers AI, hote fixe api.cloudflare.com,
+ * modele @cf/black-forest-labs/flux-1-schnell. La reponse base64 JPEG est
+ * decodee, controlee (signature, taille, dimensions), convertie en PNG par le
+ * Chromium de l'image (hors ligne, JavaScript desactive), puis ecrite dans le
+ * dossier de sortie sous <name>.png (defaut image.png).
+ *
+ * Mode famille uniquement (dossier de session sous /data/atelier/<compte>) :
+ *   - quality "best" -> Muse Image 2 direct (sans consommer le quota Workers AI) ;
+ *   - sinon Workers AI tant que le quota local du jour reste disponible ;
+ *     quota local atteint ou reponse fournisseur HTTP 429 -> repli Muse Image 2 ;
+ *   - aucune autre erreur Workers AI (reseau, HTTP 400, refus de contenu...)
+ *     ne declenche de repli ;
+ *   - Muse utilise la cle active de l'API OpenCode lue par
+ *     `opencode auth export` (jamais affichee, jamais dans l'environnement ni
+ *     argv), plafonds 10/jour par compte et 40/jour au total.
+ * Mode app VS Code (/share/opencode/images) : comportement inchange (Workers
+ * AI, 20/jour, fail-closed), quality "best" refuse.
+ *
+ * Quotas suivis dans /data/portal/image-quota.json (8/jour par compte et
+ * 30/jour global Workers AI en mode famille, 20/jour au total pour l'app VS
+ * Code, 10/jour par compte et 40/jour global Muse en mode famille).
  *
  * Erreurs sur stderr avec le prefixe [atelier-image], code 1. Aucun secret
  * n'est journalise.
@@ -27,6 +40,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import https from 'node:https';
 import crypto from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
 export const OPTIONS_PATH = '/data/options.json';
@@ -35,6 +49,8 @@ export const DAILY_ACCOUNT_LIMIT = 8;
 export const DAILY_GLOBAL_LIMIT = 30;
 export const MAIN_DAILY_ACCOUNT_LIMIT = 20;
 export const MAIN_DAILY_GLOBAL_LIMIT = 20;
+export const MUSE_DAILY_ACCOUNT_LIMIT = 10;
+export const MUSE_DAILY_GLOBAL_LIMIT = 40;
 export const MAIN_IMAGES_DIR = '/share/opencode/images';
 export const MAX_PROMPT_CHARS = 500;
 const MAX_REQUEST_BYTES = 65536;
@@ -44,8 +60,16 @@ const MAX_IMAGE_BYTES = 3 * 1024 * 1024;
 const MAX_IMAGE_SIDE = 4096;
 const PROVIDER_HOST = 'api.cloudflare.com';
 const PROVIDER_MODEL = '@cf/black-forest-labs/flux-1-schnell';
+export const MUSE_HOST = 'opencode.ai';
+export const MUSE_PATH = '/inference/openai/v1/images/generations';
+export const MUSE_MODEL = 'muse-image-2.0';
+export const OPENCODE_BIN = '/data/bin/opencode';
+const AUTH_TIMEOUT_MS = 10000;
+const AUTH_MAX_BUFFER = 1024 * 1024;
+const AUTH_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/data/bin';
+const AUTH_HOME = '/data/home';
 
-class AtelierImageError extends Error {}
+export class AtelierImageError extends Error {}
 
 function fail(message) {
   throw new AtelierImageError(message);
@@ -71,7 +95,7 @@ export function validateImageRequest(req) {
   if (!has(req, 'type')) fail('type : champ requis');
   if (typeof req.type !== 'string') fail('type : texte attendu');
   if (req.type !== 'image') fail('type : image attendu');
-  checkKeys(req, ['type', 'prompt', 'name'], 'image');
+  checkKeys(req, ['type', 'prompt', 'name', 'quality'], 'image');
   if (typeof req.prompt !== 'string') fail('prompt : texte attendu');
   const promptChars = Array.from(req.prompt);
   if (promptChars.length < 1) fail('prompt : texte vide');
@@ -89,6 +113,10 @@ export function validateImageRequest(req) {
     if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/.test(req.name)) {
       fail('name : forme invalide (1 a 40 caracteres [A-Za-z0-9_-], debut alphanumerique)');
     }
+  }
+  if (has(req, 'quality')) {
+    if (typeof req.quality !== 'string') fail('quality : texte attendu');
+    if (req.quality !== 'best') fail('quality : valeur invalide (seule valeur admise: best)');
   }
   return req;
 }
@@ -160,7 +188,7 @@ export function utcDate(now = Date.now()) {
 
 export function normalizeQuota(quota, date = utcDate()) {
   if (!isObject(quota) || quota.date !== date) {
-    return { date, global: 0, accounts: {} };
+    return { date, global: 0, accounts: {}, museGlobal: 0, museAccounts: {} };
   }
   const global = Number.isInteger(quota.global) && quota.global >= 0 ? quota.global : 0;
   const accounts = {};
@@ -171,7 +199,19 @@ export function normalizeQuota(quota, date = utcDate()) {
       }
     }
   }
-  return { date, global, accounts };
+  // Champs Muse optionnels : un fichier existant sans ces champs reste lisible.
+  const museGlobal = Number.isInteger(quota.museGlobal) && quota.museGlobal >= 0
+    ? quota.museGlobal
+    : 0;
+  const museAccounts = {};
+  if (isObject(quota.museAccounts)) {
+    for (const [account, count] of Object.entries(quota.museAccounts)) {
+      if (typeof account === 'string' && Number.isInteger(count) && count >= 0) {
+        museAccounts[account] = count;
+      }
+    }
+  }
+  return { date, global, accounts, museGlobal, museAccounts };
 }
 
 export function globalLimitForOutDir(outDir) {
@@ -180,6 +220,13 @@ export function globalLimitForOutDir(outDir) {
 
 export function accountLimitForOutDir(outDir) {
   return path.resolve(outDir) === MAIN_IMAGES_DIR ? MAIN_DAILY_ACCOUNT_LIMIT : DAILY_ACCOUNT_LIMIT;
+}
+
+export function hasWorkerQuota(quota, account, date = utcDate(), globalLimit = DAILY_GLOBAL_LIMIT, accountLimit = DAILY_ACCOUNT_LIMIT) {
+  const state = normalizeQuota(quota, date);
+  if (state.global >= globalLimit) return false;
+  const used = Number.isInteger(state.accounts[account]) ? state.accounts[account] : 0;
+  return used < accountLimit;
 }
 
 export function assertQuotaAvailable(quota, account, date = utcDate(), globalLimit = DAILY_GLOBAL_LIMIT, accountLimit = DAILY_ACCOUNT_LIMIT) {
@@ -194,10 +241,31 @@ export function assertQuotaAvailable(quota, account, date = utcDate(), globalLim
   return state;
 }
 
+export function assertMuseQuotaAvailable(quota, account, date = utcDate(), globalLimit = MUSE_DAILY_GLOBAL_LIMIT, accountLimit = MUSE_DAILY_ACCOUNT_LIMIT) {
+  const state = normalizeQuota(quota, date);
+  if (state.museGlobal >= globalLimit) {
+    fail(`quota quotidien d'images haute qualité atteint (${globalLimit}/jour au total)`);
+  }
+  const used = Number.isInteger(state.museAccounts[account]) ? state.museAccounts[account] : 0;
+  if (used >= accountLimit) {
+    fail(`quota quotidien d'images haute qualité atteint (${accountLimit}/jour et par compte, réessayer demain)`);
+  }
+  return state;
+}
+
 export function incrementQuota(quota, account, date = utcDate()) {
   const state = normalizeQuota(quota, date);
   state.global += 1;
   state.accounts[account] = (Number.isInteger(state.accounts[account]) ? state.accounts[account] : 0) + 1;
+  return state;
+}
+
+export function incrementMuseQuota(quota, account, date = utcDate()) {
+  const state = normalizeQuota(quota, date);
+  state.museGlobal = (Number.isInteger(state.museGlobal) ? state.museGlobal : 0) + 1;
+  state.museAccounts[account] = (Number.isInteger(state.museAccounts[account])
+    ? state.museAccounts[account]
+    : 0) + 1;
   return state;
 }
 
@@ -303,7 +371,9 @@ function postToProvider(config, prompt) {
 async function callProvider(config, prompt) {
   const response = await postToProvider(config, prompt);
   if (response.status === 429) {
-    fail('quota fournisseur atteint (HTTP 429)');
+    const err = new AtelierImageError('quota fournisseur atteint (HTTP 429)');
+    err.providerStatus = 429;
+    throw err;
   }
   if (response.status === 402) {
     fail('paiement requis par le fournisseur (HTTP 402) : aucun repli payant');
@@ -381,15 +451,15 @@ function readJpegDimensions(buffer) {
   return null;
 }
 
-function verifyPngBuffer(buffer) {
+function verifyPngBuffer(buffer, label = 'PNG converti') {
   const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
   if (buffer.length < 24 || !buffer.subarray(0, 8).equals(signature)
       || buffer.toString('ascii', 12, 16) !== 'IHDR') {
-    fail('PNG converti invalide');
+    fail(`${label} invalide`);
   }
   const width = buffer.readUInt32BE(16);
   const height = buffer.readUInt32BE(20);
-  if (width < 1 || height < 1) fail('PNG converti invalide');
+  if (width < 1 || height < 1) fail(`${label} invalide`);
   if (width > MAX_IMAGE_SIDE || height > MAX_IMAGE_SIDE) {
     fail(`image trop grande (${width}x${height}, max ${MAX_IMAGE_SIDE} px par cote)`);
   }
@@ -461,6 +531,256 @@ async function writePngExclusive(outDir, name, buffer) {
   return null;
 }
 
+export function buildMuseRequest(key, prompt) {
+  const body = Buffer.from(JSON.stringify({
+    model: MUSE_MODEL,
+    prompt,
+    size: '1024x1024',
+    output_format: 'png',
+  }), 'utf8');
+  return {
+    hostname: MUSE_HOST,
+    port: 443,
+    path: MUSE_PATH,
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${key}`,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      'Content-Length': body.length,
+    },
+    body,
+  };
+}
+
+function postToMuse(key, prompt) {
+  const spec = buildMuseRequest(key, prompt);
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let timer = null;
+    let req = null;
+    const finish = (err, value) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (err) {
+        try {
+          if (req) req.destroy();
+        } catch {
+          /* deja ferme */
+        }
+        reject(err);
+      } else {
+        resolve(value);
+      }
+    };
+    req = https.request(
+      {
+        hostname: spec.hostname,
+        port: spec.port,
+        path: spec.path,
+        method: spec.method,
+        headers: spec.headers,
+      },
+      (res) => {
+        const status = res.statusCode || 0;
+        const chunks = [];
+        let total = 0;
+        res.on('data', (chunk) => {
+          if (settled) return;
+          total += chunk.length;
+          if (total > MAX_RESPONSE_BYTES) {
+            res.destroy();
+            finish(new AtelierImageError('reponse fournisseur Muse trop volumineuse (max 4 Mio)'));
+            return;
+          }
+          chunks.push(chunk);
+        });
+        res.on('end', () => {
+          if (settled) return;
+          finish(null, { status, body: Buffer.concat(chunks, total).toString('utf8') });
+        });
+        res.on('error', (err) => {
+          finish(new AtelierImageError(`lecture reponse fournisseur Muse impossible: ${(err && err.message) || err}`));
+        });
+      },
+    );
+    timer = setTimeout(() => {
+      finish(new AtelierImageError('delai fournisseur Muse depasse (30 s)'));
+    }, DEADLINE_MS);
+    req.on('error', (err) => {
+      finish(new AtelierImageError(`connexion fournisseur Muse impossible: ${(err && err.message) || err}`));
+    });
+    req.end(spec.body);
+  });
+}
+
+async function callMuse(key, prompt, onPaid) {
+  const response = await postToMuse(key, prompt);
+  if (response.status === 402) {
+    fail('paiement requis par le fournisseur Muse (HTTP 402)');
+  }
+  if (response.status === 429) {
+    fail('quota fournisseur Muse atteint (HTTP 429)');
+  }
+  if (response.status < 200 || response.status >= 300) {
+    fail(`reponse fournisseur Muse HTTP ${response.status}`);
+  }
+  // Statut 2xx = appel paye : le quota est compte avant tout parsing du corps.
+  await onPaid();
+  let payload;
+  try {
+    payload = JSON.parse(response.body);
+  } catch {
+    fail('reponse fournisseur Muse illisible');
+  }
+  return extractMuseImageBase64(payload);
+}
+
+export function extractMuseImageBase64(payload) {
+  if (!isObject(payload)) fail('reponse fournisseur Muse illisible');
+  const data = Array.isArray(payload.data) ? payload.data : null;
+  const first = data && data.length > 0 ? data[0] : null;
+  if (!isObject(first) || typeof first.b64_json !== 'string' || first.b64_json.trim().length === 0) {
+    fail('reponse fournisseur Muse sans image');
+  }
+  return first.b64_json;
+}
+
+export function decodePngBase64(value, label = 'PNG Muse') {
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    fail('image absente dans la reponse');
+  }
+  const compact = value.replace(/\s+/g, '');
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(compact) || compact.length % 4 !== 0) {
+    fail('image base64 invalide');
+  }
+  if (Math.floor((compact.length * 3) / 4) > MAX_IMAGE_BYTES + 3) {
+    fail(`image trop volumineuse (max ${MAX_IMAGE_BYTES} octets)`);
+  }
+  const buffer = Buffer.from(compact, 'base64');
+  if (buffer.length === 0 || buffer.length > MAX_IMAGE_BYTES) {
+    fail(`image trop volumineuse (max ${MAX_IMAGE_BYTES} octets)`);
+  }
+  verifyPngBuffer(buffer, label);
+  return buffer;
+}
+
+export function extractActiveOpencodeKey(authJson) {
+  let parsed;
+  try {
+    parsed = JSON.parse(authJson);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed)) return null;
+  for (const entry of parsed) {
+    if (!isObject(entry) || entry.active !== true) continue;
+    if (entry.integrationID !== 'opencode' && entry.integrationID !== 'opencode-go') continue;
+    const value = entry.value;
+    if (!isObject(value) || value.type !== 'key') continue;
+    const key = value.key;
+    if (typeof key !== 'string' || !/^[A-Za-z0-9._-]+$/.test(key)) {
+      fail('clé API OpenCode invalide (caractères inattendus) : refusée');
+    }
+    return key;
+  }
+  return null;
+}
+
+export function readOpencodeKey(spawnImpl = spawnSync) {
+  let result;
+  try {
+    result = spawnImpl(OPENCODE_BIN, ['auth', 'export'], {
+      env: { PATH: AUTH_PATH, HOME: AUTH_HOME },
+      timeout: AUTH_TIMEOUT_MS,
+      maxBuffer: AUTH_MAX_BUFFER,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+  } catch {
+    return null;
+  }
+  if (!result || result.error || result.status !== 0 || typeof result.stdout !== 'string') {
+    return null;
+  }
+  return extractActiveOpencodeKey(result.stdout);
+}
+
+export function requireMuseKey(spawnImpl = spawnSync) {
+  const key = readOpencodeKey(spawnImpl);
+  if (!key) {
+    fail("clé API OpenCode introuvable (opencode auth export) : génération d'image haute qualité indisponible");
+  }
+  return key;
+}
+
+export function shouldFallbackToMuse(err) {
+  return err instanceof AtelierImageError && err.providerStatus === 429;
+}
+
+export function planRoute({ request, outDir, account, quota, date = utcDate() }) {
+  const quality = has(request, 'quality') ? request.quality : null;
+  if (path.resolve(outDir) === MAIN_IMAGES_DIR) {
+    if (quality === 'best') {
+      fail('qualité « best » (Muse) indisponible en mode application principale : Workers AI seulement');
+    }
+    return 'workers';
+  }
+  if (quality === 'best') return 'muse';
+  const globalLimit = globalLimitForOutDir(outDir);
+  const accountLimit = accountLimitForOutDir(outDir);
+  return hasWorkerQuota(quota, account, date, globalLimit, accountLimit) ? 'workers' : 'muse';
+}
+
+async function generateWorkers(req, outDir, account, quota, today) {
+  const config = await readImageOptions();
+  const globalLimit = globalLimitForOutDir(outDir);
+  const accountLimit = accountLimitForOutDir(outDir);
+  assertQuotaAvailable(quota, account, today, globalLimit, accountLimit);
+  const imageBase64 = await callProvider(config, req.prompt);
+  const jpeg = decodeJpegBase64(imageBase64);
+  const dimensions = readJpegDimensions(jpeg);
+  if (!dimensions) fail('image JPEG invalide (dimensions illisibles)');
+  if (dimensions.width > MAX_IMAGE_SIDE || dimensions.height > MAX_IMAGE_SIDE) {
+    fail(`image trop grande (${dimensions.width}x${dimensions.height}, max ${MAX_IMAGE_SIDE} px par cote)`);
+  }
+  const png = await convertJpegToPng(jpeg, dimensions.width, dimensions.height);
+  verifyPngBuffer(png);
+  let outPath = null;
+  try {
+    outPath = await writePngExclusive(outDir, req.name || 'image', png);
+    const updated = incrementQuota(quota, account, today);
+    await writeQuota(updated);
+    process.stdout.write(`${outPath}\n`);
+  } catch (err) {
+    if (outPath) await fs.rm(outPath, { force: true }).catch(() => {});
+    throw err;
+  }
+}
+
+async function generateMuse(req, outDir, account, quota, today) {
+  assertMuseQuotaAvailable(quota, account, today);
+  const key = requireMuseKey();
+  // Appel fournisseur paye des le statut 2xx : onPaid compte et persiste le
+  // quota Muse avant le parsing du corps, le decodage et l'ecriture locale.
+  // Un echec de writeQuota propage l'erreur (aucune image ecrite) ; un 2xx
+  // inexploitable ou un PNG/ecriture en echec garde le quota compte.
+  const imageBase64 = await callMuse(key, req.prompt, async () => {
+    const updated = incrementMuseQuota(quota, account, today);
+    await writeQuota(updated);
+  });
+  const png = decodePngBase64(imageBase64, 'PNG Muse');
+  let outPath = null;
+  try {
+    outPath = await writePngExclusive(outDir, req.name || 'image', png);
+    process.stdout.write(`${outPath}\n`);
+  } catch (err) {
+    if (outPath) await fs.rm(outPath, { force: true }).catch(() => {});
+    throw err;
+  }
+}
+
 async function resolveOutDir(jsonPath) {
   const outDir = path.dirname(path.resolve(jsonPath));
   let st;
@@ -490,30 +810,28 @@ async function main() {
   const req = await loadRequest(jsonPath, expectedType);
   const outDir = await resolveOutDir(jsonPath);
   const account = path.basename(outDir);
-  const config = await readImageOptions();
   const today = utcDate();
-  const globalLimit = globalLimitForOutDir(outDir);
-  const accountLimit = accountLimitForOutDir(outDir);
   const quota = await readQuota();
-  assertQuotaAvailable(quota, account, today, globalLimit, accountLimit);
-  const imageBase64 = await callProvider(config, req.prompt);
-  const jpeg = decodeJpegBase64(imageBase64);
-  const dimensions = readJpegDimensions(jpeg);
-  if (!dimensions) fail('image JPEG invalide (dimensions illisibles)');
-  if (dimensions.width > MAX_IMAGE_SIDE || dimensions.height > MAX_IMAGE_SIDE) {
-    fail(`image trop grande (${dimensions.width}x${dimensions.height}, max ${MAX_IMAGE_SIDE} px par cote)`);
+  const route = planRoute({ request: req, outDir, account, quota, date: today });
+  if (route === 'muse') {
+    if (path.resolve(outDir) !== MAIN_IMAGES_DIR
+        && !(has(req, 'quality') && req.quality === 'best')) {
+      // Repli sur quota : Workers AI doit etre configure ; l'echec de
+      // configuration arrive avant le repli (seul quality "best" s'en passe).
+      await readImageOptions();
+    }
+    await generateMuse(req, outDir, account, quota, today);
+    return;
   }
-  const png = await convertJpegToPng(jpeg, dimensions.width, dimensions.height);
-  verifyPngBuffer(png);
-  let outPath = null;
+  if (path.resolve(outDir) === MAIN_IMAGES_DIR) {
+    await generateWorkers(req, outDir, account, quota, today);
+    return;
+  }
   try {
-    outPath = await writePngExclusive(outDir, req.name || 'image', png);
-    const updated = incrementQuota(quota, account, today);
-    await writeQuota(updated);
-    process.stdout.write(`${outPath}\n`);
+    await generateWorkers(req, outDir, account, quota, today);
   } catch (err) {
-    if (outPath) await fs.rm(outPath, { force: true }).catch(() => {});
-    throw err;
+    if (!shouldFallbackToMuse(err)) throw err;
+    await generateMuse(req, outDir, account, quota, today);
   }
 }
 
