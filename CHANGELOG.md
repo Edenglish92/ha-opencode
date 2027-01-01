@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.35.2
+
+- Monthly refresh: base image pinned to the digest resolved at build, apt packages reinstalled, library pins refreshed, rebuilt. ADR: 0016, 0070.
+
 ## 0.35.1
 
 - OpenCode: pinned default 2.6.7 → 2.7.0. ADR: 0014, 0018.
