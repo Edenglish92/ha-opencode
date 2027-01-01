@@ -53,6 +53,9 @@ export const DRAFT_READ_LIMIT = 10;
 // rejette avant la fin d'un tour long et le fil est classe injoignable.
 export const DEFAULT_WAIT_SLICE_MS = 120000;
 const MAX_WAIT_SLICE_MS = 240000;
+// Arret d'un tour (ADR-0104) : l'interruption cote OpenCode est un appel
+// court ; au-dela, le portail relache l'attente sans attendre la reponse.
+export const DEFAULT_STOP_TIMEOUT_MS = 5000;
 // Usage par compte (ADR-0090) : lecture bornee de `GET /api/session`, cache
 // memoire courts (une entree, TTL) pour ne pas marteler OpenCode a chaque
 // affichage de /admin. Pagination : 200 sessions par page, 10 pages max.
@@ -122,7 +125,7 @@ const TOTP_DIGITS = 6;
 const BACKUP_CODE_COUNT = 10;
 const BACKUP_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const OPENCODE_AGENT = 'atelier';
-const MAX_THREADS_PER_ACCOUNT = 20;
+const MAX_THREADS_PER_ACCOUNT = 40;
 const MAX_THREAD_TITLE_CHARS = 60;
 const DEFAULT_THREAD_TITLE = 'Nouvelle discussion';
 const MIGRATED_THREAD_TITLE = 'Discussion';
@@ -1881,6 +1884,7 @@ function renderAppPage({
 <input type="file" id="attach-input" name="attachments" class="sr-only" accept="image/png,image/jpeg,image/webp,image/gif,.txt,.md,.csv" multiple>
 <label for="attach-input" class="icon-btn attach-label" title="Joindre un fichier" aria-label="Joindre un fichier">${svgIcon('paperclip')}<span>Joindre</span></label>
 <textarea id="text" name="text" maxlength="${MAX_MESSAGE_CHARS}" rows="1" placeholder="Écrivez un message…" aria-label="Écrire un message"></textarea>
+<button type="button" id="stop-turn" class="stop-btn" aria-label="Arrêter la réponse de l'atelier" hidden>Arrêter</button>
 <button type="submit" class="send-btn" aria-label="Envoyer">${svgIcon('send')}<span class="send-label">Envoyer</span></button>
 </div>
 </form>
@@ -3139,6 +3143,8 @@ export function createPortal(options = {}) {
   const socketLockBaseMs = isPositiveInt(options.socketLockBaseMs, 60000);
   const socketLockMaxMs = isPositiveInt(options.socketLockMaxMs, 15 * 60 * 1000);
   const opencodeRequestTimeoutMs = isPositiveInt(options.requestTimeoutMs, 15000);
+  // Arret d'un tour (ADR-0104) : delai de l'appel d'interruption OpenCode.
+  const stopTimeoutMs = isPositiveInt(options.stopTimeoutMs, DEFAULT_STOP_TIMEOUT_MS);
   const usageTimeoutMs = isPositiveInt(options.usageTimeoutMs, DEFAULT_USAGE_TIMEOUT_MS);
   const usageCacheMs = isPositiveInt(options.usageCacheMs, DEFAULT_USAGE_CACHE_MS);
   const usageSeriesTimeoutMs = isPositiveInt(
@@ -3578,14 +3584,25 @@ export function createPortal(options = {}) {
   async function opencodeRequest(
     method,
     pathname,
-    { body, timeoutMs = opencodeRequestTimeoutMs, sessionGone = false } = {},
+    { body, timeoutMs = opencodeRequestTimeoutMs, sessionGone = false, signal } = {},
   ) {
     const controller = new AbortController();
     let timedOut = false;
+    let aborted = false;
     const timer = setTimeout(() => {
       timedOut = true;
       controller.abort();
     }, Math.max(1, timeoutMs));
+    // Abandon demande par le portail (arret d'un tour, ADR-0104) : distinct
+    // d'un delai, pour que l'appelant ne confonde pas arret et timeout.
+    const onExternalAbort = () => {
+      aborted = true;
+      controller.abort();
+    };
+    if (signal) {
+      if (signal.aborted) onExternalAbort();
+      else signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
     try {
       const headers = { Authorization: authHeader, Accept: 'application/json' };
       let payload;
@@ -3602,6 +3619,7 @@ export function createPortal(options = {}) {
           signal: controller.signal,
         });
       } catch (err) {
+        if (aborted) throw new OpencodeError('stopped', 'Tour interrompu.');
         // Un rejet de fetch pour delai (notre AbortController, le
         // headersTimeout/bodyTimeout d'undici ou son enveloppe TypeError
         // `err.cause`) est un timeout, jamais une indisponibilite.
@@ -3631,6 +3649,7 @@ export function createPortal(options = {}) {
       try {
         text = await response.text();
       } catch (err) {
+        if (aborted) throw new OpencodeError('stopped', 'Tour interrompu.');
         if (timedOut || isTimeoutErrorName(err && err.name) || isTimeoutErrorName(err && err.cause && err.cause.name)) throw new OpencodeError('timeout', 'Delai OpenCode depasse.');
         throw new OpencodeError('unavailable', 'Lecture de la reponse OpenCode impossible.');
       }
@@ -3642,6 +3661,7 @@ export function createPortal(options = {}) {
       }
     } finally {
       clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onExternalAbort);
     }
   }
 
@@ -5435,7 +5455,15 @@ export function createPortal(options = {}) {
   function getAccountRuntime(username) {
     let runtime = appStates.get(username);
     if (!runtime) {
-      runtime = { busyThreadId: null, threads: new Map() };
+      runtime = {
+        busyThreadId: null,
+        turn: null,
+        // Verrou par fil pendant l'attente de l'interruption d'un arret
+        // (ADR-0104) ; l'identite monotone des tours vit sur l'etat du fil
+        // (`state.turnSerial`).
+        stoppingThreads: new Set(),
+        threads: new Map(),
+      };
       appStates.set(username, runtime);
     }
     return runtime;
@@ -5468,6 +5496,7 @@ export function createPortal(options = {}) {
     state.warningUnknownProbes = 0;
     state.promptAccepted = false;
     state.turnBoundary = null;
+    state.stoppedTurn = false;
   }
 
   function getThreadRuntime(username, threadId) {
@@ -5483,7 +5512,9 @@ export function createPortal(options = {}) {
         warningSettled: false,
         warningUnknownProbes: 0,
         promptAccepted: false,
+        stoppedTurn: false,
         generation: 0,
+        turnSerial: 0,
         turnSeq: 0,
         turnId: null,
         turnBoundary: null,
@@ -5586,6 +5617,25 @@ export function createPortal(options = {}) {
     }).catch(() => {
       /* best effort */
     });
+  }
+
+  // Arret d'un tour (ADR-0104) : `POST /api/session/<id>/interrupt` du serveur
+  // OpenCode 2.7.0 (aucune route `abort`), qui repond `{interrupted:boolean}`,
+  // `false` quand rien ne tournait. Sans corps : la route ne prend qu'un
+  // parametre de requete optionnel `resume`. Leve une OpencodeError ; a
+  // l'appelant de decider (best effort cote arret de tour).
+  async function interruptOpencodeSession(sessionId) {
+    if (typeof sessionId !== 'string' || !sessionId) return false;
+    const payload = await opencodeRequest(
+      'POST',
+      `/api/session/${encodeURIComponent(sessionId)}/interrupt`,
+      { timeoutMs: Math.min(opencodeRequestTimeoutMs, stopTimeoutMs), sessionGone: true },
+    );
+    const info =
+      payload && typeof payload === 'object' && payload.data && typeof payload.data === 'object'
+        ? payload.data
+        : payload;
+    return Boolean(info && info.interrupted);
   }
 
   // Vidage des mappings de session d'un compte (desactivation admin et reset
@@ -5828,6 +5878,11 @@ export function createPortal(options = {}) {
       }
       if (!safeToApply) return;
       const list = Array.isArray(fetched) ? fetched : [];
+      // Arret demande par l'utilisateur (ADR-0104) : le fil est au repos avec
+      // la seule question ; relire OpenCode ne doit pas conclure « sans
+      // reponse » (rafraichissement force, hydratation). Le marqueur tombe des
+      // qu'une reponse assistant existe ou qu'un nouveau tour demarre.
+      const stoppedByUser = state.stoppedTurn === true;
       if (state.historyUnavailable !== false) state.historyUnavailable = false;
       if (messagesHaveAssistantReply(list)) {
         // Reponse assistant presente : elle remplace le fil et efface
@@ -5838,6 +5893,7 @@ export function createPortal(options = {}) {
         state.recoveryUnknownProbes = 0;
         state.warningSettled = false;
         state.warningUnknownProbes = 0;
+        state.stoppedTurn = false;
       } else if (force) {
         // Rafraichissement force : la sonde d'etat a toujours ete faite.
         if (list.length > 0) setStateMessages(state, list);
@@ -5848,16 +5904,19 @@ export function createPortal(options = {}) {
           state.warningSettled = false;
           state.warningUnknownProbes = 0;
         } else if (sessionBusy === true) {
-          // Session occupee : la reponse viendra ; la reprise normale reprend.
-          state.recovering = true;
+          // Session occupee : la reponse viendra ; la reprise normale reprend —
+          // sauf apres un arret demande par l'utilisateur (marqueur), ou le fil
+          // reste au repos et n'est plus interroge periodiquement.
+          state.recovering = !stoppedByUser;
           state.lastError = null;
           state.recoveryUnknownProbes = 0;
           state.warningSettled = false;
           state.warningUnknownProbes = 0;
         } else if (sessionBusy === false || probeExhausted) {
-          // Session au repos sans reponse assistant : conclure une fois.
+          // Session au repos sans reponse assistant : conclure une fois, sauf
+          // tour arrete par l'utilisateur.
           state.recovering = false;
-          state.lastError = NO_REPLY_WARNING;
+          state.lastError = stoppedByUser ? null : NO_REPLY_WARNING;
           state.recoveryUnknownProbes = 0;
           state.warningSettled = true;
           state.warningUnknownProbes = 0;
@@ -5873,10 +5932,11 @@ export function createPortal(options = {}) {
         if (list.length > 0) setStateMessages(state, list);
         if (sessionBusy === false || probeExhausted) {
           // Session au repos (ou etat indeterminable au-dela de la borne) et
-          // toujours aucune reponse assistant : on conclut une seule fois.
+          // toujours aucune reponse assistant : on conclut une seule fois,
+          // sauf tour arrete par l'utilisateur.
           state.recovering = false;
           state.recoveryUnknownProbes = 0;
-          state.lastError = NO_REPLY_WARNING;
+          state.lastError = stoppedByUser ? null : NO_REPLY_WARNING;
           state.warningSettled = true;
           state.warningUnknownProbes = 0;
         } else if (sessionBusy === null) {
@@ -5892,7 +5952,7 @@ export function createPortal(options = {}) {
           state.warningSettled = true;
           state.warningUnknownProbes = 0;
           state.recoveryUnknownProbes = 0;
-          if (!state.lastError) state.lastError = NO_REPLY_WARNING;
+          if (!state.lastError && !stoppedByUser) state.lastError = NO_REPLY_WARNING;
         } else if (sessionBusy === null) {
           state.warningUnknownProbes = unknownProbes;
         } else {
@@ -5904,8 +5964,9 @@ export function createPortal(options = {}) {
         setStateMessages(state, list);
         if (messagesAwaitAssistantReply(list)) {
           // Tour termine sans reponse assistant : expliquer plutot que
-          // laisser un fil muet ; ne pas ecraser une erreur deja posee.
-          if (!state.lastError) state.lastError = NO_REPLY_WARNING;
+          // laisser un fil muet ; ne pas ecraser une erreur deja posee, ni
+          // conclure sur un tour que l'utilisateur a arrete.
+          if (!state.lastError && !stoppedByUser) state.lastError = NO_REPLY_WARNING;
           state.warningSettled = false;
           state.warningUnknownProbes = 0;
         } else {
@@ -6049,7 +6110,10 @@ export function createPortal(options = {}) {
     return 'Une erreur interne est survenue. Réessayez.';
   }
 
-  async function submitPromptToOpencode(account, thread, text) {
+  // `signal` (ADR-0104) : le POST /prompt porte le signal du tour, pour qu'un
+  // arret demande pendant l'envoi annule la requete au lieu de laisser
+  // l'agent demarrer apres la liberation du compte.
+  async function submitPromptToOpencode(account, thread, text, signal) {
     let sessionId = await ensureThreadSession(account, thread);
     let recreated = 0;
     let busyAttempts = 0;
@@ -6058,7 +6122,7 @@ export function createPortal(options = {}) {
         await opencodeRequest(
           'POST',
           `/api/session/${encodeURIComponent(sessionId)}/prompt`,
-          { body: { text }, sessionGone: true },
+          { body: { text }, sessionGone: true, signal },
         );
         return sessionId;
       } catch (err) {
@@ -6083,11 +6147,113 @@ export function createPortal(options = {}) {
     }
   }
 
-  async function runPromptTask(username, threadId, text) {
+  // Verrou par fil pendant l'attente de l'interruption d'un arret (ADR-0104) :
+  // l'interruption porte sur la *session*, pas sur le tour, donc un nouveau
+  // tour du meme fil demarre pendant l'appel verrait son /prompt tue par elle.
+  // Seule la route d'arret le tient, autour de son unique appel reseau, borne
+  // par `stopTimeoutMs` : le fil est refuse (409) au plus ce delai, et le
+  // verrou tombe dans un `finally`.
+  function beginStopping(runtime, threadId) {
+    runtime.stoppingThreads.add(threadId);
+  }
+
+  function endStopping(runtime, threadId) {
+    runtime.stoppingThreads.delete(threadId);
+  }
+
+  function isStopping(runtime, threadId) {
+    return runtime.stoppingThreads.has(threadId);
+  }
+
+  // Tour en cours d'un compte (ADR-0104) : `turn` porte le fil, le drapeau
+  // d'arret demande par l'utilisateur et l'AbortController qui relache le
+  // long-poll /wait. Un seul tour actif par compte (`runtime.turn`, comme
+  // `runtime.busyThreadId`). `seq` est un numero **monotone par fil** (porte
+  // par l'etat du fil, pas par le compte) : « rien depuis » et « un tour a
+  // demarre puis fini » ne se confondent jamais sur ce fil, et un tour d'un
+  // autre fil du compte ne change rien a cette identite.
+  function createTurn(state, threadId) {
+    const seq = (Number.isInteger(state.turnSerial) ? state.turnSerial : 0) + 1;
+    state.turnSerial = seq;
+    return { seq, threadId, stopped: false, controller: new AbortController() };
+  }
+
+  // Remise au repos d'un fil dont le tour vient d'etre arrete par l'utilisateur
+  // (ADR-0104) : un seul lieu de verite, partage par la route d'arret et par
+  // les deux fins du tour (nominale et « arretee »). Aucun compteur de reprise
+  // n'est arme, `lastError` est vide. Le marqueur `stoppedTurn` fait sauter la
+  // conclusion NO_REPLY_WARNING des relectures ulterieures (rafraichissement
+  // force, hydratation) tant qu'aucun tour n'a repris le fil ; il est efface au
+  // demarrage du tour suivant.
+  function resetStoppedThreadState(state) {
+    state.promptAccepted = false;
+    state.recovering = false;
+    state.historyUnavailable = false;
+    state.recoveryUnknownProbes = 0;
+    state.warningSettled = false;
+    state.warningUnknownProbes = 0;
+    state.lastError = null;
+    state.stoppedTurn = true;
+    touchThreadState(state);
+  }
+
+  // Fin d'un tour arrete (ADR-0104) : etat au repos, seconde interruption
+  // idempotente, puis relecture du seul texte deja produit par l'agent.
+  // `state` est par fil, pas par tour : la liberation anticipee du compte par
+  // la route permet a un tour B de demarrer — et de finir — sur le meme fil
+  // pendant ce traitement. Toute ecriture est donc subordonnee a l'identite
+  // monotone du tour *de ce fil* (`state.turnSerial === turn.seq`, distinct du
+  // compteur `state.turnSeq` qui numerote les `turnId`), avant et apres chaque
+  // await : un tour plus recent sur ce fil, meme termine, ne redevient jamais
+  // « courant », et un tour d'un autre fil n'y change rien.
+  async function settleStoppedTurn(username, threadId, state, turn, sessionId) {
+    const isCurrentTurn = () =>
+      Boolean(turn) && state.turnSerial === turn.seq;
+    if (!isCurrentTurn()) return;
+    resetStoppedThreadState(state);
+    historyAttempts.delete(historyKey(username, threadId));
+    if (!sessionId) return;
+    // Generation lue avant l'interruption : la garde couvre ainsi un tour
+    // demarre pendant l'appel.
+    const stoppedGeneration = Number.isInteger(state.generation) ? state.generation : 0;
+    // Seconde interruption (idempotente, sans effet si l'agent est deja
+    // arrete) : elle n'a lieu que si la session est connue, c'est-a-dire
+    // quand le POST /prompt avait deja rendu son identifiant. Si ce POST a ete
+    // annule par le signal du tour avant de le rendre, `sessionId` vaut null,
+    // la fonction sort plus haut et l'agent a pu demarrer cote OpenCode sans
+    // que le portail connaisse la session (limite connue, ADR-0104). Elle ne
+    // prend pas le verrou d'arret (le fil doit rester utilisable des la reponse
+    // de la route) : un tour demarre sur ce fil pendant cet appel est detecte
+    // apres coup par l'identite et n'est ni relu ni ecrase ; l'interruption
+    // elle-meme porte sur la session et peut l'atteindre.
+    try {
+      await interruptOpencodeSession(sessionId);
+    } catch {
+      /* best effort, comme dans handleMeThreadStop */
+    }
+    // Un tour a pu demarrer pendant l'interruption : ne pas lire OpenCode ni
+    // ecraser son instantane.
+    if (!isCurrentTurn()) return;
+    try {
+      const fetched = await fetchOpencodeMessages(sessionId, 50);
+      const current = Number.isInteger(state.generation) ? state.generation : 0;
+      // Course avec un nouveau tour ou un changement de fil : ne jamais
+      // ecraser l'instantane d'un tour demarre entre-temps.
+      if (fetched.length > 0 && current === stoppedGeneration && isCurrentTurn()) {
+        setStateMessages(state, fetched);
+        touchThreadState(state);
+      }
+    } catch {
+      /* messages deja en place : l'arret ne depend pas de cette lecture */
+    }
+  }
+
+  async function runPromptTask(username, threadId, text, turn) {
     const account = accounts[username];
     const runtime = getAccountRuntime(username);
     const state = getThreadRuntime(username, threadId);
     let thread = null;
+    let sessionId = null;
     try {
       if (!account || !account.active) {
         throw new OpencodeError('gone', 'Compte indisponible.');
@@ -6095,7 +6261,8 @@ export function createPortal(options = {}) {
       thread = findThreadById(account, threadId);
       if (!thread) throw new OpencodeError('gone', 'Discussion indisponible.');
       const realStart = Date.now();
-      const sessionId = await submitPromptToOpencode(account, thread, text);
+      const signal = turn ? turn.controller.signal : undefined;
+      sessionId = await submitPromptToOpencode(account, thread, text, signal);
       state.promptAccepted = true;
       // Long-poll /wait par tranches sous le headersTimeout d'undici : une
       // tranche qui expire alors que le budget n'est pas epuise relance
@@ -6110,7 +6277,11 @@ export function createPortal(options = {}) {
           await opencodeRequest(
             'POST',
             `/api/experimental/session/${encodeURIComponent(sessionId)}/wait`,
-            { timeoutMs: Math.min(remaining, waitSliceMs), sessionGone: true },
+            {
+              timeoutMs: Math.min(remaining, waitSliceMs),
+              sessionGone: true,
+              signal,
+            },
           );
           break;
         } catch (err) {
@@ -6124,7 +6295,16 @@ export function createPortal(options = {}) {
           throw err;
         }
       }
+      // Arret demande par l'utilisateur (ADR-0104) : l'interruption cote
+      // OpenCode peut faire aboutir le /wait en 200 (la boucle sort par
+      // `break`), et l'arret peut aussi tomber pendant la lecture ci-dessous.
+      // Un seul point de controle, teste : apres cette lecture, le chemin
+      // nominal ne pose jamais NO_REPLY_WARNING sur un tour arrete.
       const fetched = await fetchOpencodeMessages(sessionId, 50);
+      if (turn && turn.stopped === true) {
+        await settleStoppedTurn(username, threadId, state, turn, sessionId);
+        return;
+      }
       if (fetched.length > 0) setStateMessages(state, fetched);
       state.recovering = false;
       state.historyUnavailable = false;
@@ -6140,38 +6320,51 @@ export function createPortal(options = {}) {
         /* titre OpenCode best effort : le titre derive reste en repli */
       }
     } catch (err) {
-      // Seule une session explicitement disparue (404/sessionGone) efface le
-      // mapping et supprime la session. Un timeout ou une erreur transitoire
-      // conserve la correspondance et les messages ; un timeout marque le fil
-      // `recovering` pour que l'hydratation recupere la reponse plus tard.
-      const isGone = err instanceof OpencodeError && err.kind === 'gone';
-      if (isGone) {
-        if (account && thread) {
-          const dropped = thread.opencodeSessionId;
-          try {
-            clearThreadSessionMapping(account, thread);
-          } catch {
-            /* le mapping en memoire est deja efface avant la sauvegarde */
+      const stopped =
+        (err instanceof OpencodeError && err.kind === 'stopped') ||
+        Boolean(turn && turn.stopped === true);
+      if (stopped) {
+        await settleStoppedTurn(username, threadId, state, turn, sessionId);
+      } else {
+        // Seule une session explicitement disparue (404/sessionGone) efface le
+        // mapping et supprime la session. Un timeout ou une erreur transitoire
+        // conserve la correspondance et les messages ; un timeout marque le fil
+        // `recovering` pour que l'hydratation recupere la reponse plus tard.
+        const isGone = err instanceof OpencodeError && err.kind === 'gone';
+        if (isGone) {
+          if (account && thread) {
+            const dropped = thread.opencodeSessionId;
+            try {
+              clearThreadSessionMapping(account, thread);
+            } catch {
+              /* le mapping en memoire est deja efface avant la sauvegarde */
+            }
+            deleteOpencodeSessionBestEffort(dropped);
           }
-          deleteOpencodeSessionBestEffort(dropped);
+          state.recovering = false;
+          state.warningSettled = false;
+          state.warningUnknownProbes = 0;
+          state.recoveryUnknownProbes = 0;
+        } else if (err instanceof OpencodeError && err.kind === 'timeout') {
+          state.recovering = true;
+          state.recoveryUnknownProbes = 0;
+          state.warningSettled = false;
+          state.warningUnknownProbes = 0;
         }
-        state.recovering = false;
-        state.warningSettled = false;
-        state.warningUnknownProbes = 0;
-        state.recoveryUnknownProbes = 0;
-      } else if (err instanceof OpencodeError && err.kind === 'timeout') {
-        state.recovering = true;
-        state.recoveryUnknownProbes = 0;
-        state.warningSettled = false;
-        state.warningUnknownProbes = 0;
+        // Un 409 ou une erreur transitoire apres un envoi pendant une reprise
+        // conserve l'etat `recovering` tant que la reponse attendue n'est pas la.
+        state.lastError = taskErrorMessage(err);
+        touchThreadState(state);
       }
-      // Un 409 ou une erreur transitoire apres un envoi pendant une reprise
-      // conserve l'etat `recovering` tant que la reponse attendue n'est pas la.
-      state.lastError = taskErrorMessage(err);
-      touchThreadState(state);
     } finally {
-      state.promptAccepted = false;
-      if (runtime.busyThreadId === threadId) runtime.busyThreadId = null;
+      // Le tour n'est libere que s'il est encore le tour courant : un arret a
+      // deja rendu le compte disponible, un nouveau tour peut avoir demarre —
+      // et l'etat etant par fil, son `promptAccepted` ne doit pas etre efface.
+      if (runtime.turn === turn) {
+        state.promptAccepted = false;
+        runtime.turn = null;
+        if (runtime.busyThreadId === threadId) runtime.busyThreadId = null;
+      }
     }
   }
 
@@ -6192,19 +6385,26 @@ export function createPortal(options = {}) {
     const prevWarningSettled = state.warningSettled;
     const prevWarningUnknownProbes = state.warningUnknownProbes;
     const prevPromptAccepted = state.promptAccepted === true;
+    const prevStoppedTurn = state.stoppedTurn === true;
     const prevMessagesLength = state.messages.length;
     const prevTurnSeq = state.turnSeq;
+    const prevTurnSerial = state.turnSerial;
     const prevTurnId = state.turnId;
     const prevTurnBoundary = state.turnBoundary;
     const prevUpdatedAt = account ? account.updatedAt : undefined;
     const prevMirror = account ? account.opencodeSessionId : undefined;
     runtime.busyThreadId = thread.id;
+    const turn = createTurn(state, thread.id);
+    runtime.turn = turn;
     try {
       state.lastError = null;
       // Le tour n est pas encore accepte par OpenCode : aucune activite de
       // l ancien assistant ne doit etre exposee tant que le POST /prompt
       // n a pas reussi.
       state.promptAccepted = false;
+      // Un tour reprend le fil : le marqueur d'arret ne fait plus sauter la
+      // conclusion « sans reponse », qui redevient legitime pour ce tour.
+      state.stoppedTurn = false;
       // Ne pas effacer `recovering` au demarrage : si le prompt echoue en 409
       // ou indisponible, la reponse d'un tour precedent reste a recuperer.
       state.historyUnavailable = false;
@@ -6228,6 +6428,7 @@ export function createPortal(options = {}) {
       }
     } catch (err) {
       if (runtime.busyThreadId === thread.id) runtime.busyThreadId = null;
+      if (runtime.turn === turn) runtime.turn = null;
       state.lastError = prevLastError;
       state.recovering = prevRecovering;
       state.historyUnavailable = prevHistoryUnavailable;
@@ -6235,8 +6436,13 @@ export function createPortal(options = {}) {
       state.warningSettled = prevWarningSettled;
       state.warningUnknownProbes = prevWarningUnknownProbes;
       state.promptAccepted = prevPromptAccepted;
+      state.stoppedTurn = prevStoppedTurn;
       state.messages.length = prevMessagesLength;
       state.turnSeq = prevTurnSeq;
+      // `createTurn` a deja incremente le numero du fil : sans restauration, un
+      // demarrage rate invaliderait `isCurrentTurn()` pour le reglement d'un
+      // tour arrete encore en cours (relecture et seconde interruption).
+      state.turnSerial = prevTurnSerial;
       state.turnId = prevTurnId;
       state.turnBoundary = prevTurnBoundary;
       touchThreadState(state);
@@ -6251,12 +6457,16 @@ export function createPortal(options = {}) {
     }
     try {
       Promise.resolve()
-        .then(() => runPromptTask(username, thread.id, text))
+        .then(() => runPromptTask(username, thread.id, text, turn))
         .catch(() => {
-          if (runtime.busyThreadId === thread.id) runtime.busyThreadId = null;
+          if (runtime.turn === turn) {
+            runtime.turn = null;
+            if (runtime.busyThreadId === thread.id) runtime.busyThreadId = null;
+          }
         });
     } catch (err) {
       if (runtime.busyThreadId === thread.id) runtime.busyThreadId = null;
+      if (runtime.turn === turn) runtime.turn = null;
       throw err;
     }
     return true;
@@ -6838,6 +7048,17 @@ export function createPortal(options = {}) {
     if (text === null) return;
     const username = authed.account.username;
     const runtime = getAccountRuntime(username);
+    // Le fil que cette route historique vise est celui que `ensureDefaultThread`
+    // designerait : le verrou d'arret (ADR-0104) s'y applique comme sur
+    // `POST /api/me/threads/<id>/messages`, sinon la porte resterait ouverte.
+    const stoppingThreadId = latestThreadFor(authed.account)?.id || null;
+    if (stoppingThreadId && isStopping(runtime, stoppingThreadId)) {
+      sendJson(res, 409, {
+        ok: false,
+        error: "L'arrêt de l'atelier est en cours. Réessayez dans un instant.",
+      });
+      return;
+    }
     if (runtime.busyThreadId) {
       const error =
         runtime.busyThreadId === latestThreadFor(authed.account)?.id
@@ -7063,6 +7284,18 @@ export function createPortal(options = {}) {
     if (text === null) return;
     const username = authed.account.username;
     const runtime = getAccountRuntime(username);
+    // Arret en cours sur CE fil (ADR-0104) : l'interruption OpenCode porte sur
+    // la session, pas sur le tour — un nouveau tour du meme fil partirait se
+    // faire tuer par l'interruption du tour arrete. Verrou borne par
+    // stopTimeoutMs (`handleMeThreadStop`) et limite a ce fil : les autres
+    // fils du compte restent libres.
+    if (isStopping(runtime, thread.id)) {
+      sendJson(res, 409, {
+        ok: false,
+        error: "L'arrêt de l'atelier est en cours. Réessayez dans un instant.",
+      });
+      return;
+    }
     if (runtime.busyThreadId) {
       const error =
         runtime.busyThreadId === thread.id
@@ -7136,6 +7369,68 @@ export function createPortal(options = {}) {
         isThreadBusy(authed.account.username, thread.id),
       ),
     });
+  }
+
+  // Arret du tour en cours (ADR-0104) : `Origin` et jeton CSRF d'abord
+  // (`guardOriginAndCsrfJson`, 403), puis le fil cherche dans les fils du seul
+  // appelant (`findThreadById`, 404 sinon). Marque le tour arrete, libere le
+  // compte et relache l'attente (long-poll /wait et /prompt en vol), puis
+  // interrompt cote OpenCode — best effort, borne — et laisse le fil au repos.
+  // `stopped:false` (200) quand rien ne tournait : l'appel est idempotent, un
+  // clic tardif n'est pas une erreur.
+  async function handleMeThreadStop(req, res, sess, threadId, ip) {
+    const authed = requireAuthApi(sess, res);
+    if (!authed) return;
+    const raw = await readBody(req, MAX_API_BYTES);
+    const data =
+      raw.trim().length > 0
+        ? parseBodyData(raw, req.headers['content-type'])
+        : { _csrf: String(req.headers['x-csrf-token'] || '') };
+    if (!guardOriginAndCsrfJson(req, res, authed, data)) return;
+    const thread = findThreadById(authed.account, threadId);
+    if (!thread) {
+      sendJson(res, 404, { ok: false, error: 'Discussion introuvable.' });
+      return;
+    }
+    const username = authed.account.username;
+    const runtime = getAccountRuntime(username);
+    const turn =
+      runtime.turn && runtime.turn.threadId === thread.id && runtime.busyThreadId === thread.id
+        ? runtime.turn
+        : null;
+    if (!turn) {
+      sendJson(res, 200, { ok: true, stopped: false });
+      return;
+    }
+    // Marque l'arret avant tout await : si le long-poll aboutit pendant
+    // l'appel d'interruption, runPromptTask prend deja le chemin « arrete ».
+    turn.stopped = true;
+    // Libere le compte et relache l'attente AVANT l'appel reseau : le fil ne
+    // reste pas « occupe » (409 pour un nouveau message) le temps de
+    // l'interruption, bornee a stopTimeoutMs. Le signal du tour annule aussi le
+    // POST /prompt s'il est encore en vol (le /wait, lui, est abandonne).
+    if (runtime.turn === turn) runtime.turn = null;
+    if (runtime.busyThreadId === thread.id) runtime.busyThreadId = null;
+    turn.controller.abort();
+    resetStoppedThreadState(getThreadRuntime(username, thread.id));
+    // Interruption cote OpenCode ensuite, best effort et bornee : un serveur
+    // qui refuse ou ne repond pas ne retient ni le fil ni le compte, et
+    // `interrupted` (reponse HTTP seulement) reste false. Pendant cet appel, le
+    // fil est verrouille (`stoppingThreads`) : l'interruption porte sur la
+    // session, un nouveau tour du meme fil demarre maintenant verrait son
+    // /prompt tue par elle. Le verrou tombe dans tous les cas (finally), et
+    // l'appel est borne par stopTimeoutMs : aucun fil ne reste bloque.
+    let interrupted = false;
+    beginStopping(runtime, thread.id);
+    try {
+      interrupted = await interruptOpencodeSession(thread.opencodeSessionId);
+    } catch {
+      interrupted = false;
+    } finally {
+      endStopping(runtime, thread.id);
+    }
+    logAuth({ event: 'thread_stop', account: username, result: 'ok', ip });
+    sendJson(res, 200, { ok: true, stopped: true, interrupted });
   }
 
   async function handleMeThreadAttachments(req, res, sess, threadId, url, ip) {
@@ -8100,6 +8395,19 @@ export function createPortal(options = {}) {
           return;
         }
         await handleMeThreadRename(req, res, sess, threadId, ip);
+        return;
+      }
+      if (segments.length === 2 && segments[1] === 'stop') {
+        if (method !== 'POST') {
+          sendJson(res, 405, { ok: false, error: 'Méthode non autorisée.' });
+          return;
+        }
+        const threadId = decodePathSegment(segments[0]);
+        if (threadId === null) {
+          sendJson(res, 404, { ok: false, error: 'Discussion introuvable.' });
+          return;
+        }
+        await handleMeThreadStop(req, res, sess, threadId, ip);
         return;
       }
       if (segments.length === 2 && segments[1] === 'attachments') {

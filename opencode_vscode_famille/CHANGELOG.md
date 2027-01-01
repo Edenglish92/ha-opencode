@@ -1,5 +1,110 @@
 # Changelog
 
+## 0.36.0
+
+- **Family portal: « Arrêter » button to stop a running turn (ADR: 0104)**:
+  new `POST /api/me/threads/<id>/stop` route (`opencode_vscode/family-portal.mjs`),
+  `Origin` and CSRF first (`403`), then the thread owner only (`404` for
+  another account's thread), `405` for any other method, idempotent (`200`
+  `stopped:false` when nothing runs). The route marks the turn stopped,
+  releases the account and aborts the turn signal — dropping the `/wait`
+  long-poll and any in-flight `/prompt` — and puts the thread at rest
+  (`recovering`, `lastError`, `promptAccepted` cleared) **before** the network
+  call; it then relays the only interruption route of the OpenCode 2.7.0 server,
+  `POST /api/session/<id>/interrupt` (no `abort` route; capped at 5 s, best
+  effort), whose `interrupted` boolean is returned in the response. While that
+  call is in flight the stopped thread refuses a new message with an explicit
+  `409`, on both write routes (`POST /api/me/threads/<id>/messages` and the
+  legacy `POST /api/me/messages`), through a per-thread lock bounded by the same
+  5 s and released in a `finally`; the other threads of the account stay usable,
+  and the settled turn's second interruption takes no lock, so a message sent
+  after the stop response is accepted at once. Both endings of a
+  stopped turn — abandoned long-poll and nominal path after a `/wait` 200 —
+  share one settlement and never write `NO_REPLY_WARNING`; the rest state
+  carries a `stoppedTurn` marker (in memory, lost on restart) so a forced
+  refresh or a hydration of the stopped thread does not conclude « L'agent
+  s'est arrêté sans répondre » either, until a new turn starts. Every write of
+  that settlement is guarded by a monotone, per-thread turn identity
+  (`state.turnSerial`, restored when a turn start fails), so a turn started — or
+  even finished — on the same thread during the stop is neither reset nor
+  overwritten, a turn on another thread does not cut the settlement short, and
+  the second, idempotent
+  `interrupt` is sent only while the stopped turn is still the current one. The
+  composer shows `#stop-turn` (« Arrêter ») only while
+  the thread is `busy`: 44 px target, AA danger tokens, no inline script, no
+  `innerHTML`. Tests: `scripts/test-family-portal.mjs` section 42.
+
+- **Family portal: discussion threads per account raised from 20 to 40
+  (ADR: 0105)**: `MAX_THREADS_PER_ACCOUNT = 40`
+  (`opencode_vscode/family-portal.mjs:128`), and every use follows the
+  constant — the creation cap `POST /api/me/threads` with its message now
+  reading « Limite de 40 discussions atteinte » (built from the constant, no
+  literal 20 left), checked before and after the OpenCode session creation, and
+  the batch bound of `POST /api/me/threads/delete` (1 to 40 ids). The cap still
+  counts visible threads only: hiding a thread moves it to `hiddenThreads` and
+  frees a slot; its OpenCode session is kept (ADR-0089). No pagination is
+  added: the sidebar, the admin per-account view and the client render the
+  whole list (40 entries at most), and no other cap bounds it. No data-format
+  change. Tests: 40 creations then `409` on the 41st, batch of 40 accepted and a
+  41-entry batch refused, hiding frees a slot.
+
+- **Atelier admin: the usage curve never dips below the zero axis (ADR: 0106)**:
+  in `/admin` curves mode the monotone spline clamped its tangents with a
+  sign-blind bound (`3 * run`; `run` is `delta = (y1 - y0) / h`, so a **rising**
+  token segment has a negative delta and the bound came out negative, forcing
+  its tangent), which pushed the Bézier control points under the axis after a
+  zero plateau and bent every ascending segment — the `Courbes` mode is now
+  bounded on the absolute value (`3 * Math.abs(run)`,
+  `opencode_vscode/family-portal/app.js:3351`), so the Fritsch–Carlson box
+  holds and the curve stays between its endpoints. The line, its markers and
+  the focus point also carry a `clip-path` (`app.js:3490-3497,3653,3667,3679`)
+  whose rect stops at `baseY`, trimming the 0,9 px half of the 1,8 px round
+  stroke and any marker bottom at the axis. No server-side change: the SVG
+  fallback renders bars only, already sitting on `baseY`. Tests: a trap series
+  0, 0, 5, 2, 0, 0, … in curves mode (every ordinate — endpoints and control
+  points — `<= baseY`, clip present), markers and focus on a large scale
+  (1000 / 1) with the painted bottom `<= baseY`, and the server fallback
+  pinned. Line references into `app.js` were re-pointed to the real lines (the
+  insertions shift by +8, +9, +10 or +11 depending on depth, plus item 19
+  further down).
+
+- **Memory commits: a successful commit consumes the message file
+  (ADR: 0107)**: `opencode_vscode/memory-writer.sh` never touched the message
+  file, so a message left in `/tmp/opencode/memory-commit-msg.md` by an earlier
+  session passed every check and was committed for whatever the allowlist held
+  (measured twice in `/share/opencode`: `c9fa737` with a 0.35.0 release title,
+  `ee8c6ff` with another session's wave message, amended by hand). The wrapper
+  now deletes the message file right after `COMMITTED=1`
+  (`memory-writer.sh:622-667`, `rm -f` at `:663`, best effort: stderr warning,
+  exit code untouched), never in `--dry-run` (`exit 0` at `:541`), never on
+  failure (the checks `die` before the commit line, so a refused call replays
+  with the same message — for the checks before the commit only: the SHA read
+  `:669`, `check_no_partial_commit` `:671` and the report `:674-676` run after
+  the deletion, ADR-0107 Known limits) and never when the path **given or
+  resolved** falls inside the memory repository (`:633-667`: given path,
+  resolved parent + name — a symbolic link placed in the repository and
+  pointing outside is kept — and resolved target; a failed `realpath -m` keeps
+  the file too, fail closed, `:645-646`). A second call with no fresh write
+  fails on `fichier de message introuvable` (`:217`). The shipped orchestrator
+  prompt (`opencode_vscode/config/orchestrator-agent.json`) gains a routing row
+  and a step in « Écritures : trois temps »: `coder` writes the message in
+  `/tmp/opencode/memory-commit-msg.md` and rewrites it before every call, the
+  orchestrator only reads it back before calling `memory-writer`; the
+  `memory-writer` prompt states the file is consumed. Tests
+  (`scripts/test-memory-writer.sh:1475-1576`, `:1578-1786`): gone after a
+  successful commit, second call refused, `--dry-run` and refusals before the
+  commit (empty diff, non-PASS gate) keep it and the replay succeeds, a message
+  inside the repository survives, as do a relative path, a path with `..`, a
+  symbolic link in the repository pointing outside, a directory symlink outside
+  the repository pointing inside it (message given outside, entry resolved
+  inside: the entry comparison is the one that keeps it, the given path and the
+  resolved target being outside), and a file `rm` cannot remove (`/dev/fd/3`,
+  warning on stderr, exit 0); the fail-closed branch is pinned statically and the
+  `case "$msg_keep"` is read (the `2)` arm warns and holds no `rm`, the only
+  `rm -f` sits in the `*)` arm); the test rewrites the message before each
+  invocation (`msg_file_ok`, `:237-240`). No line above `:621` moves
+  (`check_message` `:215-230`, read `:519`, gate `:544-608`).
+
 ## 0.35.2
 
 - Monthly refresh: base image pinned to the digest resolved at build, apt packages reinstalled, library pins refreshed, rebuilt. ADR: 0016, 0070.

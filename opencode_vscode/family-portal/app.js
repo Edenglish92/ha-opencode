@@ -3348,7 +3348,7 @@
       }
       function limitSlope(slope, run) {
         if (!run) return 0;
-        var bound = 3 * run;
+        var bound = 3 * Math.abs(run);
         if (slope > bound) return bound;
         if (slope < -bound) return -bound;
         return slope;
@@ -3486,6 +3486,14 @@
           appendPatternShapes(patternEl, usedKinds[p]);
           defs.appendChild(patternEl);
         }
+      }
+      // Courbes : la bande de trace s'arrete a `baseY` (axe du zero). La
+      // geometrie est deja bornee (monotonePath), ce cadre retire le demi-trait
+      // (1,8 px, bouts ronds) qui depasserait sous l'axe (ADR-0106).
+      if (mode !== 'bars') {
+        var chartClip = svgNode('clipPath', { id: 'usage-chart-clip' });
+        chartClip.appendChild(svgNode('rect', { x: '0', y: '0', width: String(width), height: String(baseY) }));
+        defs.appendChild(chartClip);
       }
       svg.appendChild(defs);
 
@@ -3642,6 +3650,7 @@
               (dash ? ' usage-chart-line-fade' : ' usage-chart-line-draw'),
             d: monotonePath(points),
             fill: 'none',
+            'clip-path': 'url(#usage-chart-clip)',
             'data-account': acc.name,
           };
           if (dash) pathAttrs['stroke-dasharray'] = dash;
@@ -3655,6 +3664,7 @@
               cx: xs[pd],
               cy: ys[pd],
               r: '1.7',
+              'clip-path': 'url(#usage-chart-clip)',
               'data-account': acc.name,
               'data-date': days[pd].date,
             });
@@ -3666,6 +3676,7 @@
             cx: xs[0],
             cy: ys[0],
             r: '3.4',
+            'clip-path': 'url(#usage-chart-clip)',
           });
           plot.appendChild(focusCircle);
           activeFocus.push({
@@ -3721,6 +3732,7 @@
     var form = document.getElementById('chat-form');
     var input = document.getElementById('text');
     var submitBtn = form ? form.querySelector('button[type="submit"]') : null;
+    var stopBtn = document.getElementById('stop-turn');
     var typingEl = document.getElementById('typing');
     var typingLabelEl = document.getElementById('typing-label');
     var toastsEl = document.getElementById('toasts');
@@ -3777,6 +3789,7 @@
     var awaitingContext = null;
     var polling = false;
     var refreshing = false;
+    var stopping = false;
     var timer = null;
     var pollGeneration = 0;
     var viewGeneration = 0;
@@ -4678,6 +4691,10 @@
       if (attachInput) attachInput.disabled = Boolean(uploading || blocked);
       if (attachLabel) attachLabel.classList.toggle('is-disabled', blocked);
       if (form) form.classList.toggle('is-busy', blocked);
+      // Bouton « Arrêter » (ADR-0104) : visible seulement quand l'atelier
+      // travaille dans ce fil (`busy` du serveur), jamais pour un envoi en vol
+      // ni pour un fil occupe par une autre discussion.
+      if (stopBtn) stopBtn.hidden = lastBusy !== true;
     }
 
     function updateTyping() {
@@ -5400,6 +5417,64 @@
 
     if (refreshBtn) {
       refreshBtn.addEventListener('click', refreshThread);
+    }
+
+    // Arret du tour en cours (ADR-0104) : POST /api/me/threads/<id>/stop avec
+    // le jeton CSRF. Le serveur interrompt l'agent, relache le long-poll et
+    // rend le fil au repos ; l'attente locale du tour est abandonnee.
+    function stopTurn() {
+      if (!stopBtn || stopping) return;
+      var threadId = selectedThreadId;
+      var generation = viewGeneration;
+      if (!threadId) return;
+      stopping = true;
+      stopBtn.disabled = true;
+      requestJson(threadsUrl + '/' + encodeURIComponent(threadId) + '/stop', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': csrf,
+          Accept: 'application/json',
+        },
+        body: '{}',
+      })
+        .then(function (data) {
+          if (threadId !== selectedThreadId || generation !== viewGeneration) return;
+          // L'utilisateur a arrete : plus d'attente de reponse pour ce tour.
+          clearAwaitingReply();
+          updateTyping();
+          updateComposerState();
+          if (data && data.stopped === false) {
+            schedule(0);
+            return;
+          }
+          showToast('Atelier arrêté.', 'success');
+          schedule(0);
+        })
+        .catch(function (err) {
+          if (
+            (err && err.message === 'auth') ||
+            threadId !== selectedThreadId ||
+            generation !== viewGeneration
+          ) {
+            return;
+          }
+          showToast(
+            err && err.message
+              ? String(err.message)
+              : 'Impossible d’arrêter l’atelier.',
+            'error',
+          );
+        })
+        .finally(function () {
+          stopping = false;
+          if (stopBtn) stopBtn.disabled = false;
+        });
+    }
+
+    if (stopBtn) {
+      stopBtn.addEventListener('click', stopTurn);
     }
     if (threadsSelectAllBtn) {
       threadsSelectAllBtn.addEventListener('click', function () {

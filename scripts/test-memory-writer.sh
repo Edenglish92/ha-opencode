@@ -30,6 +30,9 @@
 #     sortie du wrapper avec SHA et `remote: absent`, depot toujours sans
 #     distant ;
 #   - dry-run : les commandes sont imprimees, aucun commit, index inchange ;
+#   - message consomme (ADR-0107) : supprime apres un commit reussi, garde en
+#     dry-run et sur refus, jamais supprime dans le depot ; un second appel sans
+#     nouvelle ecriture echoue sur « fichier de message introuvable » ;
 #   - hooks pre-commit ET post-commit executables deposes dans le depot : aucun
 #     temoin n'apparait (core.hooksPath=/dev/null ; --no-verify ne suffirait pas
 #     pour post-commit) ;
@@ -227,7 +230,15 @@ msg_subject_only="$tmpdir/msg-sujet-seul-section.txt"
 msg_subject_body_no_section="$tmpdir/msg-sujet-et-corps-sans-section.txt"
 msg_empty="$tmpdir/msg-vide.txt"
 msg_missing="$tmpdir/msg-absent.txt"
-printf 'docs(memory): decision test\n\nVoir PLAN-ADDON.md §2.38.\n' > "$msg_ok"
+# Le wrapper consomme le fichier de message apres un commit reussi (ADR-0107) :
+# chaque appel doit donc repartir d'un fichier present. Ce helper le reecrit et
+# rend son chemin, si bien que chaque invocation du wrapper recoit un message
+# frais — comme l'appelant reel, qui fait ecrire le message avant chaque appel.
+msg_file_ok() {
+  printf 'docs(memory): decision test\n\nVoir PLAN-ADDON.md §2.38.\n' > "$msg_ok"
+  printf '%s' "$msg_ok"
+}
+msg_file_ok >/dev/null
 printf 'decision sans prefixe\n\nVoir PLAN-ADDON.md §2.38.\n' > "$msg_no_prefix"
 printf 'docs(memory): decision test\n\nSans reference de section.\n' > "$msg_no_section"
 printf 'docs(memory): §2.38 sans corps\n' > "$msg_subject_only"
@@ -246,11 +257,11 @@ grep -q '^usage: memory-writer.sh --message-file' "$tmpdir/err" \
 # Les options de fichier et de push de git-writer n'existent pas ici : elles
 # doivent etre refusees comme arguments inconnus, pas ignorees.
 run_fail_msg "argument inconnu --push" "argument inconnu: --push" \
-  "$W" --message-file "$msg_ok" --push
+  "$W" --message-file "$(msg_file_ok)" --push
 run_fail_msg "argument inconnu --branch" "argument inconnu: --branch" \
-  "$W" --branch master --message-file "$msg_ok"
+  "$W" --branch master --message-file "$(msg_file_ok)"
 run_fail_msg "argument inconnu --file" "argument inconnu: --file" \
-  "$W" --message-file "$msg_ok" --file PLAN-ADDON.md
+  "$W" --message-file "$(msg_file_ok)" --file PLAN-ADDON.md
 run_fail_msg "argument inconnu --message" "argument inconnu: --message" \
   "$W" --message test
 
@@ -314,7 +325,7 @@ new_repo "$branchrepo" feat/x
 wrapper_for branche "$branchrepo"
 printf 'modif branche\n' >> "$branchrepo/PLAN-ADDON.md"
 branch_base="$(commit_count "$branchrepo")"
-if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+if "$W" --message-file "$(msg_file_ok)" >"$tmpdir/out" 2>"$tmpdir/err"; then
   ko "branche feat/x (aurait du echouer)"
 elif grep -qF 'feat/x' "$tmpdir/err" && grep -qF 'master' "$tmpdir/err"; then
   ok "branche feat/x: refus nommant la branche courante et master"
@@ -334,7 +345,7 @@ git -C "$detrepo" checkout -q --detach
 wrapper_for detache "$detrepo"
 printf 'modif detache\n' >> "$detrepo/PLAN-ADDON.md"
 det_base="$(commit_count "$detrepo")"
-run_fail_msg "HEAD detache" "HEAD detache" "$W" --message-file "$msg_ok"
+run_fail_msg "HEAD detache" "HEAD detache" "$W" --message-file "$(msg_file_ok)"
 if [ "$(commit_count "$detrepo")" = "$det_base" ]; then
   ok "HEAD detache: aucun commit"
 else
@@ -365,7 +376,7 @@ else
   ko "gitdir externe: .git n'est pas un fichier (test invalide)"
 fi
 run_fail_msg "gitdir externe (.git en fichier)" "depot a .git en fichier" \
-  "$W" --message-file "$msg_ok"
+  "$W" --message-file "$(msg_file_ok)"
 if [ "$(commit_count "$gitdirrepo")" = "$gitdir_base" ]; then
   ok "gitdir externe: aucun commit"
 else
@@ -379,7 +390,7 @@ git -C "$remoterepo" remote add origin "$tmpdir/distant.git"
 wrapper_for distant "$remoterepo"
 printf 'modif distant\n' >> "$remoterepo/PLAN-ADDON.md"
 remote_base="$(commit_count "$remoterepo")"
-if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+if "$W" --message-file "$(msg_file_ok)" >"$tmpdir/out" 2>"$tmpdir/err"; then
   ko "distant present (aurait du echouer)"
 elif grep -qF 'distant present' "$tmpdir/err" && grep -qF 'origin' "$tmpdir/err"; then
   ok "distant present: refus nommant origin"
@@ -402,7 +413,7 @@ printf 'hors allowlist\n' > "$dirtyrepo/extra.txt"
 git -C "$dirtyrepo" add extra.txt
 printf 'modif index sale\n' >> "$dirtyrepo/PLAN-ADDON.md"
 dirty_base="$(commit_count "$dirtyrepo")"
-if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+if "$W" --message-file "$(msg_file_ok)" >"$tmpdir/out" 2>"$tmpdir/err"; then
   ko "index sale (aurait du echouer)"
 elif grep -qF 'index non vide avant staging' "$tmpdir/err" \
      && grep -qF 'extra.txt' "$tmpdir/err"; then
@@ -433,14 +444,14 @@ git -C "$nopathrepo" add README.md
 git -C "$nopathrepo" commit -qm init
 wrapper_for sans-allowlist "$nopathrepo"
 run_fail_msg "aucun chemin de l'allowlist present" "aucun chemin de l'allowlist" \
-  "$W" --message-file "$msg_ok"
+  "$W" --message-file "$(msg_file_ok)"
 
 # Aucun chemin de l'allowlist modifie : diff vide, pas de commit.
 nodiffrepo="$tmpdir/repo-diff-vide"
 new_repo "$nodiffrepo"
 wrapper_for diff-vide "$nodiffrepo"
 nodiff_base="$(commit_count "$nodiffrepo")"
-run_fail_msg "diff vide" "diff vide" "$W" --message-file "$msg_ok"
+run_fail_msg "diff vide" "diff vide" "$W" --message-file "$(msg_file_ok)"
 if [ "$(commit_count "$nodiffrepo")" = "$nodiff_base" ]; then
   ok "diff vide: aucun commit"
 else
@@ -459,7 +470,7 @@ printf 'journal\n' > "$foreignrepo/MEMORY/journal/2026-12-11.md"
 printf 'secret\n' > "$foreignrepo/secrets.yaml"
 printf 'note\n' > "$foreignrepo/NOTE.md"
 printf 'modif allowlist\n' >> "$foreignrepo/PLAN-ADDON.md"
-if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+if "$W" --message-file "$(msg_file_ok)" >"$tmpdir/out" 2>"$tmpdir/err"; then
   ok "hors allowlist: le commit du fichier autorise passe"
 else
   ko "hors allowlist: echec inattendu"
@@ -501,7 +512,7 @@ git -C "$neighrepo" commit -qm "doc voisine initiale"
 printf 'doc voisine modifiee\n' >> "$neighrepo/MATTER-THREAD-INSTALLATION.md"
 neigh_base="$(commit_count "$neighrepo")"
 run_fail_msg "voisin du workspace: refus (aucun chemin de l'allowlist modifie)" "diff vide" \
-  "$W" --message-file "$msg_ok"
+  "$W" --message-file "$(msg_file_ok)"
 if [ "$(commit_count "$neighrepo")" = "$neigh_base" ]; then
   ok "voisin du workspace: aucun commit"
 else
@@ -521,7 +532,7 @@ printf 'modif sans questions\n' >> "$noqrepo/PLAN-ADDON.md"
 if [ -e "$noqrepo/MEMORY/QUESTIONS.md" ]; then
   ko "sans QUESTIONS.md: le depot de test le contient (test invalide)"
 fi
-if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+if "$W" --message-file "$(msg_file_ok)" >"$tmpdir/out" 2>"$tmpdir/err"; then
   ok "MEMORY/QUESTIONS.md absent: chemin ignore, le commit passe"
 else
   ko "MEMORY/QUESTIONS.md absent: echec inattendu"
@@ -543,7 +554,7 @@ wrapper_for eval "$evalrepo"
 printf 'eval modifiee\n' >> "$evalrepo/MEMORY/eval/case.md"
 mkdir -p "$evalrepo/MEMORY/eval/sub"
 printf 'nouvelle eval\n' > "$evalrepo/MEMORY/eval/sub/x.md"
-if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+if "$W" --message-file "$(msg_file_ok)" >"$tmpdir/out" 2>"$tmpdir/err"; then
   ok "MEMORY/eval: le commit passe avec une modification et une creation"
 else
   ko "MEMORY/eval: echec inattendu sur modification + creation"
@@ -560,7 +571,7 @@ fi
 # que check_index_clean refuse a juste titre — comportement deja teste). C'est
 # l'etat que -A doit rattraper.
 rm -f "$evalrepo/MEMORY/eval/sub/x.md"
-if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+if "$W" --message-file "$(msg_file_ok)" >"$tmpdir/out" 2>"$tmpdir/err"; then
   ok "MEMORY/eval: le commit passe apres une suppression non stagee"
 else
   ko "MEMORY/eval: echec inattendu apres suppression non stagee"
@@ -595,7 +606,7 @@ printf 'modif plan\n' >> "$ignrepo/PLAN-ADDON.md"
 wrapper_for gitignore "$ignrepo"
 ign_head="$(git -C "$ignrepo" rev-parse HEAD)"
 ign_rc=0
-"$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err" || ign_rc=$?
+"$W" --message-file "$(msg_file_ok)" >"$tmpdir/out" 2>"$tmpdir/err" || ign_rc=$?
 if [ "$ign_rc" -eq 0 ]; then
   if grep -qF 'modif ignoree' <<<"$(git -C "$ignrepo" show HEAD:MEMORY/eval/case.md 2>/dev/null)"; then
     ok "MEMORY/eval ignore par .gitignore: -f stage le fichier, il est dans le commit"
@@ -633,7 +644,7 @@ else
   ko "depot imbrique: .git du sous-depot introuvable (test invalide)"
 fi
 run_fail_msg "depot imbrique sous MEMORY/eval" "depot imbrique sous MEMORY/eval: " \
-  "$W" --message-file "$msg_ok"
+  "$W" --message-file "$(msg_file_ok)"
 if [ "$(commit_count "$nestedrepo")" = "$nested_base" ]; then
   ok "depot imbrique: aucun commit"
 else
@@ -658,7 +669,7 @@ cat >> "$cfgrepo/.git/config" <<'EOF'
 EOF
 wrapper_for config "$cfgrepo"
 cfg_base="$(commit_count "$cfgrepo")"
-if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+if "$W" --message-file "$(msg_file_ok)" >"$tmpdir/out" 2>"$tmpdir/err"; then
   ko "config locale [filter]: le depot aurait du etre refuse"
 elif grep -qF 'configuration locale interdite' "$tmpdir/err" \
      && grep -qF 'filter' "$tmpdir/err"; then
@@ -685,7 +696,7 @@ cat > "$wtcfgrepo/.git/config.worktree" <<'EOF'
 EOF
 wrapper_for config-worktree "$wtcfgrepo"
 wtcfg_base="$(commit_count "$wtcfgrepo")"
-if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+if "$W" --message-file "$(msg_file_ok)" >"$tmpdir/out" 2>"$tmpdir/err"; then
   ko "config locale .git/config.worktree [filter]: le depot aurait du etre refuse"
 elif grep -qF 'configuration locale interdite' "$tmpdir/err" \
      && grep -qF '.git/config.worktree' "$tmpdir/err" \
@@ -715,7 +726,7 @@ EOF
 wrapper_for core-worktree "$wtrepo"
 wt_base="$(commit_count "$wtrepo")"
 run_fail_msg "config locale core.worktree" "core.worktree" \
-  "$W" --message-file "$msg_ok"
+  "$W" --message-file "$(msg_file_ok)"
 if [ "$(commit_count "$wtrepo")" = "$wt_base" ]; then
   ok "config locale core.worktree: aucun commit"
 else
@@ -734,7 +745,7 @@ ln -s "$tmpdir/eval-cible" "$symrepo/MEMORY/eval"
 printf 'modif lien\n' >> "$symrepo/PLAN-ADDON.md"
 wrapper_for lien "$symrepo"
 sym_base="$(commit_count "$symrepo")"
-if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+if "$W" --message-file "$(msg_file_ok)" >"$tmpdir/out" 2>"$tmpdir/err"; then
   ko "allowlist lien symbolique: le depot aurait du etre refuse"
 elif grep -qF 'est un lien symbolique: MEMORY/eval' "$tmpdir/err"; then
   ok "allowlist lien symbolique: refus par le controle -L, entree fautive nommee"
@@ -754,7 +765,7 @@ new_repo "$nominal"
 wrapper_for nominal "$nominal"
 printf 'modif nominale\n' >> "$nominal/PLAN-ADDON.md"
 # Le wrapper est execute directement : son shebang (#!/bin/bash -p) est exerce.
-if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+if "$W" --message-file "$(msg_file_ok)" >"$tmpdir/out" 2>"$tmpdir/err"; then
   ok "nominal: commit cree"
 else
   ko "nominal: echec inattendu"
@@ -804,7 +815,7 @@ new_repo "$dryrepo"
 wrapper_for dry-run "$dryrepo"
 printf 'modif dry-run\n' >> "$dryrepo/PLAN-ADDON.md"
 dry_head="$(git -C "$dryrepo" rev-parse HEAD)"
-run_ok "dry-run: sortie 0" "$W" --message-file "$msg_ok" --dry-run
+run_ok "dry-run: sortie 0" "$W" --message-file "$(msg_file_ok)" --dry-run
 # Les chemins sont fixes : la ligne imprimee doit etre exactement l'allowlist
 # complete, pas un chemin fourni par l'appelant, avec la neutralisation GIT_SAFE
 # et le staging des suppressions (-A) et des fichiers ignores (-f).
@@ -855,7 +866,7 @@ chmod +x "$hookrepo/.git/hooks/post-commit"
 printf 'modif hook\n' >> "$hookrepo/PLAN-ADDON.md"
 wrapper_for hook "$hookrepo"
 hook_base="$(commit_count "$hookrepo")"
-if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+if "$W" --message-file "$(msg_file_ok)" >"$tmpdir/out" 2>"$tmpdir/err"; then
   ok "hooks: le commit passe malgre pre-commit et post-commit executables"
 else
   ko "hooks: le commit a echoue (un hook a ete execute)"
@@ -910,7 +921,7 @@ wrapper_for gate-index "$gateidx"
 printf 'index modifie\n' >> "$gateidx/MEMORY/INDEX.md"
 reset_gate_log
 gateidx_base="$(commit_count "$gateidx")"
-if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+if "$W" --message-file "$(msg_file_ok)" >"$tmpdir/out" 2>"$tmpdir/err"; then
   ok "gate: INDEX modifie -> commit apres PASS"
 else
   ko "gate: INDEX modifie -> echec inattendu"
@@ -934,7 +945,7 @@ wrapper_for gate-block "$blockrepo" "$gateblock"
 printf 'index bloque\n' >> "$blockrepo/MEMORY/INDEX.md"
 reset_gate_log
 block_base="$(commit_count "$blockrepo")"
-if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+if "$W" --message-file "$(msg_file_ok)" >"$tmpdir/out" 2>"$tmpdir/err"; then
   ko "gate BLOCK: aurait du echouer"
 elif grep -qF 'gate documentaire non PASS' "$tmpdir/err"; then
   ok "gate BLOCK: refus avec message clair"
@@ -967,7 +978,7 @@ printf 'index desindexe\n' >> "$unstagerepo/MEMORY/INDEX.md"
 reset_gate_log
 unstage_base="$(commit_count "$unstagerepo")"
 unstage_rc=0
-"$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err" || unstage_rc=$?
+"$W" --message-file "$(msg_file_ok)" >"$tmpdir/out" 2>"$tmpdir/err" || unstage_rc=$?
 if [ "$unstage_rc" -eq 1 ]; then
   ok "gate refusee: code de sortie inchange (1)"
 else
@@ -991,7 +1002,7 @@ else
 fi
 reset_gate_log
 unstage_rc2=0
-"$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err" || unstage_rc2=$?
+"$W" --message-file "$(msg_file_ok)" >"$tmpdir/out" 2>"$tmpdir/err" || unstage_rc2=$?
 if grep -qF 'index non vide avant staging' "$tmpdir/err"; then
   ko "gate refusee: le second appel est bloque par check_index_clean"
   sed 's/^/  /' "$tmpdir/err" >&2
@@ -1022,7 +1033,7 @@ printf 'index desindexe eval vide\n' >> "$emptyrepo/MEMORY/INDEX.md"
 reset_gate_log
 empty_base="$(commit_count "$emptyrepo")"
 empty_rc=0
-"$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err" || empty_rc=$?
+"$W" --message-file "$(msg_file_ok)" >"$tmpdir/out" 2>"$tmpdir/err" || empty_rc=$?
 if [ "$empty_rc" -eq 1 ]; then
   ok "MEMORY/eval vide: refus avec le code 1"
 else
@@ -1049,7 +1060,7 @@ wrapper_for gate-nomsg "$nomsgrepo" "$gatemsg"
 printf 'index sans marqueur\n' >> "$nomsgrepo/MEMORY/INDEX.md"
 reset_gate_log
 nomsg_base="$(commit_count "$nomsgrepo")"
-if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+if "$W" --message-file "$(msg_file_ok)" >"$tmpdir/out" 2>"$tmpdir/err"; then
   ko "gate sans DOC_CHECK: PASS: aurait du echouer"
 elif grep -qF "sans 'DOC_CHECK: PASS'" "$tmpdir/err"; then
   ok "gate sans DOC_CHECK: PASS: refus ferme"
@@ -1069,7 +1080,7 @@ new_plan_repo "$p2repo"
 wrapper_for gate-s2 "$p2repo"
 sed -i 's/^decision deux$/decision deux modifiee/' "$p2repo/PLAN-ADDON.md"
 reset_gate_log
-if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+if "$W" --message-file "$(msg_file_ok)" >"$tmpdir/out" 2>"$tmpdir/err"; then
   ok "gate: modification en §2 -> commit"
 else
   ko "gate: modification en §2 -> echec inattendu"
@@ -1084,7 +1095,7 @@ wrapper_for gate-s45 "$p45repo"
 sed -i -e 's/^annexe quatre$/annexe quatre modifiee/' \
        -e 's/^suivi cinq$/suivi cinq modifie/' "$p45repo/PLAN-ADDON.md"
 reset_gate_log
-if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+if "$W" --message-file "$(msg_file_ok)" >"$tmpdir/out" 2>"$tmpdir/err"; then
   ok "gate: §4/§5 seulement -> commit"
 else
   ko "gate: §4/§5 seulement -> echec inattendu"
@@ -1102,7 +1113,7 @@ new_repo "$evalgate"
 wrapper_for gate-eval "$evalgate"
 printf 'eval modifiee pour la gate\n' >> "$evalgate/MEMORY/eval/case.md"
 reset_gate_log
-if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+if "$W" --message-file "$(msg_file_ok)" >"$tmpdir/out" 2>"$tmpdir/err"; then
   ok "gate: MEMORY/eval seul -> commit"
 else
   ko "gate: MEMORY/eval seul -> echec inattendu"
@@ -1124,7 +1135,7 @@ wrapper_for gate-exploitation "$sheetrepo"
 printf 'feuille modifiee pour la gate\n' >> "$sheetrepo/EXPLOITATION.md"
 reset_gate_log
 sheet_base="$(commit_count "$sheetrepo")"
-if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+if "$W" --message-file "$(msg_file_ok)" >"$tmpdir/out" 2>"$tmpdir/err"; then
   ok "EXPLOITATION.md seule: le commit passe apres PASS"
 else
   ko "EXPLOITATION.md seule: echec inattendu"
@@ -1155,7 +1166,7 @@ wrapper_for gate-rotation "$rotrepo"
 printf 'rotation modifiee pour la gate\n' >> "$rotrepo/ROTATION-SECRETS.md"
 reset_gate_log
 rot_base="$(commit_count "$rotrepo")"
-if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+if "$W" --message-file "$(msg_file_ok)" >"$tmpdir/out" 2>"$tmpdir/err"; then
   ok "ROTATION-SECRETS.md seule: le commit passe apres PASS"
 else
   ko "ROTATION-SECRETS.md seule: echec inattendu"
@@ -1183,7 +1194,7 @@ wrapper_for gate-s25 "$p25repo"
 sed -i -e 's/^decision deux$/decision deux modifiee/' \
        -e 's/^suivi cinq$/suivi cinq modifie/' "$p25repo/PLAN-ADDON.md"
 reset_gate_log
-if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+if "$W" --message-file "$(msg_file_ok)" >"$tmpdir/out" 2>"$tmpdir/err"; then
   ok "gate: deux hunks (§2 et §5) -> commit"
 else
   ko "gate: deux hunks (§2 et §5) -> echec inattendu"
@@ -1254,7 +1265,7 @@ hunk_shape_case() {
   fi
   reset_gate_log
   base="$(commit_count "$dir")"
-  if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then rc=0; else rc=1; fi
+  if "$W" --message-file "$(msg_file_ok)" >"$tmpdir/out" 2>"$tmpdir/err"; then rc=0; else rc=1; fi
   if grep -q 'integer expression expected' "$tmpdir/err"; then
     ko "hunk $name: erreur arithmetique dans le wrapper"
   fi
@@ -1303,7 +1314,7 @@ write_fake_gate "$recgate" "$GATE_LOG" 0 'DOC_CHECK: PASS' "$recrepo/.git/docche
 wrapper_for gate-receipt "$recrepo" "$recgate"
 printf 'index avec recu\n' >> "$recrepo/MEMORY/INDEX.md"
 reset_gate_log
-if "$W" --message-file "$msg_ok" >"$tmpdir/out" 2>"$tmpdir/err"; then
+if "$W" --message-file "$(msg_file_ok)" >"$tmpdir/out" 2>"$tmpdir/err"; then
   ok "gate reçu: commit apres PASS"
 else
   ko "gate reçu: echec inattendu"
@@ -1332,7 +1343,7 @@ wrapper_for gate-dry "$drygate"
 printf 'index dry gate\n' >> "$drygate/MEMORY/INDEX.md"
 reset_gate_log
 drygate_head="$(git -C "$drygate" rev-parse HEAD)"
-run_ok "gate dry-run: sortie 0" "$W" --message-file "$msg_ok" --dry-run
+run_ok "gate dry-run: sortie 0" "$W" --message-file "$(msg_file_ok)" --dry-run
 grep -qF 'REVIEW_GATE_VERDICT=DOC_CHECK' "$tmpdir/out" \
   || ko "gate dry-run: ligne de gate absente de la sortie"
 grep -qF 'REVIEW_GATE_AGENT=docs-checker' "$tmpdir/out" \
@@ -1459,6 +1470,319 @@ if [ -n "$commit_ln" ] && [ -n "$npc_ln" ] && [ "$npc_ln" -gt "$commit_ln" ]; th
   ok "check_no_partial_commit: appele apres la ligne de commit ($npc_ln > $commit_ln)"
 else
   ko "check_no_partial_commit: appel absent ou place avant le commit (commit=$commit_ln, appel=$npc_ln)"
+fi
+
+# --- fichier de message consomme apres un commit reussi (ADR-0107) ----------
+# Le wrapper supprime le fichier de message apres COMMITTED=1 : un second appel
+# sans nouvelle ecriture echoue sur « fichier de message introuvable » (et non
+# sur un commit vide, ni sur le meme message rejoue). Dry-run et echec le
+# laissent en place : un refus doit pouvoir etre rejoue avec le meme message.
+msg_cons="$tmpdir/msg-consomme.txt"
+repo_cons="$tmpdir/repo-consomme"
+new_repo "$repo_cons"
+wrapper_for consomme "$repo_cons"
+printf 'plan modifie\n' >> "$repo_cons/PLAN-ADDON.md"
+printf 'docs(memory): consommation du message\n\nVoir PLAN-ADDON.md §2.38.\n' > "$msg_cons"
+if "$W" --message-file "$msg_cons" >"$tmpdir/out" 2>"$tmpdir/err"; then
+  ok "message consomme: commit reussi"
+else
+  ko "message consomme: le commit aurait du reussir"
+  sed 's/^/  /' "$tmpdir/err" >&2
+fi
+if [ -e "$msg_cons" ]; then
+  ko "message consomme: fichier de message encore present apres le commit"
+else
+  ok "message consomme: fichier supprime apres le commit"
+fi
+run_fail_msg "message consomme: second appel refuse" "fichier de message introuvable" \
+  "$W" --message-file "$msg_cons"
+if [ -e "$msg_cons" ]; then
+  ko "message consomme: le refus a recree le fichier"
+else
+  ok "message consomme: le refus ne recree pas le fichier"
+fi
+
+# Dry-run : le fichier reste en place (aucune suppression sans commit).
+msg_dry="$tmpdir/msg-garde-dry.txt"
+repo_dry="$tmpdir/repo-msg-dry"
+new_repo "$repo_dry"
+wrapper_for dryrun "$repo_dry"
+printf 'plan modifie\n' >> "$repo_dry/PLAN-ADDON.md"
+printf 'docs(memory): dry-run garde le message\n\nVoir PLAN-ADDON.md §2.38.\n' > "$msg_dry"
+run_ok "dry-run: le message est garde (sortie 0)" "$W" --message-file "$msg_dry" --dry-run
+if [ -s "$msg_dry" ]; then
+  ok "dry-run: fichier de message conserve"
+else
+  ko "dry-run: fichier de message supprime (il devait rester)"
+fi
+
+# Echec avant le commit (diff vide) : le fichier reste, l'appel est rejouable.
+msg_fail="$tmpdir/msg-garde-echec.txt"
+repo_fail="$tmpdir/repo-garde-echec"
+new_repo "$repo_fail"
+wrapper_for echec "$repo_fail"
+printf 'docs(memory): echec rejouable\n\nVoir PLAN-ADDON.md §2.38.\n' > "$msg_fail"
+run_fail_msg "echec (diff vide): refus" "diff vide" \
+  "$W" --message-file "$msg_fail"
+if [ -s "$msg_fail" ]; then
+  ok "echec: fichier de message conserve"
+else
+  ko "echec: fichier de message supprime (il devait rester pour le rejeu)"
+fi
+# Meme chose apres un staging puis un refus de la gate : le message survit.
+msg_gate="$tmpdir/msg-garde-gate.txt"
+repo_gate="$tmpdir/repo-garde-gate"
+new_repo "$repo_gate"
+write_structured_plan "$repo_gate"
+git -C "$repo_gate" add PLAN-ADDON.md
+git -C "$repo_gate" commit -qm "plan structure"
+gate_refus="$tmpdir/gate-refus-conso.sh"
+write_fake_gate "$gate_refus" "$GATE_LOG" 1 'DOC_CHECK: BLOCK'
+wrapper_for conso-gate "$repo_gate" "$gate_refus"
+printf 'feuille modifiee pour la gate\n' >> "$repo_gate/EXPLOITATION.md"
+printf 'docs(memory): gate refusee, message garde\n\nVoir PLAN-ADDON.md §2.38.\n' > "$msg_gate"
+run_fail_msg "echec (gate non PASS): refus" "gate documentaire" \
+  "$W" --message-file "$msg_gate"
+if [ -s "$msg_gate" ]; then
+  ok "echec gate: fichier de message conserve"
+else
+  ko "echec gate: fichier de message supprime (il devait rester)"
+fi
+# Le rejeu avec le meme message aboutit une fois la gate revenue a PASS.
+wrapper_for conso-gate-ok "$repo_gate"
+run_ok "echec gate: rejeu avec le meme message" "$W" --message-file "$msg_gate"
+if [ -e "$msg_gate" ]; then
+  ko "rejeu: fichier de message encore present apres le commit"
+else
+  ok "rejeu: fichier supprime apres le commit reussi"
+fi
+
+# Un fichier de message situe dans le depot n'est jamais supprime.
+msg_dans="$repo_cons/MEMORY/eval/msg-test.md"
+mkdir -p "$repo_cons/MEMORY/eval"
+printf 'docs(memory): message dans le depot\n\nVoir PLAN-ADDON.md §2.38.\n' > "$msg_dans"
+printf 'plan modifie bis\n' >> "$repo_cons/PLAN-ADDON.md"
+wrapper_for conso-dans "$repo_cons"
+if "$W" --message-file "$msg_dans" >"$tmpdir/out" 2>"$tmpdir/err"; then
+  ok "message dans le depot: commit reussi"
+else
+  ko "message dans le depot: le commit aurait du reussir"
+  sed 's/^/  /' "$tmpdir/err" >&2
+fi
+if [ -f "$msg_dans" ]; then
+  ok "message dans le depot: fichier conserve (jamais supprime dans le depot)"
+else
+  ko "message dans le depot: fichier supprime"
+fi
+
+# --- garde de la consommation : chemin donne ET chemin resolu (ADR-0107) ----
+# Un chemin absolu canonique ne suffit pas : il faut que le chemin RELATIF depuis
+# la racine du depot, le chemin avec `..` et un lien symbolique pose DANS le
+# depot et pointant dehors soient conserves aussi. Une comparaison de prefixe
+# brute (sans canonicalisation) laisserait filer le relatif ; une garde qui ne
+# juge que la cible du lien supprimerait le lien lui-meme, donc un chemin du
+# depot.
+msg_rel="$repo_cons/MEMORY/eval/msg-rel.md"
+printf 'docs(memory): chemin relatif\n\nVoir PLAN-ADDON.md §2.38.\n' > "$msg_rel"
+printf 'plan modifie rel\n' >> "$repo_cons/PLAN-ADDON.md"
+wrapper_for conso-rel "$repo_cons"
+# Le wrapper se place lui-meme dans REPO : un chemin relatif est relatif a la
+# racine du depot, pas au repertoire d'appel.
+if "$W" --message-file "MEMORY/eval/msg-rel.md" >"$tmpdir/out" 2>"$tmpdir/err"; then
+  ok "garde: chemin relatif dans le depot, commit reussi"
+else
+  ko "garde: chemin relatif dans le depot, echec inattendu"
+  sed 's/^/  /' "$tmpdir/err" >&2
+fi
+if [ -f "$msg_rel" ]; then
+  ok "garde: chemin relatif conserve"
+else
+  ko "garde: chemin relatif supprime"
+fi
+
+msg_dotdot="$repo_cons/MEMORY/eval/msg-dotdot.md"
+printf 'docs(memory): chemin avec point point\n\nVoir PLAN-ADDON.md §2.38.\n' > "$msg_dotdot"
+printf 'plan modifie dotdot\n' >> "$repo_cons/PLAN-ADDON.md"
+wrapper_for conso-dotdot "$repo_cons"
+if "$W" --message-file "MEMORY/eval/../eval/msg-dotdot.md" >"$tmpdir/out" 2>"$tmpdir/err"; then
+  ok "garde: chemin avec '..' dans le depot, commit reussi"
+else
+  ko "garde: chemin avec '..' dans le depot, echec inattendu"
+  sed 's/^/  /' "$tmpdir/err" >&2
+fi
+if [ -f "$msg_dotdot" ]; then
+  ok "garde: chemin avec '..' conserve"
+else
+  ko "garde: chemin avec '..' supprime"
+fi
+
+# Lien symbolique dans le depot, hors allowlist (donc jamais stage), pointant
+# sur un message valide situe hors depot : le lien est un chemin du depot.
+msg_ext="$tmpdir/msg-externe.txt"
+msg_lien="$repo_cons/msg-lien.md"
+printf 'docs(memory): lien symbolique\n\nVoir PLAN-ADDON.md §2.38.\n' > "$msg_ext"
+ln -s "$msg_ext" "$msg_lien"
+printf 'plan modifie lien\n' >> "$repo_cons/PLAN-ADDON.md"
+wrapper_for conso-lien "$repo_cons"
+if "$W" --message-file "$msg_lien" >"$tmpdir/out" 2>"$tmpdir/err"; then
+  ok "garde: lien symbolique dans le depot, commit reussi"
+else
+  ko "garde: lien symbolique dans le depot, echec inattendu"
+  sed 's/^/  /' "$tmpdir/err" >&2
+fi
+if [ -L "$msg_lien" ] && [ -f "$msg_ext" ]; then
+  ok "garde: lien symbolique conserve (ni lien ni cible supprimes)"
+else
+  ko "garde: lien symbolique ou sa cible supprime"
+fi
+if grep -Fq 'fichier de message dans le depot, conserve' "$tmpdir/err"; then
+  ok "garde: avertissement 'dans le depot' sur stderr"
+else
+  ko "garde: avertissement 'dans le depot' absent de stderr"
+fi
+
+# Les cas precedents passent tous un chemin DONNE deja sous la racine : seule
+# la comparaison du chemin donne (memory-writer.sh:634-642) intervient. Ici le
+# chemin donne est HORS depot — un lien de REPERTOIRE hors depot pointe dans le
+# depot — et c'est l'ENTREE resolue (parent resolu + nom, `:648-650`) qui tombe
+# dans le depot. Le second cas rend le fichier lui-meme un lien vers un message
+# exterieur : la CIBLE resolue sort du depot (`:651-653` ne mord pas), seule la
+# comparaison d'entree protege alors le lien.
+mkdir -p "$repo_cons/MEMORY/eval"
+lnk_eval="$tmpdir/lnk-eval"
+ln -s "$repo_cons/MEMORY/eval" "$lnk_eval"
+msg_eval="$repo_cons/MEMORY/eval/msg-eval.md"
+printf 'docs(memory): lien de repertoire vers eval\n\nVoir PLAN-ADDON.md §2.38.\n' > "$msg_eval"
+printf 'plan modifie eval\n' >> "$repo_cons/PLAN-ADDON.md"
+wrapper_for conso-lnk-eval "$repo_cons"
+if "$W" --message-file "$lnk_eval/msg-eval.md" >"$tmpdir/out" 2>"$tmpdir/err"; then
+  ok "garde: lien de repertoire hors depot vers le depot, commit reussi"
+else
+  ko "garde: lien de repertoire hors depot vers le depot, echec inattendu"
+  sed 's/^/  /' "$tmpdir/err" >&2
+fi
+if [ -f "$msg_eval" ]; then
+  ok "garde: entree par lien de repertoire conservee"
+else
+  ko "garde: entree par lien de repertoire supprimee"
+fi
+if grep -Fq 'fichier de message dans le depot, conserve' "$tmpdir/err"; then
+  ok "garde: lien de repertoire: avertissement 'dans le depot'"
+else
+  ko "garde: lien de repertoire: avertissement absent"
+fi
+
+mkdir -p "$repo_cons/sous"
+lnk_sous="$tmpdir/lnk-sous"
+ln -s "$repo_cons/sous" "$lnk_sous"
+msg_ext2="$tmpdir/msg-externe2.txt"
+printf 'docs(memory): entree dans le depot, cible dehors\n\nVoir PLAN-ADDON.md §2.38.\n' > "$msg_ext2"
+msg_entree="$repo_cons/sous/msg-entree.md"
+ln -s "$msg_ext2" "$msg_entree"
+printf 'plan modifie entree\n' >> "$repo_cons/PLAN-ADDON.md"
+wrapper_for conso-entree "$repo_cons"
+if "$W" --message-file "$lnk_sous/msg-entree.md" >"$tmpdir/out" 2>"$tmpdir/err"; then
+  ok "garde: entree dans le depot, cible dehors, commit reussi"
+else
+  ko "garde: entree dans le depot, cible dehors, echec inattendu"
+  sed 's/^/  /' "$tmpdir/err" >&2
+fi
+if [ -L "$msg_entree" ] && [ -f "$msg_ext2" ]; then
+  ok "garde: entree dans le depot conservee (seule la comparaison d'entree la protege)"
+else
+  ko "garde: entree dans le depot supprimee (comparaison d'entree absente ?)"
+fi
+if grep -Fq 'fichier de message dans le depot, conserve' "$tmpdir/err"; then
+  ok "garde: entree dans le depot: avertissement 'dans le depot'"
+else
+  ko "garde: entree dans le depot: avertissement absent"
+fi
+
+# Echec de `rm` : chemin qui ne peut pas etre supprime (/dev/fd/N sur /proc
+# rend EPERM meme a root). Le commit est fait, l'avertissement sort sur stderr
+# et le code de sortie reste 0 ; le fichier n'existe que par son descripteur.
+msg_fd="$tmpdir/msg-fd.txt"
+printf 'docs(memory): echec de rm\n\nVoir PLAN-ADDON.md §2.38.\n' > "$msg_fd"
+printf 'plan modifie fd\n' >> "$repo_cons/PLAN-ADDON.md"
+wrapper_for conso-fd "$repo_cons"
+if 3<>"$msg_fd" "$W" --message-file /dev/fd/3 >"$tmpdir/out" 2>"$tmpdir/err"; then
+  ok "echec de rm: commit reussi, code de sortie 0"
+else
+  ko "echec de rm: code de sortie non nul alors que le commit est fait"
+  sed 's/^/  /' "$tmpdir/err" >&2
+fi
+if grep -Fq 'fichier de message non supprime: /dev/fd/3' "$tmpdir/err"; then
+  ok "echec de rm: avertissement 'non supprime' sur stderr"
+else
+  ko "echec de rm: avertissement 'non supprime' absent de stderr"
+fi
+if [ -f "$msg_fd" ] && grep -Fq '[memory-writer] SHA: ' "$tmpdir/out"; then
+  ok "echec de rm: compte rendu imprime, fichier intact"
+else
+  ko "echec de rm: compte rendu absent ou fichier touche"
+fi
+
+# Echec ferme de la canonicalisation : `realpath -m` en echec doit CONSERVER le
+# fichier. Le cas n'est pas atteignable par un appel reel (un chemin que
+# realpath ne resout pas n'est pas un fichier lisible), donc on epingle le code
+# du wrapper : les deux resolutions degradent en chaine vide, la chaine vide
+# donne msg_keep=2, et le seul `rm -f` du wrapper est dans la branche `*)`.
+# shellcheck disable=SC2016  # motifs litteraux : "$MESSAGE_FILE" n'est pas a developper
+if grep -Fq 'msg_dir_real="$(realpath -m -- "$(dirname -- "$MESSAGE_FILE")" 2>/dev/null)" || msg_dir_real=""' "$wrapper" \
+  && grep -Fq 'msg_real="$(realpath -m -- "$MESSAGE_FILE" 2>/dev/null)" || msg_real=""' "$wrapper"; then
+  ok "canonicalisation: echec de realpath degrade en chaine vide"
+else
+  ko "canonicalisation: repli silencieux sur le chemin brut"
+fi
+# shellcheck disable=SC2016  # motifs litteraux : les variables sont celles du wrapper
+if grep -Fq 'if [ -z "$msg_dir_real" ] || [ -z "$msg_real" ]; then' "$wrapper" \
+  && grep -Fq 'chemin de message non resolu, fichier conserve' "$wrapper"; then
+  ok "canonicalisation: echec ferme (msg_keep=2, fichier conserve)"
+else
+  ko "canonicalisation: branche d'echec ferme absente"
+fi
+# shellcheck disable=SC2016  # motif litteral, sans expansion
+rm_lines="$(grep -nF 'rm -f -- "$MESSAGE_FILE"' "$wrapper" | cut -d: -f1 | tr '\n' ' ')"
+if [ "$(printf '%s' "$rm_lines" | wc -w)" -eq 1 ]; then
+  ok "canonicalisation: un seul rm -f dans le wrapper"
+else
+  ko "canonicalisation: rm -f attendu une fois, vu: $rm_lines"
+fi
+guard_ln="$(grep -nF 'msg_keep=0' "$wrapper" | cut -d: -f1 | head -1)"
+rm_ln="${rm_lines%% *}"
+if [ -n "$guard_ln" ] && [ -n "$rm_ln" ] && [ "$rm_ln" -gt "$guard_ln" ]; then
+  ok "canonicalisation: le rm -f est apres la garde ($rm_ln > $guard_ln)"
+else
+  ko "canonicalisation: rm -f avant la garde ($rm_ln, garde $guard_ln)"
+fi
+# Lien entre msg_keep=2 et la CONSERVATION du fichier : inverser le bras `2)`
+# avec `*)` (ou sortir le rm du case) ferait supprimer le fichier sur un echec
+# de canonicalisation. On lit donc le `case "$msg_keep"` du wrapper : le bras
+# `2)` porte l'avertissement « non resolu » et aucun `rm` ; le seul `rm -f` est
+# dans le bras `*)`, entre le debut de ce bras et le `esac`.
+# shellcheck disable=SC2016  # motif litteral : "$msg_keep" n'est pas a developper
+mkc_start="$(grep -nF 'case "$msg_keep" in' "$wrapper" | cut -d: -f1 | head -1)"
+mkc_end="$(awk -v s="${mkc_start:-0}" 'NR>s && $0=="esac" {print NR; exit}' "$wrapper")"
+mkc_arm2="$(awk -v s="${mkc_start:-0}" -v e="${mkc_end:-0}" 'NR>s && NR<e && $0=="  2)" {print NR; exit}' "$wrapper")"
+mkc_star="$(awk -v s="${mkc_start:-0}" -v e="${mkc_end:-0}" 'NR>s && NR<e && $0=="  *)" {print NR; exit}' "$wrapper")"
+if [ -n "$mkc_arm2" ] && [ -n "$mkc_end" ]; then
+  mkc_arm2_end="$(awk -v s="$mkc_arm2" -v e="$mkc_end" 'NR>s && NR<e && $0=="    ;;" {print NR; exit}' "$wrapper")"
+  arm2_text="$(sed -n "${mkc_arm2},${mkc_arm2_end:-$mkc_arm2}p" "$wrapper")"
+  if grep -Fq 'chemin de message non resolu, fichier conserve' <<<"$arm2_text" \
+    && ! grep -Eq '(^|[^[:alnum:]_])rm([[:space:]]|$)' <<<"$arm2_text"; then
+    ok "msg_keep=2: le bras 2) avertit 'non resolu' et ne supprime rien"
+  else
+    ko "msg_keep=2: le bras 2) n'avertit pas 'non resolu' ou contient un rm"
+  fi
+else
+  ko "msg_keep=2: bras 2) introuvable dans le case (debut $mkc_start, fin ${mkc_end:-?})"
+fi
+mkc_star_end="$(awk -v s="${mkc_star:-0}" -v e="${mkc_end:-0}" 'NR>s && NR<e && $0=="    ;;" {print NR; exit}' "$wrapper")"
+if [ -n "$mkc_star" ] && [ -n "$mkc_star_end" ] && [ -n "$rm_ln" ] \
+  && [ "$rm_ln" -gt "$mkc_star" ] && [ "$rm_ln" -lt "$mkc_star_end" ]; then
+  ok "msg_keep: rm -f dans le bras *) du case ($mkc_star < $rm_ln < $mkc_star_end)"
+else
+  ko "msg_keep: rm -f hors du bras *) du case (rm $rm_ln, bras *) ${mkc_star:-?}..${mkc_star_end:-?})"
 fi
 
 if [ "$fail" -ne 0 ]; then
