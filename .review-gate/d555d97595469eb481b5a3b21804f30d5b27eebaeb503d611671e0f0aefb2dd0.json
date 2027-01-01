@@ -1,0 +1,19 @@
+{
+  "verdict": "PASS",
+  "hash": "d555d97595469eb481b5a3b21804f30d5b27eebaeb503d611671e0f0aefb2dd0",
+  "session": "ses_d2f05f91dffeQmb4Cztvaugk5n",
+  "agent": "reviewer",
+  "created_at": "2027-01-01T11:19:45Z",
+  "findings": "Examen du delta (bump 0.35.0 → 0.35.1 et pin OpenCode 2.6.7 → 2.7.0).\n\n- `CHANGELOG.md:3-5`, `opencode_vscode/CHANGELOG.md:3-5`, `opencode_vscode_famille/CHANGELOG.md:3-5`, `opencode_vscode_ro/CHANGELOG.md:3-5` : entrée 0.35.1 identique dans les quatre, cohérente avec les versions portées par `integrations/opencode_assist/manifest.json:17`, `opencode_vscode/config.yaml:2`, `opencode_vscode_famille/config.yaml:2`, `opencode_vscode_ro/config.yaml:2`.\n- `opencode_vscode/run.sh:25` : `OC_PIN=\"2.7.0\"` correspond au pin annoncé ; aucune nouvelle valeur d'option n'est introduite, le commentaire de pin (ADR-0037) reste valide (une option vide suit le pin, une valeur explicite gagne).\n- Aucune permission, aucun chemin d'exécution ni garde-fou n'est modifié par ce delta ; la liste des risques (`read /data/*` garde-fou, `webfetch`, profils partagés, `opencode_vscode_ro/config.yaml`) n'est contredite par aucune ligne.\n- Absence de bump de `run.sh` dans `_famille`/`_ro` : non vérifiable sans fichier joint, et la note de risques sur `opencode_vscode_ro/config.yaml` exclut déjà ce constat ; aucun chemin concret démontrable depuis le delta.\n\nAucun défaut réel dans le périmètre du delta.\n\nREVIEW_GATE: PASS",
+  "blobs": {
+    "CHANGELOG.md": "92c8632d08ecc7ef742771053d8d97b111a92957",
+    "integrations/opencode_assist/manifest.json": "e17514b22eead8ef9233024f5d630814aa735b55",
+    "opencode_vscode/CHANGELOG.md": "92c8632d08ecc7ef742771053d8d97b111a92957",
+    "opencode_vscode/config.yaml": "ee9573d28576d77f7dc5300f8a07aa1c08d1ced9",
+    "opencode_vscode/run.sh": "c4dfca24d45ce9f2788c4256325400f5106d673e",
+    "opencode_vscode_famille/CHANGELOG.md": "92c8632d08ecc7ef742771053d8d97b111a92957",
+    "opencode_vscode_famille/config.yaml": "b78485a113a72f03cdf7922931ca8ab97b4eef1e",
+    "opencode_vscode_ro/CHANGELOG.md": "92c8632d08ecc7ef742771053d8d97b111a92957",
+    "opencode_vscode_ro/config.yaml": "71090c36ab3cc7cc43985811cbf20823b67ba8d2"
+  }
+}
