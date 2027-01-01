@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.35.1
+
+- OpenCode: pinned default 2.6.7 → 2.7.0. ADR: 0014, 0018.
+
 ## 0.35.0
 
 - **Main app: same image routing Workers AI → Muse Image 2 as the family
