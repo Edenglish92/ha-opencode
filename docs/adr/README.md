@@ -139,3 +139,7 @@ Four digits, assigned at creation, never reused. No file is deleted.
 | [0101](0101-atelier-named-themes-and-visual-direction.md) | Atelier: named themes and visual direction in the agent prompt (amends ADR-0053, ADR-0099) | accepted | 2026-12-28 |
 | [0102](0102-coder-high-trial-conclusion.md) | `coder` keeps `#high`: ADR-0032 trial concluded (amends ADR-0032) | accepted | 2026-12-28 |
 | [0103](0103-image-generation-routing.md) | Generated images: Workers AI by default until the daily quota, then Muse Image 2; an explicit best-quality request goes straight to Muse (amends ADR-0079, ADR-0081, ADR-0085) | accepted | 2026-12-28 |
+| [0104](0104-portal-stop-turn.md) | Family portal: « Arrêter » button and CSRF-protected stop route to stop a running turn (relays `POST /api/session/<id>/interrupt` and releases the `/wait` long-poll) | accepted | 2027-01-01 |
+| [0105](0105-portal-threads-40.md) | Family portal: discussion threads per account raised from 20 to 40 (amends ADR-0054) | accepted | 2027-01-01 |
+| [0106](0106-usage-chart-curve-zero-floor.md) | Atelier admin: the usage curve never dips below the zero axis (absolute slope bound and clip to `baseY`) (amends ADR-0098) | accepted | 2027-01-01 |
+| [0107](0107-memory-commit-message-consumed.md) | Memory commits: a successful commit consumes the message file (amends ADR-0034) | accepted | 2027-01-01 |

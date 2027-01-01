@@ -26,13 +26,13 @@
 # MEMORY/INDEX.md, MEMORY/QUESTIONS.md, EXPLOITATION.md, ROTATION-SECRETS.md —
 # et le repertoire MEMORY/eval) ; le diff n'est pas vide ; sur le diff stagé,
 # quand il touche MEMORY/INDEX.md, EXPLOITATION.md, ROTATION-SECRETS.md ou une
-# section d'autorite de PLAN-ADDON.md
-# (§2 ou §3), la gate documentaire (agent
+# section d'autorite de PLAN-ADDON.md (§2 ou §3), la gate documentaire (agent
 # `docs-checker`, marqueur DOC_CHECK, recu sous .git/doccheck) rend PASS ; un
 # refus de la gate n'ecrit aucun commit et ne laisse rien de stagé : les chemins
-# de l'allowlist sont desindexes (ADR-0041) ; apres le
-# commit, aucun chemin de l'allowlist ne reste modifie ou non
-# suivi.
+# de l'allowlist sont desindexes (ADR-0041) ; apres le commit, aucun chemin de
+# l'allowlist ne reste modifie ou non suivi. Apres un commit reussi (et lui
+# seul), le fichier de message est supprime (ADR-0107) : jamais en dry-run ni
+# sur echec, et jamais s'il est dans le depot.
 #
 # Neutralisation de la configuration : GIT_CONFIG_GLOBAL=/dev/null et
 # GIT_CONFIG_NOSYSTEM=1 coupent la config globale et la config systeme ; chaque
@@ -619,6 +619,52 @@ commit_out="$("${GIT_SAFE[@]}" -c user.name="memory writer" -c user.email="memor
   die "commit echoue"
 }
 COMMITTED=1
+# Le commit est ecrit : le fichier de message est consomme (ADR-0107) et
+# supprime ici, pas plus loin — meme si un controle posterieur echouait, le
+# commit existe et garder le fichier ferait rejouer un commit vide. Il n'est
+# jamais supprime en dry-run (sortie plus haut) ni sur echec (`die` sort avant
+# cette ligne) : un appel refuse peut etre rejoue avec le meme message. `rm -f`
+# est best effort : un echec est signale sur stderr sans changer le code de
+# sortie, le commit etant fait. Garde, fail closed : aucune suppression si le
+# chemin donne ou resolu tombe dans le depot, si bien qu'un lien symbolique
+# pose dans le depot et pointant dehors est conserve (on juge l'entree —
+# parent resolu + nom — et pas seulement la cible), et aucune suppression si
+# la canonicalisation echoue.
+msg_keep=0
+case "$MESSAGE_FILE" in
+  "$REPO_REAL"|"$REPO_REAL"/*) msg_keep=1 ;;
+  /*) ;;
+  *)
+    case "$PWD/$MESSAGE_FILE" in
+      "$REPO_REAL"|"$REPO_REAL"/*) msg_keep=1 ;;
+    esac
+    ;;
+esac
+msg_dir_real="$(realpath -m -- "$(dirname -- "$MESSAGE_FILE")" 2>/dev/null)" || msg_dir_real=""
+msg_real="$(realpath -m -- "$MESSAGE_FILE" 2>/dev/null)" || msg_real=""
+if [ -z "$msg_dir_real" ] || [ -z "$msg_real" ]; then
+  msg_keep=2
+else
+  case "$msg_dir_real/$(basename -- "$MESSAGE_FILE")" in
+    "$REPO_REAL"|"$REPO_REAL"/*) msg_keep=1 ;;
+  esac
+  case "$msg_real" in
+    "$REPO_REAL"|"$REPO_REAL"/*) msg_keep=1 ;;
+  esac
+fi
+case "$msg_keep" in
+  1)
+    printf '[memory-writer] avertissement : fichier de message dans le depot, conserve: %s\n' "$MESSAGE_FILE" >&2
+    ;;
+  2)
+    printf '[memory-writer] avertissement : chemin de message non resolu, fichier conserve: %s\n' "$MESSAGE_FILE" >&2
+    ;;
+  *)
+    if ! rm -f -- "$MESSAGE_FILE" 2>/dev/null; then
+      printf '[memory-writer] avertissement : fichier de message non supprime: %s\n' "$MESSAGE_FILE" >&2
+    fi
+    ;;
+esac
 printf '%s\n' "$commit_out"
 sha="$("${GIT_SAFE[@]}" rev-parse HEAD)" || die "SHA introuvable apres commit"
 

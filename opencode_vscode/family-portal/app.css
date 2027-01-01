@@ -3402,3 +3402,26 @@ td {
     animation: none !important;
   }
 }
+
+/* Bouton « Arrêter » du tour en cours (ADR-0104) : masque par defaut, affiche
+   par app.js seulement quand l'atelier travaille dans le fil (`busy`). Cible
+   tactile 44 px, memes couleurs que `button.danger` (--on-danger sur
+   --danger-bg : 6,47:1 ; survol 5,91:1 en clair, 7,58:1 en sombre). */
+.stop-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0.5rem 0.7rem;
+  border-radius: 12px;
+  background: var(--danger-bg);
+  color: var(--on-danger);
+  font-size: var(--fs-body);
+}
+
+.stop-btn:hover:not(:disabled) {
+  background: var(--error);
+  color: var(--error-soft);
+}

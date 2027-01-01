@@ -107,7 +107,12 @@ async function startFakeOpencode() {
     waitDelayMs: 0,
     waitGate: null,
     waitHandler: null,
+    trackWaitAbort: false,
+    waitAborted: false,
+    trackPromptAbort: false,
+    promptAborted: false,
     promptHandler: null,
+    interruptHandler: null,
     sessionInfo: null,
     messageData: null,
     messageHandler: null,
@@ -174,6 +179,16 @@ async function startFakeOpencode() {
     }
     const promptMatch = url.pathname.match(/^\/api\/session\/([^/]+)\/prompt$/);
     if (req.method === 'POST' && promptMatch) {
+      // Arret pendant l'envoi (ADR-0104) : le portail annule le POST /prompt
+      // en vol par le signal du tour ; la connexion se ferme sans reponse.
+      if (fake.trackPromptAbort) {
+        res.on('close', () => {
+          if (!res.writableEnded) fake.promptAborted = true;
+        });
+        req.on('aborted', () => {
+          fake.promptAborted = true;
+        });
+      }
       if (fake.promptHandler) {
         const outcome = await fake.promptHandler(promptMatch[1], record, fake);
         if (outcome) {
@@ -187,6 +202,16 @@ async function startFakeOpencode() {
     }
     const waitMatch = url.pathname.match(/^\/api\/experimental\/session\/([^/]+)\/wait$/);
     if (req.method === 'POST' && waitMatch) {
+      // Arret d'un tour (ADR-0104) : le portail relache le long-poll en
+      // abandonnant la requete ; la connexion se ferme avant toute reponse.
+      if (fake.trackWaitAbort) {
+        res.on('close', () => {
+          if (!res.writableEnded) fake.waitAborted = true;
+        });
+        req.on('aborted', () => {
+          fake.waitAborted = true;
+        });
+      }
       if (fake.waitGate) await fake.waitGate;
       if (fake.waitHandler) {
         const outcome = await fake.waitHandler(waitMatch[1], record, fake);
@@ -203,6 +228,21 @@ async function startFakeOpencode() {
       return;
     }
     const messageMatch = url.pathname.match(/^\/api\/session\/([^/]+)\/message$/);
+    // Arret d'un tour (ADR-0104) : la seule route du serveur OpenCode 2.7.0 est
+    // POST /api/session/<id>/interrupt (aucune route /abort).
+    const interruptMatch = url.pathname.match(/^\/api\/session\/([^/]+)\/interrupt$/);
+    if (req.method === 'POST' && interruptMatch) {
+      if (fake.interruptHandler) {
+        const outcome = await fake.interruptHandler(interruptMatch[1], record, fake);
+        if (outcome) {
+          if (outcome.delay) await new Promise((r) => setTimeout(r, outcome.delay));
+          send(outcome.status ?? 200, outcome.body ?? {});
+          return;
+        }
+      }
+      send(200, { data: { interrupted: true } });
+      return;
+    }
     if (req.method === 'GET' && messageMatch) {
       if (fake.messageGate) await fake.messageGate;
       if (fake.messageDelayMs > 0) {
@@ -807,6 +847,16 @@ async function renameThread(client, threadId, title, opts = {}) {
   const csrf = opts.csrf === undefined ? await pageCsrf(client) : opts.csrf;
   return client.post(`/api/me/threads/${encodeURIComponent(threadId)}/rename`, {
     json: opts.json ?? { title },
+    csrf: csrf === null ? '' : csrf,
+    origin: opts.origin,
+    headers: opts.headers,
+  });
+}
+
+async function stopThread(client, threadId, opts = {}) {
+  const csrf = opts.csrf === undefined ? await pageCsrf(client) : opts.csrf;
+  return client.post(`/api/me/threads/${encodeURIComponent(threadId)}/stop`, {
+    json: opts.json ?? {},
     csrf: csrf === null ? '' : csrf,
     origin: opts.origin,
     headers: opts.headers,
@@ -4001,20 +4051,20 @@ test('discussions : creer, lister, envoyer, supprimer, plafond et CSRF/Origin', 
     assert.ok(!Number.isNaN(Date.parse(hiddenUnit[0].hiddenAt)), 'hiddenAt ISO');
     assert.ok(!readAccounts(harness).accounts.lea.threads.some((t) => t.id === thread.id));
 
-    // Plafond de 20 fils par compte ; la suppression libere une place.
+    // Plafond de 40 fils par compte (ADR-0105) ; la suppression libere une place.
     const createdIds = [];
-    for (let i = 0; i < 20; i += 1) {
+    for (let i = 0; i < 40; i += 1) {
       const res = await createThread(lea);
       assert.equal(res.status, 201, `creation fil ${i + 1}`);
       createdIds.push(res.data.thread.id);
     }
-    assert.equal((await lea.get('/api/me/threads')).data.threads.length, 20);
+    assert.equal((await lea.get('/api/me/threads')).data.threads.length, 40);
     const beforeCap = harness.fake.requests.filter(
       (r) => r.method === 'POST' && r.path === '/api/session',
     ).length;
     const overCap = await createThread(lea);
     assert.equal(overCap.status, 409);
-    assert.match(overCap.data.error, /Limite de 20 discussions/);
+    assert.match(overCap.data.error, /Limite de 40 discussions/);
     assert.equal(
       harness.fake.requests.filter((r) => r.method === 'POST' && r.path === '/api/session').length,
       beforeCap,
@@ -4026,7 +4076,7 @@ test('discussions : creer, lister, envoyer, supprimer, plafond et CSRF/Origin', 
       'fil masque libere une place visible',
     );
     assert.equal((await createThread(lea)).status, 201);
-    assert.equal((await lea.get('/api/me/threads')).data.threads.length, 20);
+    assert.equal((await lea.get('/api/me/threads')).data.threads.length, 40);
   } finally {
     await harness.close();
   }
@@ -14620,7 +14670,7 @@ test('discussions 0.21.0 : POST /api/me/threads/delete (401/403/400/405, lot mix
     assert.equal((await lea.get('/api/me/threads')).data.threads.length, 2);
 
     // Corps invalides : 400 sans aucune suppression.
-    const tooMany = Array.from({ length: 21 }, (_, i) => `threadid${String(i).padStart(4, '0')}`);
+    const tooMany = Array.from({ length: 41 }, (_, i) => `threadid${String(i).padStart(4, '0')}`);
     const invalidBodies = [
       { json: {} },
       { json: { ids: 'abcdefgh' } },
@@ -14718,22 +14768,22 @@ test('discussions 0.21.0 : POST /api/me/threads/delete (401/403/400/405, lot mix
     assert.ok(hiddenSingle, 'fil unitaire masque');
     assert.equal(typeof hiddenSingle.opencodeSessionId, 'string');
 
-    // Plafond : 20 fils visibles, lot de 20 accepte, 21 refuse en 400.
-    const ids20 = [];
-    for (let i = 0; i < 20; i += 1) {
+    // Plafond : 40 fils visibles, lot de 40 accepte, 41 refuse en 400.
+    const ids40 = [];
+    for (let i = 0; i < 40; i += 1) {
       const res = await createThread(lea);
       assert.equal(res.status, 201, `creation lot ${i + 1}`);
-      ids20.push(res.data.thread.id);
+      ids40.push(res.data.thread.id);
     }
-    assert.equal((await lea.get('/api/me/threads')).data.threads.length, 20);
-    const all20 = await deleteThreadsBatch(lea, ids20);
-    assert.equal(all20.status, 200);
-    assert.equal(all20.data.deleted.length, 20);
-    assert.deepEqual(all20.data.errors, []);
+    assert.equal((await lea.get('/api/me/threads')).data.threads.length, 40);
+    const all40 = await deleteThreadsBatch(lea, ids40);
+    assert.equal(all40.status, 200);
+    assert.equal(all40.data.deleted.length, 40);
+    assert.deepEqual(all40.data.errors, []);
     assert.deepEqual((await lea.get('/api/me/threads')).data.threads, []);
     assert.deepEqual(readAccounts(harness).accounts.lea.threads, []);
     const hiddenAll = readAccounts(harness).accounts.lea.hiddenThreads;
-    for (const id of ids20) assert.ok(hiddenAll.some((t) => t.id === id), `masque ${id}`);
+    for (const id of ids40) assert.ok(hiddenAll.some((t) => t.id === id), `masque ${id}`);
     // Les sessions OpenCode ne sont jamais supprimees par le masquage.
     assert.equal(
       harness.fake.requests.filter(
@@ -21164,4 +21214,1238 @@ test('design-ui 0.32.0 (statique) : jetons --fs-*, aucune taille litterale < 16p
     ),
     'text-wrap: pretty sur les paragraphes',
   );
+});
+
+// ---------------------------------------------------------------------------
+// 42. Arret d'un tour de l'atelier (0.36.0, ADR-0104)
+// ---------------------------------------------------------------------------
+
+test('arret 0.36.0 : POST /api/me/threads/<id>/stop — 401, 403 CSRF/Origine, 404 hors proprietaire, 405', async () => {
+  const harness = await startPortal();
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    assert.equal((await adminCreateMember(admin, 'tom', MEMBER_PASSWORD, 'Tom')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const tom = makeClient(harness.baseUrl);
+    await loginAndEnroll(tom, 'tom', MEMBER_PASSWORD, harness.clock.time);
+
+    const thread = (await createThread(lea)).data.thread;
+    const csrfLea = await pageCsrf(lea);
+    const stopPath = `/api/me/threads/${encodeURIComponent(thread.id)}/stop`;
+
+    // Non authentifie : 401, avant toute lecture du corps.
+    const anon = makeClient(harness.baseUrl);
+    const unauthenticated = await anon.post(stopPath, { json: {}, csrf: csrfLea });
+    assert.equal(unauthenticated.status, 401);
+
+    // Sans jeton CSRF (ni en-tete ni corps) : 403.
+    const noCsrf = await lea.post(stopPath, { json: {}, csrf: '' });
+    assert.equal(noCsrf.status, 403);
+    assert.match(noCsrf.data.error, /CSRF/);
+    assert.equal((await stopThread(lea, thread.id, { csrf: 'mauvais-jeton' })).status, 403);
+
+    // Origine etrangere : 403.
+    assert.equal(
+      (await stopThread(lea, thread.id, { origin: 'https://exemple.invalid' })).status,
+      403,
+    );
+
+    // Fil d'un autre compte : 404 (findThreadById ne cherche que ses fils) et
+    // aucune interruption n'est envoyee a OpenCode.
+    const otherOwned = await stopThread(tom, thread.id);
+    assert.equal(otherOwned.status, 404);
+    assert.ok(
+      !harness.fake.requests.some((r) => String(r.path).endsWith('/interrupt')),
+      'aucune interruption pour le fil d un autre compte',
+    );
+
+    // Methode autre que POST : 405.
+    assert.equal((await lea.get(stopPath)).status, 405);
+
+    // Rien ne tourne : 200 idempotent, stopped=false, aucune interruption.
+    const idle = await stopThread(lea, thread.id, { csrf: csrfLea });
+    assert.equal(idle.status, 200);
+    assert.equal(idle.data.stopped, false);
+    assert.ok(
+      !harness.fake.requests.some((r) => String(r.path).endsWith('/interrupt')),
+      'aucune interruption quand rien ne tourne',
+    );
+
+    // Le fil reste intact : un message part normalement.
+    assert.equal((await sendThreadMessage(lea, thread.id, 'Bonjour')).status, 202);
+    const state = await waitForThreadState(lea, thread.id, (s) => !s.busy && !s.accountBusy, 5000);
+    assert.equal(state.busy, false);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('arret 0.36.0 (statique) : bouton Arreter dans le compositeur, cible 44 px, contraste AA et cablage app.js', () => {
+  const portalSource = fs.readFileSync(
+    path.join(PORTAL_STATIC_DIR, '..', 'family-portal.mjs'),
+    'utf8',
+  );
+  const appSource = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'app.js'), 'utf8');
+  const cssText = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'app.css'), 'utf8');
+
+  // 1. Markup servi par le portail : bouton du compositeur, type=button (ne
+  // soumet pas le formulaire), masque par defaut, libelle accessible.
+  assert.ok(
+    portalSource.includes(
+      '<button type="button" id="stop-turn" class="stop-btn" aria-label="Arrêter la réponse de l\'atelier" hidden>Arrêter</button>',
+    ),
+    'bouton Arreter dans le compositeur (/app)',
+  );
+  const composerStart = portalSource.indexOf('<form id="chat-form"');
+  const stopIndex = portalSource.indexOf('id="stop-turn"');
+  const sendIndex = portalSource.indexOf('class="send-btn"', composerStart);
+  assert.ok(composerStart > 0 && stopIndex > composerStart, 'bouton dans le formulaire du compositeur');
+  assert.ok(stopIndex < sendIndex, 'bouton avant le bouton Envoyer');
+  assert.ok(
+    !/<script(?![^>]*\bsrc=)[^>]*>/i.test(portalSource.slice(composerStart, stopIndex)),
+    'aucun script inline autour du bouton',
+  );
+
+  // 2. app.js : element recupere, visibilite liee au seul etat `busy`, appel
+  // de la route /stop avec le jeton CSRF, aucun innerHTML.
+  assert.ok(appSource.includes("var stopBtn = document.getElementById('stop-turn');"));
+  assert.ok(
+    appSource.includes('if (stopBtn) stopBtn.hidden = lastBusy !== true;'),
+    'visible seulement quand l atelier travaille (busy)',
+  );
+  assert.ok(appSource.includes("+ '/stop',"), 'route /stop appelee');
+  assert.ok(appSource.includes("'X-CSRF-Token': csrf"), 'jeton CSRF joint');
+  assert.ok(appSource.includes("showToast('Atelier arrêté.', 'success')"));
+  assert.ok(!appSource.includes('innerHTML'), 'aucun innerHTML dans app.js');
+
+  // 3. CSS : cible tactile 44 px, jetons de danger, aucune couleur litterale
+  // dans la regle, contraste AA dans les themes clair et sombre.
+  const block = /\.stop-btn\s*\{([^}]*)\}/.exec(cssText);
+  assert.ok(block, 'regle .stop-btn presente');
+  assert.match(block[1], /min-height:\s*44px/);
+  assert.match(block[1], /min-width:\s*44px/);
+  assert.match(block[1], /background:\s*var\(--danger-bg\)/);
+  assert.match(block[1], /color:\s*var\(--on-danger\)/);
+  assert.match(block[1], /font-size:\s*var\(--fs-body\)/);
+  assert.ok(!/#[0-9a-f]{3,6}/i.test(block[1]), 'aucune couleur litterale dans .stop-btn');
+  const rules = parseRootVars(cssText);
+  for (const [label, selectors] of [
+    ['clair', [':root']],
+    ['sombre', [':root', ':root[data-theme="dark"]']],
+  ]) {
+    const vars = resolveVars(rules, selectors);
+    const ratio = contrastRatio(vars['--on-danger'], vars['--danger-bg']);
+    assert.ok(ratio >= 4.5, `${label}: on-danger sur danger-bg = ${ratio.toFixed(2)} (< 4.5)`);
+  }
+  // Le mouvement reduit neutralise deja toutes les transitions et animations.
+  const reduceBlock = cssText.slice(cssText.indexOf('@media (prefers-reduced-motion: reduce)'));
+  assert.ok(/transition-duration\s*:\s*0\.01ms\s*!important/.test(reduceBlock));
+});
+
+test('arret 0.36.0 : un tour actif est interrompu, le long-poll est relache, le fil revient au repos', async () => {
+  const harness = await startPortal();
+  let releaseWait = null;
+  try {
+    const admin = makeClient(harness.baseUrl);
+    await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+    assert.equal((await adminCreateMember(admin, 'lea', MEMBER_PASSWORD, 'Lea')).status, 303);
+    const lea = makeClient(harness.baseUrl);
+    await loginAndEnroll(lea, 'lea', MEMBER_PASSWORD, harness.clock.time);
+    const thread = (await createThread(lea)).data.thread;
+
+    // Historique OpenCode du tour : la question seule, aucune reponse.
+    harness.fake.messageData = [
+      { type: 'user', id: 'u1', content: [{ type: 'text', text: 'Question longue' }] },
+    ];
+
+    // Long-poll /wait retenu par le faux serveur : le tour reste ouvert.
+    harness.fake.waitGate = new Promise((resolve) => {
+      releaseWait = resolve;
+    });
+    harness.fake.trackWaitAbort = true;
+    assert.equal((await sendThreadMessage(lea, thread.id, 'Question longue')).status, 202);
+    const running = await waitForThreadState(lea, thread.id, (s) => s.busy === true, 4000);
+    assert.equal(running.busy, true);
+    const sessionId = readAccounts(harness).accounts.lea.threads.find(
+      (t) => t.id === thread.id,
+    ).opencodeSessionId;
+    assert.equal(typeof sessionId, 'string');
+
+    // Arret : repond sans attendre la fin du long-poll retenu.
+    let guardTimer;
+    const settled = await Promise.race([
+      stopThread(lea, thread.id).then((res) => ({ res })),
+      new Promise((resolve) => {
+        guardTimer = setTimeout(() => resolve({ timeout: true }), 2000);
+      }),
+    ]);
+    clearTimeout(guardTimer);
+    assert.ok(!settled.timeout, 'POST /stop ne doit pas attendre le long-poll');
+    assert.equal(settled.res.status, 200);
+    assert.equal(settled.res.data.stopped, true);
+    assert.equal(settled.res.data.interrupted, true);
+
+    // OpenCode est interrompu sur la seule route connue du serveur 2.7.0 : la
+    // route du portail, puis l'interruption idempotente du chemin « arrete »
+    // (aucune autre route, jamais /abort).
+    const interrupts = harness.fake.requests.filter(
+      (r) => r.method === 'POST' && r.path === `/api/session/${sessionId}/interrupt`,
+    );
+    assert.ok(interrupts.length >= 1, 'interruption OpenCode envoyee');
+    assert.ok(
+      !harness.fake.requests.some((r) => /\/abort$/.test(String(r.path))),
+      'aucune route /abort appelee',
+    );
+
+    // Le long-poll /wait est relache cote portail : la requete est abandonnee.
+    await waitForCondition(() => harness.fake.waitAborted === true, 2000);
+
+    // Fil au repos : plus occupe, aucune reprise, aucun message fantome.
+    const after = await getThreadState(lea, thread.id);
+    assert.equal(after.status, 200);
+    assert.equal(after.data.busy, false);
+    assert.equal(after.data.accountBusy, false);
+    assert.equal(after.data.recovering, false);
+    assert.equal(after.data.lastError, null, 'aucun avertissement sans reponse');
+    assert.equal(after.data.draft, null);
+    assert.deepEqual(
+      after.data.messages.map((m) => ({ role: m.role, text: m.text })),
+      [{ role: 'user', text: 'Question longue' }],
+      'historique : la question, aucune reponse fantome',
+    );
+    const state = await lea.get('/api/me/state');
+    assert.equal(state.status, 200);
+    assert.equal(state.data.busy, false);
+    assert.equal(state.data.accountBusy, false);
+
+    // Journal : evenement thread_stop, aucun identifiant de session OpenCode.
+    const log = readLog(harness);
+    assert.ok(log.includes('"event":"thread_stop"'));
+    assert.ok(!log.includes(sessionId), 'aucun identifiant OpenCode journalise');
+
+    // Le compte est libre : un message suivant repart (pas de 409).
+    releaseWait();
+    releaseWait = null;
+    harness.fake.waitGate = null;
+    assert.equal((await sendThreadMessage(lea, thread.id, 'Question suivante')).status, 202);
+    const next = await waitForThreadState(lea, thread.id, (s) => !s.busy && !s.accountBusy, 5000);
+    assert.equal(next.busy, false);
+  } finally {
+    if (releaseWait) releaseWait();
+    await harness.close();
+  }
+});
+
+// Prepare un compte membre `lea` avec un fil et une session OpenCode : renvoie
+// le client et le fil.
+async function stopFixture(harness, username = 'lea') {
+  const admin = makeClient(harness.baseUrl);
+  await loginAndEnroll(admin, 'admin', ADMIN_PASSWORD, harness.clock.time);
+  assert.equal((await adminCreateMember(admin, username, MEMBER_PASSWORD, 'Lea')).status, 303);
+  const member = makeClient(harness.baseUrl);
+  await loginAndEnroll(member, username, MEMBER_PASSWORD, harness.clock.time);
+  const thread = (await createThread(member)).data.thread;
+  return { admin, member, thread };
+}
+
+test('arret 0.36.0 : arret pendant l envoi du /prompt — requete annulee, fil au repos', async () => {
+  const harness = await startPortal();
+  try {
+    const { member, thread } = await stopFixture(harness);
+    harness.fake.messageData = [
+      { type: 'user', id: 'u1', content: [{ type: 'text', text: 'Question' }] },
+    ];
+    // POST /prompt retenu : l'arret tombe pendant l'envoi.
+    harness.fake.trackPromptAbort = true;
+    harness.fake.promptHandler = async () => ({ delay: 600, body: { data: {} } });
+    assert.equal((await sendThreadMessage(member, thread.id, 'Question')).status, 202);
+    await waitForThreadState(member, thread.id, (s) => s.busy === true, 4000);
+
+    const stopped = await stopThread(member, thread.id);
+    assert.equal(stopped.status, 200);
+    assert.equal(stopped.data.stopped, true);
+
+    // Le /prompt en vol porte le signal du tour : la requete est abandonnee,
+    // aucun /wait n'est ouvert et l'agent n'est jamais attendu.
+    await waitForCondition(() => harness.fake.promptAborted === true, 2000);
+    assert.ok(
+      !harness.fake.requests.some((r) => String(r.path).endsWith('/wait')),
+      'aucun long-poll /wait ouvert apres un /prompt annule',
+    );
+    const after = await getThreadState(member, thread.id);
+    assert.equal(after.status, 200);
+    assert.equal(after.data.busy, false);
+    assert.equal(after.data.recovering, false);
+    assert.equal(after.data.lastError, null, 'aucun avertissement sans reponse');
+    assert.deepEqual(
+      after.data.messages.map((m) => ({ role: m.role, text: m.text })),
+      [{ role: 'user', text: 'Question' }],
+    );
+
+    // Le compte est libre des la reponse d'arret.
+    harness.fake.promptHandler = null;
+    assert.equal((await sendThreadMessage(member, thread.id, 'Question suivante')).status, 202);
+    const next = await waitForThreadState(member, thread.id, (s) => !s.busy && !s.accountBusy, 5000);
+    assert.equal(next.busy, false);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('arret 0.36.0 : arret juste apres un /wait 200 (lecture des messages en cours) — aucun NO_REPLY_WARNING', async () => {
+  const harness = await startPortal();
+  let releaseMessage = null;
+  try {
+    const { member, thread } = await stopFixture(harness);
+    harness.fake.messageData = [
+      { type: 'user', id: 'u1', content: [{ type: 'text', text: 'Question' }] },
+    ];
+    // Seule la lecture de fin de tour (limit=50) est retenue : le /wait a deja
+    // abouti en 200, l'arret tombe donc dans le chemin nominal.
+    const messageGate = new Promise((resolve) => {
+      releaseMessage = resolve;
+    });
+    harness.fake.messageHandler = async (sessionId, record) => {
+      if (!/limit=50/.test(String(record.search || ''))) return null;
+      await messageGate;
+      return null;
+    };
+    assert.equal((await sendThreadMessage(member, thread.id, 'Question')).status, 202);
+    await waitForThreadState(member, thread.id, (s) => s.busy === true, 4000);
+    await waitForCondition(
+      () =>
+        harness.fake.requests.some(
+          (r) => String(r.path).endsWith('/wait') && r.method === 'POST',
+        ),
+      2000,
+    );
+
+    const stopped = await stopThread(member, thread.id);
+    assert.equal(stopped.status, 200);
+    assert.equal(stopped.data.stopped, true);
+
+    // La lecture retenue se termine : le chemin nominal reprend avec un tour
+    // marque arrete et ne doit pas poser NO_REPLY_WARNING.
+    releaseMessage();
+    releaseMessage = null;
+    await waitForCondition(
+      () =>
+        harness.fake.requests.filter(
+          (r) =>
+            String(r.path).endsWith('/message') && /limit=50/.test(String(r.search || '')),
+        ).length >= 2,
+      3000,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const after = await getThreadState(member, thread.id);
+    assert.equal(after.status, 200);
+    assert.equal(after.data.lastError, null, 'aucun NO_REPLY_WARNING apres un arret');
+    assert.equal(after.data.busy, false);
+    assert.equal(after.data.recovering, false);
+    assert.deepEqual(
+      after.data.messages.map((m) => ({ role: m.role, text: m.text })),
+      [{ role: 'user', text: 'Question' }],
+    );
+  } finally {
+    if (releaseMessage) releaseMessage();
+    await harness.close();
+  }
+});
+
+test('arret 0.36.0 : /interrupt en erreur puis en delai — best effort, fil et compte liberes', async () => {
+  // 1) Le serveur OpenCode refuse l'interruption (HTTP 500).
+  const harness = await startPortal();
+  let releaseWaitA = null;
+  try {
+    const { member, thread } = await stopFixture(harness);
+    harness.fake.interruptHandler = async () => ({ status: 500, body: { error: 'boom' } });
+    harness.fake.waitGate = new Promise((resolve) => {
+      releaseWaitA = resolve;
+    });
+    assert.equal((await sendThreadMessage(member, thread.id, 'Question')).status, 202);
+    await waitForThreadState(member, thread.id, (s) => s.busy === true, 4000);
+    const stopped = await stopThread(member, thread.id);
+    assert.equal(stopped.status, 200);
+    assert.equal(stopped.data.stopped, true);
+    assert.equal(stopped.data.interrupted, false, 'echec d interruption : interrupted=false');
+    const after = await getThreadState(member, thread.id);
+    assert.equal(after.data.busy, false);
+    assert.equal(after.data.recovering, false);
+    assert.equal(after.data.lastError, null);
+    assert.ok(readLog(harness).includes('"event":"thread_stop"'), 'arret journalise');
+    releaseWaitA();
+    releaseWaitA = null;
+    harness.fake.waitGate = null;
+  } finally {
+    if (releaseWaitA) releaseWaitA();
+    await harness.close();
+  }
+
+  // 2) L'interruption pend : la reponse d'arret reste bornee par stopTimeoutMs.
+  const slow = await startPortal({ portal: { stopTimeoutMs: 300 } });
+  let releaseInterrupt = null;
+  let releaseWaitB = null;
+  try {
+    const { member, thread } = await stopFixture(slow);
+    const interruptGate = new Promise((resolve) => {
+      releaseInterrupt = resolve;
+    });
+    slow.fake.interruptHandler = async () => {
+      await interruptGate;
+      return { body: { data: { interrupted: true } } };
+    };
+    slow.fake.waitGate = new Promise((resolve) => {
+      releaseWaitB = resolve;
+    });
+    assert.equal((await sendThreadMessage(member, thread.id, 'Question')).status, 202);
+    await waitForThreadState(member, thread.id, (s) => s.busy === true, 4000);
+    const started = Date.now();
+    const stopped = await stopThread(member, thread.id);
+    const elapsed = Date.now() - started;
+    assert.equal(stopped.status, 200);
+    assert.equal(stopped.data.stopped, true);
+    assert.equal(
+      stopped.data.interrupted,
+      false,
+      'interruption non confirmee dans le delai : interrupted=false',
+    );
+    // Borne serree : stopTimeoutMs (300 ms) plus une marge courte de charge
+    // machine. La reponse a bien attendu l'interruption (>= 270 ms) et s'est
+    // arretee a sa borne (< 550 ms), loin du delai par defaut de 5 s.
+    const interruptsSlow = slow.fake.requests.filter(
+      (r) => r.method === 'POST' && String(r.path).endsWith('/interrupt'),
+    );
+    assert.ok(interruptsSlow.length >= 1, 'appel /interrupt ouvert avant la borne');
+    assert.ok(
+      elapsed >= 270 && elapsed < 550,
+      `reponse d'arret bornee par stopTimeoutMs=300 (${elapsed} ms)`,
+    );
+    const after = await getThreadState(member, thread.id);
+    assert.equal(after.data.busy, false);
+    assert.equal(after.data.lastError, null);
+    releaseInterrupt();
+    releaseInterrupt = null;
+    releaseWaitB();
+    releaseWaitB = null;
+    slow.fake.waitGate = null;
+  } finally {
+    if (releaseInterrupt) releaseInterrupt();
+    if (releaseWaitB) releaseWaitB();
+    await slow.close();
+  }
+});
+
+test('arret 0.36.0 : compte libere avant la fin de /interrupt ; le fil est verrouille le temps de l interruption', async () => {
+  const harness = await startPortal();
+  let releaseWait = null;
+  let releaseInterrupt = null;
+  try {
+    const { member, thread } = await stopFixture(harness);
+    const other = (await createThread(member)).data.thread;
+    harness.fake.messageData = [
+      { type: 'user', id: 'u1', content: [{ type: 'text', text: 'Question longue' }] },
+    ];
+    harness.fake.waitGate = new Promise((resolve) => {
+      releaseWait = resolve;
+    });
+    const interruptGate = new Promise((resolve) => {
+      releaseInterrupt = resolve;
+    });
+    harness.fake.interruptHandler = async () => {
+      await interruptGate;
+      return { body: { data: { interrupted: true } } };
+    };
+    assert.equal((await sendThreadMessage(member, thread.id, 'Question longue')).status, 202);
+    await waitForThreadState(member, thread.id, (s) => s.busy === true, 4000);
+
+    // L'arret est envoye, mais /interrupt pend encore.
+    const stopPromise = stopThread(member, thread.id);
+    const freed = await waitForThreadState(
+      member,
+      thread.id,
+      (s) => s.busy === false && s.accountBusy === false,
+      2000,
+    );
+    assert.equal(freed.busy, false, 'compte libere sans attendre /interrupt');
+    assert.equal(freed.lastError, null);
+
+    // Le fil arrete est verrouille pendant l'interruption : son /prompt
+    // partirait se faire tuer par elle (elle porte sur la session, pas sur le
+    // tour). 409 explicite, distinct du « travaille encore ».
+    const blocked = await sendThreadMessage(member, thread.id, 'Question suivante');
+    assert.equal(blocked.status, 409);
+    assert.match(String(blocked.data.error), /arrêt .* en cours/i);
+
+    // Un autre fil du meme compte reste libre : 202.
+    releaseWait();
+    releaseWait = null;
+    harness.fake.waitGate = null;
+    assert.equal((await sendThreadMessage(member, other.id, 'Autre fil')).status, 202);
+    await waitForThreadState(member, other.id, (s) => !s.busy && !s.accountBusy, 5000);
+
+    // L'interruption se termine : la reponse d'arret arrive, le fil se libere.
+    releaseInterrupt();
+    releaseInterrupt = null;
+    const stopped = await stopPromise;
+    assert.equal(stopped.status, 200);
+    assert.equal(stopped.data.stopped, true);
+    assert.equal(stopped.data.interrupted, true);
+    assert.equal((await sendThreadMessage(member, thread.id, 'Question suivante')).status, 202);
+    await waitForThreadState(member, thread.id, (s) => !s.busy && !s.accountBusy, 5000);
+  } finally {
+    if (releaseWait) releaseWait();
+    if (releaseInterrupt) releaseInterrupt();
+    await harness.close();
+  }
+});
+
+test('arret 0.36.0 : un demarrage de tour rate pendant le reglement d un tour arrete ne le coupe pas', async () => {
+  const harness = await startPortal();
+  let releaseA = null;
+  const originalRenameSync = fs.renameSync;
+  let failAccountsWrite = false;
+  fs.renameSync = function (src, dst) {
+    if (failAccountsWrite && String(dst).endsWith('accounts.json')) {
+      failAccountsWrite = false;
+      throw new Error('disque plein');
+    }
+    return originalRenameSync.call(fs, src, dst);
+  };
+  try {
+    const { member, thread } = await stopFixture(harness);
+    const stored = readAccounts(harness).accounts.lea.threads;
+    const sessionA = stored.find((t) => t.id === thread.id).opencodeSessionId;
+    assert.equal(typeof sessionA, 'string');
+    // Seule la premiere lecture de fin de tour du fil A est retenue.
+    const gateA = new Promise((resolve) => {
+      releaseA = resolve;
+    });
+    let readsA = 0;
+    harness.fake.messageHandler = async (sessionId, record) => {
+      if (!/limit=50/.test(String(record.search || ''))) return null;
+      if (sessionId !== sessionA) return null;
+      readsA += 1;
+      if (readsA === 1) await gateA;
+      return {
+        status: 200,
+        body: {
+          data: [{ type: 'user', id: 'a1', content: [{ type: 'text', text: 'Marqueur A' }] }],
+        },
+      };
+    };
+    assert.equal((await sendThreadMessage(member, thread.id, 'Question A')).status, 202);
+    await waitForThreadState(member, thread.id, (s) => s.busy === true, 4000);
+    await waitForCondition(() => readsA === 1, 2000);
+
+    const stopped = await stopThread(member, thread.id);
+    assert.equal(stopped.status, 200);
+    assert.equal(stopped.data.stopped, true);
+    const interruptsAfterStop = harness.fake.requests.filter(
+      (r) => r.method === 'POST' && r.path === `/api/session/${sessionA}/interrupt`,
+    ).length;
+
+    // Demarrage de tour qui echoue : `saveAccounts` jette, `startPromptInThread`
+    // restaure l'etat du fil — numero de tour compris.
+    failAccountsWrite = true;
+    const failedStart = await sendThreadMessage(member, thread.id, 'Question ratee');
+    assert.equal(failedStart.status, 500);
+    failAccountsWrite = false;
+
+    // La lecture de A se termine : son reglement doit aller au bout (l'echec de
+    // demarrage n'a pas invalide le numero de tour du fil).
+    releaseA();
+    releaseA = null;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const afterA = await getThreadState(member, thread.id);
+    assert.equal(afterA.status, 200);
+    assert.deepEqual(
+      afterA.data.messages.map((m) => m.text),
+      ['Marqueur A'],
+      'le texte relu du tour arrete est applique malgre le demarrage rate',
+    );
+    const interruptsAfter = harness.fake.requests.filter(
+      (r) => r.method === 'POST' && r.path === `/api/session/${sessionA}/interrupt`,
+    ).length;
+    assert.equal(
+      interruptsAfter,
+      interruptsAfterStop + 1,
+      'la seconde interruption du tour arrete est bien envoyee',
+    );
+  } finally {
+    fs.renameSync = originalRenameSync;
+    if (releaseA) releaseA();
+    await harness.close();
+  }
+});
+
+test('arret 0.36.0 : un tour B demarre et termine pendant le reglement de A ne redevient pas courant', async () => {
+  const harness = await startPortal();
+  let releaseA = null;
+  try {
+    const { member, thread } = await stopFixture(harness);
+    // Lecture 1 : lecture de fin de tour de A, retenue. Les suivantes portent
+    // l'historique reel du fil apres le tour B (question sans reponse).
+    const gateA = new Promise((resolve) => {
+      releaseA = resolve;
+    });
+    let reads = 0;
+    harness.fake.messageHandler = async (sessionId, record) => {
+      if (!/limit=50/.test(String(record.search || ''))) return null;
+      reads += 1;
+      if (reads === 1) {
+        await gateA;
+        return {
+          status: 200,
+          body: {
+            data: [{ type: 'user', id: 'a1', content: [{ type: 'text', text: 'Marqueur A' }] }],
+          },
+        };
+      }
+      return {
+        status: 200,
+        body: {
+          data: [{ type: 'user', id: 'b1', content: [{ type: 'text', text: 'Question B' }] }],
+        },
+      };
+    };
+    assert.equal((await sendThreadMessage(member, thread.id, 'Question A')).status, 202);
+    await waitForThreadState(member, thread.id, (s) => s.busy === true, 4000);
+    await waitForCondition(() => reads === 1, 2000);
+
+    const stopped = await stopThread(member, thread.id);
+    assert.equal(stopped.status, 200);
+    assert.equal(stopped.data.stopped, true);
+
+    // Tour B complet sur le meme fil pendant que A est encore dans sa lecture :
+    // il repart d'un tour neuf et se termine (sans reponse assistant).
+    assert.equal((await sendThreadMessage(member, thread.id, 'Question B')).status, 202);
+    const endedB = await waitForThreadState(
+      member,
+      thread.id,
+      (s) => !s.busy && !s.accountBusy,
+      5000,
+    );
+    assert.match(String(endedB.lastError), /sans répondre/);
+
+    // La lecture de A se termine : son reglement ne doit rien ecrire, B n'est
+    // plus le tour courant (identite monotone), meme s'il est deja termine.
+    releaseA();
+    releaseA = null;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const after = await getThreadState(member, thread.id);
+    assert.equal(after.status, 200);
+    assert.match(
+      String(after.data.lastError),
+      /sans répondre/,
+      'l avertissement du tour B survit au reglement du tour A',
+    );
+    assert.deepEqual(
+      after.data.messages.map((m) => m.text),
+      ['Question B'],
+      'le fil du tour B reste intact',
+    );
+  } finally {
+    if (releaseA) releaseA();
+    await harness.close();
+  }
+});
+
+test('arret 0.36.0 : arret apres la fin du tour — 200 stopped:false, reponse conservee', async () => {
+  const harness = await startPortal();
+  try {
+    const { member, thread } = await stopFixture(harness);
+    harness.fake.messageData = [
+      { type: 'assistant', id: 'a1', content: [{ type: 'text', text: 'Reponse complete' }] },
+      { type: 'user', id: 'u1', content: [{ type: 'text', text: 'Question' }] },
+    ];
+    assert.equal((await sendThreadMessage(member, thread.id, 'Question')).status, 202);
+    const idle = await waitForThreadState(
+      member,
+      thread.id,
+      (s) => !s.busy && !s.accountBusy,
+      5000,
+    );
+    assert.equal(idle.lastError, null);
+
+    // Le tour est termine : l'arret tardif est un no-op, la reponse reste.
+    const stopped = await stopThread(member, thread.id);
+    assert.equal(stopped.status, 200);
+    assert.equal(stopped.data.stopped, false);
+    assert.ok(
+      !harness.fake.requests.some((r) => String(r.path).endsWith('/interrupt')),
+      'aucune interruption envoyee pour un tour deja termine',
+    );
+    const after = await getThreadState(member, thread.id);
+    assert.equal(after.data.lastError, null);
+    assert.deepEqual(
+      after.data.messages.map((m) => ({ role: m.role, text: m.text })),
+      [
+        { role: 'user', text: 'Question' },
+        { role: 'assistant', text: 'Reponse complete' },
+      ],
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
+test('arret 0.36.0 : un tour demarre pendant l arret n est ni remis a zero ni ecrase', async () => {
+  const harness = await startPortal();
+  let releaseA = null;
+  let releaseB = null;
+  try {
+    const { member, thread } = await stopFixture(harness);
+    const gateA = new Promise((resolve) => {
+      releaseA = resolve;
+    });
+    const gateB = new Promise((resolve) => {
+      releaseB = resolve;
+    });
+    let reads = 0;
+    // La lecture de fin de tour du tour A est retenue ; celle du tour B aussi.
+    // Une eventuelle relecture du reglement de A (3e lecture) repondrait tout
+    // de suite « Marqueur A » : c'est ce que la garde d'identite doit empecher.
+    harness.fake.messageHandler = async (sessionId, record) => {
+      if (!/limit=50/.test(String(record.search || ''))) return null;
+      reads += 1;
+      if (reads === 1) {
+        await gateA;
+        return {
+          status: 200,
+          body: {
+            data: [{ type: 'user', id: 'a1', content: [{ type: 'text', text: 'Marqueur A' }] }],
+          },
+        };
+      }
+      if (reads === 2) {
+        await gateB;
+        return {
+          status: 200,
+          body: {
+            data: [{ type: 'user', id: 'b1', content: [{ type: 'text', text: 'Marqueur B' }] }],
+          },
+        };
+      }
+      return {
+        status: 200,
+        body: {
+          data: [{ type: 'user', id: 'a1', content: [{ type: 'text', text: 'Marqueur A' }] }],
+        },
+      };
+    };
+    assert.equal((await sendThreadMessage(member, thread.id, 'Question A')).status, 202);
+    await waitForThreadState(member, thread.id, (s) => s.busy === true, 4000);
+    // Le /wait de A a rendu 200 : le tour est dans sa lecture, retenue.
+    await waitForCondition(() => reads === 1, 2000);
+
+    const stopped = await stopThread(member, thread.id);
+    assert.equal(stopped.status, 200);
+    assert.equal(stopped.data.stopped, true);
+
+    // Tour B sur le meme fil, avant que le reglement de A ne reprenne.
+    assert.equal((await sendThreadMessage(member, thread.id, 'Question B')).status, 202);
+    await waitForThreadState(member, thread.id, (s) => s.busy === true, 4000);
+
+    // La lecture de A se termine : son reglement doit s'abstenir, B est courant.
+    releaseA();
+    releaseA = null;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const during = await getThreadState(member, thread.id);
+    assert.equal(during.status, 200);
+    assert.ok(
+      !during.data.messages.some((m) => m.text === 'Marqueur A'),
+      'l instantane du tour arrete n ecrase pas le fil du tour B',
+    );
+    assert.ok(
+      during.data.messages.some((m) => m.text === 'Question B'),
+      'le message du tour B est conserve',
+    );
+    assert.equal(during.data.busy, true, 'le tour B reste en cours, non remis a zero');
+
+    releaseB();
+    releaseB = null;
+    await waitForThreadState(member, thread.id, (s) => !s.busy && !s.accountBusy, 5000);
+  } finally {
+    if (releaseA) releaseA();
+    if (releaseB) releaseB();
+    await harness.close();
+  }
+});
+
+test('arret 0.36.0 : un message envoye juste apres la reponse d arret est accepte (la seconde interruption ne verrouille pas)', async () => {
+  const harness = await startPortal();
+  let releaseWait = null;
+  let releaseSecond = null;
+  try {
+    const { member, thread } = await stopFixture(harness);
+    harness.fake.messageData = [
+      { type: 'user', id: 'u1', content: [{ type: 'text', text: 'Question longue' }] },
+    ];
+    harness.fake.waitGate = new Promise((resolve) => {
+      releaseWait = resolve;
+    });
+    // La premiere interruption (route) repond tout de suite ; la seconde
+    // (reglement du tour arrete) reste en suspens.
+    const secondGate = new Promise((resolve) => {
+      releaseSecond = resolve;
+    });
+    let interrupts = 0;
+    harness.fake.interruptHandler = async () => {
+      interrupts += 1;
+      if (interrupts === 1) return { body: { data: { interrupted: true } } };
+      await secondGate;
+      return { body: { data: { interrupted: true } } };
+    };
+    assert.equal((await sendThreadMessage(member, thread.id, 'Question longue')).status, 202);
+    await waitForThreadState(member, thread.id, (s) => s.busy === true, 4000);
+    const started = Date.now();
+    const stopped = await stopThread(member, thread.id);
+    assert.equal(stopped.status, 200);
+    assert.equal(stopped.data.stopped, true);
+    assert.ok(Date.now() - started < 1000, 'la reponse d arret ne depend pas de la seconde interruption');
+
+    // La seconde interruption (reglement du tour arrete) est en vol et reste
+    // en suspens : le fil doit malgre tout rester utilisable.
+    await waitForCondition(() => interrupts >= 2, 2000);
+    releaseWait();
+    releaseWait = null;
+    harness.fake.waitGate = null;
+    assert.equal(
+      (await sendThreadMessage(member, thread.id, 'Question suivante')).status,
+      202,
+      'la seconde interruption ne verrouille pas le fil',
+    );
+    await waitForThreadState(member, thread.id, (s) => !s.busy && !s.accountBusy, 5000);
+    releaseSecond();
+    releaseSecond = null;
+  } finally {
+    if (releaseWait) releaseWait();
+    if (releaseSecond) releaseSecond();
+    await harness.close();
+  }
+});
+
+test('arret 0.36.0 : la route historique /api/me/messages respecte le verrou d arret', async () => {
+  const harness = await startPortal();
+  let releaseInterrupt = null;
+  let releaseWait = null;
+  try {
+    const { member, thread } = await stopFixture(harness);
+    harness.fake.messageData = [
+      { type: 'user', id: 'u1', content: [{ type: 'text', text: 'Question longue' }] },
+    ];
+    harness.fake.waitGate = new Promise((resolve) => {
+      releaseWait = resolve;
+    });
+    const interruptGate = new Promise((resolve) => {
+      releaseInterrupt = resolve;
+    });
+    harness.fake.interruptHandler = async () => {
+      await interruptGate;
+      return { body: { data: { interrupted: true } } };
+    };
+    assert.equal((await sendThreadMessage(member, thread.id, 'Question longue')).status, 202);
+    await waitForThreadState(member, thread.id, (s) => s.busy === true, 4000);
+
+    const stopPromise = stopThread(member, thread.id);
+    await waitForThreadState(
+      member,
+      thread.id,
+      (s) => s.busy === false && s.accountBusy === false,
+      2000,
+    );
+
+    // La route historique vise le fil le plus recent : c'est le fil arrete, et
+    // son verrou doit s'appliquer aussi par cette porte.
+    const legacy = await sendMessage(member, 'Question par la route historique');
+    assert.equal(legacy.status, 409);
+    assert.match(String(legacy.data.error), /arrêt .* en cours/i);
+    assert.ok(
+      !harness.fake.requests.some(
+        (r) =>
+          r.method === 'POST' &&
+          String(r.path).endsWith('/prompt') &&
+          r.body &&
+          r.body.text === 'Question par la route historique',
+      ),
+      'aucun /prompt envoye par la route historique pendant le verrou',
+    );
+
+    releaseWait();
+    releaseWait = null;
+    harness.fake.waitGate = null;
+    releaseInterrupt();
+    releaseInterrupt = null;
+    const stopped = await stopPromise;
+    assert.equal(stopped.status, 200);
+    assert.equal(stopped.data.stopped, true);
+
+    // Verrou leve : la route historique repart normalement.
+    const again = await sendMessage(member, 'Question apres le verrou');
+    assert.equal(again.status, 202);
+    await waitForThreadState(member, thread.id, (s) => !s.busy && !s.accountBusy, 5000);
+  } finally {
+    if (releaseWait) releaseWait();
+    if (releaseInterrupt) releaseInterrupt();
+    await harness.close();
+  }
+});
+
+test('arret 0.36.0 : un tour sur un autre fil pendant le reglement de A ne coupe pas celui-ci', async () => {
+  const harness = await startPortal();
+  let releaseA = null;
+  try {
+    const { member, thread } = await stopFixture(harness);
+    const other = (await createThread(member)).data.thread;
+    const stored = readAccounts(harness).accounts.lea.threads;
+    const sessionA = stored.find((t) => t.id === thread.id).opencodeSessionId;
+    const sessionB = stored.find((t) => t.id === other.id).opencodeSessionId;
+    assert.equal(typeof sessionA, 'string');
+    assert.equal(typeof sessionB, 'string');
+    // Seule la premiere lecture du fil A est retenue.
+    const gateA = new Promise((resolve) => {
+      releaseA = resolve;
+    });
+    let readsA = 0;
+    harness.fake.messageHandler = async (sessionId, record) => {
+      if (!/limit=50/.test(String(record.search || ''))) return null;
+      if (sessionId === sessionA) {
+        readsA += 1;
+        if (readsA === 1) await gateA;
+        return {
+          status: 200,
+          body: {
+            data: [{ type: 'user', id: 'a1', content: [{ type: 'text', text: 'Marqueur A' }] }],
+          },
+        };
+      }
+      return null;
+    };
+    assert.equal((await sendThreadMessage(member, thread.id, 'Question A')).status, 202);
+    await waitForThreadState(member, thread.id, (s) => s.busy === true, 4000);
+    await waitForCondition(() => readsA === 1, 2000);
+
+    const stopped = await stopThread(member, thread.id);
+    assert.equal(stopped.status, 200);
+    assert.equal(stopped.data.stopped, true);
+    const interruptsAfterStop = harness.fake.requests.filter(
+      (r) => r.method === 'POST' && r.path === `/api/session/${sessionA}/interrupt`,
+    ).length;
+
+    // Tour B sur un AUTRE fil du meme compte, pendant que A est en suspens.
+    assert.equal((await sendThreadMessage(member, other.id, 'Question B')).status, 202);
+    await waitForThreadState(member, other.id, (s) => !s.busy && !s.accountBusy, 5000);
+
+    // La lecture de A se termine : son reglement doit aller au bout.
+    releaseA();
+    releaseA = null;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const afterA = await getThreadState(member, thread.id);
+    assert.equal(afterA.status, 200);
+    assert.deepEqual(
+      afterA.data.messages.map((m) => m.text),
+      ['Marqueur A'],
+      'le texte relu du tour A est applique malgre le tour B sur un autre fil',
+    );
+    const interruptsAfter = harness.fake.requests.filter(
+      (r) => r.method === 'POST' && r.path === `/api/session/${sessionA}/interrupt`,
+    ).length;
+    assert.equal(
+      interruptsAfter,
+      interruptsAfterStop + 1,
+      'la seconde interruption du fil A est bien envoyee',
+    );
+  } finally {
+    if (releaseA) releaseA();
+    await harness.close();
+  }
+});
+
+test('arret 0.36.0 : deux POST /stop concurrents — un seul stoppe, l autre rend stopped:false', async () => {
+  const harness = await startPortal();
+  let releaseWait = null;
+  try {
+    const { member, thread } = await stopFixture(harness);
+    harness.fake.waitGate = new Promise((resolve) => {
+      releaseWait = resolve;
+    });
+    assert.equal((await sendThreadMessage(member, thread.id, 'Question longue')).status, 202);
+    await waitForThreadState(member, thread.id, (s) => s.busy === true, 4000);
+
+    const csrf = await pageCsrf(member);
+    const stopPath = `/api/me/threads/${encodeURIComponent(thread.id)}/stop`;
+    const [first, second] = await Promise.all([
+      member.post(stopPath, { json: {}, csrf }),
+      member.post(stopPath, { json: {}, csrf }),
+    ]);
+    assert.equal(first.status, 200);
+    assert.equal(second.status, 200);
+    const answers = [first.data, second.data];
+    assert.equal(
+      answers.filter((data) => data.stopped === true).length,
+      1,
+      'un seul arret effectif',
+    );
+    assert.equal(
+      answers.filter((data) => data.stopped === false).length,
+      1,
+      'le second appel est un no-op idempotent',
+    );
+    const after = await getThreadState(member, thread.id);
+    assert.equal(after.data.busy, false);
+    assert.equal(after.data.lastError, null);
+    releaseWait();
+    releaseWait = null;
+    harness.fake.waitGate = null;
+  } finally {
+    if (releaseWait) releaseWait();
+    await harness.close();
+  }
+});
+
+test('arret 0.36.0 : rafraichissement force apres un arret — aucun NO_REPLY_WARNING, un nouveau tour le rend possible', async () => {
+  const harness = await startPortal();
+  let releaseWait = null;
+  try {
+    const { member, thread } = await stopFixture(harness);
+    harness.fake.messageData = [
+      { type: 'user', id: 'u1', content: [{ type: 'text', text: 'Question longue' }] },
+    ];
+    harness.fake.waitGate = new Promise((resolve) => {
+      releaseWait = resolve;
+    });
+    assert.equal((await sendThreadMessage(member, thread.id, 'Question longue')).status, 202);
+    await waitForThreadState(member, thread.id, (s) => s.busy === true, 4000);
+    const sessionId = readAccounts(harness).accounts.lea.threads.find(
+      (t) => t.id === thread.id,
+    ).opencodeSessionId;
+    const stopped = await stopThread(member, thread.id);
+    assert.equal(stopped.status, 200);
+    assert.equal(stopped.data.stopped, true);
+
+    // Session OpenCode au repos : un rafraichissement force conclurait
+    // normalement « L'agent s'est arrete sans repondre ».
+    harness.fake.sessionInfo = { [sessionId]: { id: sessionId, time: { idle: 1000 } } };
+    const refreshed = await refreshThread(member, thread.id);
+    assert.equal(refreshed.status, 200);
+    assert.equal(
+      refreshed.data.lastError,
+      null,
+      'aucun avertissement sans reponse apres un arret',
+    );
+    assert.equal(refreshed.data.recovering, false);
+    assert.deepEqual(
+      refreshed.data.messages.map((m) => m.text),
+      ['Question longue'],
+    );
+
+    // Un second rafraichissement ne conclut pas davantage.
+    const again = await refreshThread(member, thread.id);
+    assert.equal(again.data.lastError, null);
+
+    // Session encore occupee cote OpenCode (l'agent a continue apres
+    // l'interruption) : le fil arrete reste au repos, sans reprise periodique.
+    harness.fake.sessionInfo = {
+      [sessionId]: { id: sessionId, time: { busy: 2000, idle: 1000 } },
+    };
+    const busyRefresh = await refreshThread(member, thread.id);
+    assert.equal(busyRefresh.status, 200);
+    assert.equal(busyRefresh.data.lastError, null);
+    assert.equal(
+      busyRefresh.data.recovering,
+      false,
+      'aucune reprise armee pour un fil arrete par l utilisateur',
+    );
+
+    // Un nouveau tour reprend le fil : la conclusion redevient legitime.
+    releaseWait();
+    releaseWait = null;
+    harness.fake.waitGate = null;
+    assert.equal((await sendThreadMessage(member, thread.id, 'Question 2')).status, 202);
+    const next = await waitForThreadState(
+      member,
+      thread.id,
+      (s) => !s.busy && !s.accountBusy,
+      5000,
+    );
+    assert.match(String(next.lastError), /sans répondre/);
+  } finally {
+    if (releaseWait) releaseWait();
+    await harness.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 43. Graphique d'usage : la courbe ne passe jamais sous l'axe du zero (0.36.0,
+//     ADR-0106)
+// ---------------------------------------------------------------------------
+
+test('graphique 0.36.0 (VM initAdminUsageChart) : la courbe reste au-dessus de baseY (points et points de controle)', () => {
+  // Serie piege : un plateau nul (0, 0), un pic (5), puis une pente montante
+  // des tokens vers le pic et une descente vers 0 (0, 0, 5, 2, 0, 0...). Le
+  // segment qui MONTE apres le plateau nul a un delta negatif : l'ancien
+  // bornage (3 * run signe) y forcait |m| = 3|delta| et faisait plonger les
+  // points de controle sous l'axe (ADR-0106).
+  const dates = usageChartTestDates();
+  const days = dates.map((date, index) => {
+    const byAccount = {};
+    if (index === 2) byAccount.lea = 5;
+    if (index === 3) byAccount.lea = 2;
+    const total = Object.values(byAccount).reduce((sum, value) => sum + value, 0);
+    return { date, total, byAccount };
+  });
+  const payload = {
+    days,
+    accounts: [{ name: 'lea', color: 1, pattern: 0, total: 7 }],
+    total: 7,
+    maxDay: 5,
+  };
+  const fixture = buildUsageChartFixture(payload);
+  fixture.init();
+  const { svg, figure } = fixture;
+  const modeButtons = nodesByClass(figure, 'usage-chart-mode');
+  clickNode(modeButtons[1]);
+  const lines = nodesByClass(svg, 'usage-chart-line');
+  assert.equal(lines.length, 1);
+  const d = String(lines[0].getAttribute('d'));
+  assert.ok(/\sC/.test(d), 'trace lisse');
+  // baseY du graphique (viewBox 380x250, haut 10, bas 34) : 216.
+  const baseY = 10 + (250 - 10 - 34);
+  const nums = d.match(/-?\d+(?:\.\d+)?/g).map(Number);
+  // M x y puis sextuplets C c1x c1y c2x c2y x y : les y sont aux indices impairs.
+  const ys = nums.filter((_, index) => index % 2 === 1);
+  assert.ok(ys.length >= 2, 'au moins deux ordonnees');
+  const worst = Math.max(...ys);
+  assert.ok(
+    worst <= baseY,
+    `aucun point ni point de controle sous baseY=${baseY} (pire y = ${worst})`,
+  );
+  // Le demi-trait (1,8 px, bouts ronds) est retire par le cadre de decoupe.
+  assert.equal(lines[0].getAttribute('clip-path'), 'url(#usage-chart-clip)');
+  const clips = nodesByTag(svg, 'clippath');
+  assert.equal(clips.length, 1);
+  const clipRect = nodesByTag(clips[0], 'rect')[0];
+  assert.ok(clipRect, 'rect du clipPath present');
+  // Le cadre doit couvrir le graphe : x 0, y 0, largeur du viewBox (380),
+  // hauteur baseY. Un rect degenere (largeur ou hauteur nulle) ne rognerait
+  // rien : ces quatre attributs sont donc asserts.
+  assert.equal(clipRect.getAttribute('x'), '0');
+  assert.equal(clipRect.getAttribute('y'), '0');
+  assert.equal(clipRect.getAttribute('width'), '380');
+  assert.equal(clipRect.getAttribute('height'), String(baseY), 'bas du cadre sur baseY');
+  // Bas effectif du cadre, lu sur le rect (et non sur la constante baseY) :
+  // si le rect est degenere ou trop haut, le bas peint suit et l'assertion
+  // tombe ; de meme si le clip-path manque sur l'element.
+  const clipBottom =
+    Number(clipRect.getAttribute('y')) + Number(clipRect.getAttribute('height'));
+  const paintedBottom = (node) => {
+    const cy = Number(node.getAttribute('cy'));
+    const r = Number(node.getAttribute('r'));
+    const clipped = node.getAttribute('clip-path') === 'url(#usage-chart-clip)';
+    return clipped ? Math.min(cy + r, clipBottom) : cy + r;
+  };
+  const points = nodesByClass(svg, 'usage-chart-point');
+  assert.ok(points.length >= 2);
+  assert.ok(
+    points.every((node) => paintedBottom(node) <= baseY),
+    'bas peint des marqueurs au-dessus de baseY',
+  );
+  assert.ok(
+    points.every((node) => node.getAttribute('clip-path') === 'url(#usage-chart-clip)'),
+    'marqueurs decoupes comme le trace',
+  );
+  const foci = nodesByClass(svg, 'usage-chart-point-focus');
+  assert.equal(foci.length, 1);
+  assert.equal(foci[0].getAttribute('r'), '3.4');
+  assert.equal(foci[0].getAttribute('clip-path'), 'url(#usage-chart-clip)');
+  assert.ok(paintedBottom(foci[0]) <= baseY, 'focus au-dessus de baseY');
+});
+
+test('graphique 0.36.0 (VM initAdminUsageChart) : marqueurs d une petite valeur sur une echelle large restent rognés a baseY', () => {
+  // Echelle large (1000) et petite valeur positive (1) : cy = 215.79, bas du
+  // marqueur 217.49 et du focus 219.19, sous baseY=216 sans le clip (ADR-0106).
+  const dates = usageChartTestDates();
+  const days = dates.map((date, index) => {
+    const byAccount = {};
+    if (index === 0) byAccount.lea = 1000;
+    if (index === 1) byAccount.lea = 1;
+    const total = Object.values(byAccount).reduce((sum, value) => sum + value, 0);
+    return { date, total, byAccount };
+  });
+  const fixture = buildUsageChartFixture({
+    days,
+    accounts: [{ name: 'lea', color: 1, pattern: 0, total: 1001 }],
+    total: 1001,
+    maxDay: 1000,
+  });
+  fixture.init();
+  const modeButtons = nodesByClass(fixture.figure, 'usage-chart-mode');
+  clickNode(modeButtons[1]);
+  const baseY = 10 + (250 - 10 - 34);
+  const points = nodesByClass(fixture.svg, 'usage-chart-point');
+  assert.equal(points.length, 2);
+  const falling = points.find((node) => Number(node.getAttribute('cy')) > baseY - 3);
+  assert.ok(falling, 'un marqueur proche de l axe');
+  assert.ok(
+    Number(falling.getAttribute('cy')) + Number(falling.getAttribute('r')) > baseY,
+    'le marqueur depasse geomeriquement sous baseY',
+  );
+  assert.equal(
+    falling.getAttribute('clip-path'),
+    'url(#usage-chart-clip)',
+    'et il est rogne par le cadre',
+  );
+  // Bas peint : jamais sous baseY. Le bas du cadre est lu sur le rect du
+  // clipPath (un rect degenere ferait tomber l'assertion, comme un clip-path
+  // absent) et son etendue est verifiee.
+  const clipRect = nodesByTag(fixture.svg, 'clippath')[0]
+    ? nodesByTag(nodesByTag(fixture.svg, 'clippath')[0], 'rect')[0]
+    : null;
+  assert.ok(clipRect, 'rect du clipPath present');
+  assert.equal(clipRect.getAttribute('x'), '0');
+  assert.equal(clipRect.getAttribute('y'), '0');
+  assert.equal(clipRect.getAttribute('width'), '380');
+  const clipBottom =
+    Number(clipRect.getAttribute('y')) + Number(clipRect.getAttribute('height'));
+  assert.equal(clipBottom, baseY, 'bas du cadre sur baseY');
+  for (const node of points) {
+    const bottom = node.getAttribute('clip-path') === 'url(#usage-chart-clip)'
+      ? Math.min(Number(node.getAttribute('cy')) + Number(node.getAttribute('r')), clipBottom)
+      : Number(node.getAttribute('cy')) + Number(node.getAttribute('r'));
+    assert.ok(bottom <= baseY, `bas peint <= ${baseY} (${bottom})`);
+  }
+  const foci = nodesByClass(fixture.svg, 'usage-chart-point-focus');
+  assert.equal(foci.length, 1);
+  assert.equal(foci[0].getAttribute('clip-path'), 'url(#usage-chart-clip)');
+});
+
+test('graphique 0.36.0 : repli serveur inchange — barres posees sur baseY, aucune courbe', () => {
+  // Le repli SVG serveur ne trace que des barres empilees (pas de courbe) :
+  // le bas d'une pile reste sur baseY (216), donc rien sous l'axe.
+  const html = renderAdminUsageChart({
+    available: true,
+    series: {
+      days: [
+        { date: '2026-11-26', total: 5, byAccount: { lea: 5 } },
+        { date: '2026-11-27', total: 0, byAccount: {} },
+        { date: '2026-11-28', total: 2, byAccount: { lea: 2 } },
+      ],
+      accounts: ['lea'],
+      accountTotals: { lea: 7 },
+      total: 7,
+      maxDay: 5,
+    },
+  });
+  assert.ok(!/usage-chart-line/.test(html), 'aucune courbe dans le repli serveur');
+  const rects = [
+    ...html.matchAll(/<rect class="usage-chart-seg[^>]*\by="([^"]*)"[^>]*height="([^"]*)"/g),
+  ].map((m) => ({ y: Number(m[1]), h: Number(m[2]) }));
+  assert.equal(rects.length, 2);
+  const baseY = 10 + (250 - 10 - 34);
+  for (const rect of rects) {
+    assert.ok(rect.y + rect.h <= baseY, `bas de barre <= ${baseY} (${rect.y + rect.h})`);
+  }
 });
