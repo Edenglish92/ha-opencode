@@ -11,7 +11,7 @@ portal on port `4097` (browser access HTTPS only, through the Cloudflare route).
   plus member accounts created from `/admin` (in practice `lea`, `tom`,
   `maman`). Passwords are hashed with scrypt; TOTP is mandatory at first login
   and comes with 10 one-time backup codes
-  (`opencode_vscode/family-portal.mjs:2012-2055,4000-4035,339-389`).
+  (`opencode_vscode/family-portal.mjs:2015-2058,4003-4038,342-392`).
 - **Several discussions per person** — each account keeps persisted discussion
   threads (up to 20), each with its own OpenCode session (created immediately by
   `POST /api/me/threads`, or on the first prompt for a legacy/default thread
@@ -27,13 +27,13 @@ portal on port `4097` (browser access HTTPS only, through the Cloudflare route).
   Reformulez ou simplifiez la demande. » instead of staying silent, recovery
   and warning hydration are bounded (session probe, `warningSettled`,
   `recoveryMaxProbes`), and a new session resets the thread state
-  (`opencode_vscode/family-portal.mjs:44-48,581-621,1883-1886,3090-3119,3291-3499,3655-3745,4455-4458,4483-4530,4532-4557,4573-4591,5099-5159,5458-5470`).
+  (`opencode_vscode/family-portal.mjs:44-48,584-624,1886-1889,3093-3122,3294-3502,3658-3748,4458-4461,4486-4533,4535-4560,4576-4594,5102-5162,5461-5473`).
 - **Attachments** — `/app` can join up to 3 images (`.png`, `.jpg`, `.jpeg`,
   `.webp`, `.gif`) or text documents (`.txt`, `.md`, `.csv`) per message; each
   file is validated (extension + magic bytes/UTF-8, 5 Mio max, account quota
   100 `upload-*` files or 100 Mio, one upload in flight) and stored under
   `upload-<16 hex>.<ext>` in `/data/atelier/<compte>`
-  (`opencode_vscode/family-portal.mjs:76-80,243-331,2570-2616,2618-2654,4676-4792`).
+  (`opencode_vscode/family-portal.mjs:76-80,246-334,2573-2619,2621-2657,4679-4795`).
 - **Per-person gallery** — `/app/files` (`Ma galerie` in the nav) lists the
   account's `.pptx`, `.png`, `.svg`, `.html`, `.jpg`, `.jpeg`, `.webp` and
   `.gif` files (uploaded raster images included; `.txt/.md/.csv` attachments
@@ -54,7 +54,7 @@ portal on port `4097` (browser access HTTPS only, through the Cloudflare route).
   delete files (single or batch, confirmed) through `POST /api/me/files/delete`
   and `POST /api/admin/files/delete`, with confirmation text, focus restoration
   to an attached trigger, and reload or local DOM removal on success
-  (`opencode_vscode/family-portal.mjs:128-138,1169-1242,1312-1400,2406-2414,2540-2568,2819-2954,5246-5253,5371-5378`,
+  (`opencode_vscode/family-portal.mjs:128-138,1172-1245,1315-1403,2409-2417,2543-2571,2822-2957,5249-5256,5374-5381`,
   `opencode_vscode/family-portal/app.js:190-366,368-465,532-1807,3478-3481`,
   `opencode_vscode/family-portal/app.css:1655-1908`, ADR-0067, ADR-0068,
   ADR-0069). Folders are navigable since 0.28.0 (breadcrumb, current
@@ -119,7 +119,7 @@ portal on port `4097` (browser access HTTPS only, through the Cloudflare route).
 - **Installable PWA** — manifest, icons and a static-only service worker
   (`opencode_vscode/family-portal/manifest.webmanifest`,
   `opencode_vscode/family-portal/sw.js`; `theme.js` and `markdown.js` are
-  network-first with the other static assets, `atelier-static-v5`).
+  network-first with the other static assets, `atelier-static-v6`).
 
 ## Install
 
@@ -133,7 +133,7 @@ portal on port `4097` (browser access HTTPS only, through the Cloudflare route).
 4. Start the app, open the **HTTPS** Cloudflare route you created for the
    container on port `4097`, e.g. `https://famille.orcel.org` (browser access
    is HTTPS only: cookies are `Secure`, `secureCookies: true` at
-   `opencode_vscode/family-portal.mjs:5714`; direct HTTP is not supported),
+   `opencode_vscode/family-portal.mjs:5717`; direct HTTP is not supported),
    log in as `admin`, enrol TOTP and store the 10 backup codes, then create the
    member accounts (password ≥ 12 characters).
 5. Members log in, enrol TOTP once and land on `/app`.

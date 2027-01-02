@@ -1,9 +1,9 @@
 /* Atelier famille — feuille de style partagee (aucune ressource externe,
-   polices systeme, icones SVG inline). Mobile-first, contrastes AA. */
+   polices auto-hebergees Inter et JetBrains Mono, icones SVG inline). */
 :root {
   color-scheme: light;
-  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --bg: #f4f4f1;
   --bg-elev: #ffffff;
   --card: #ffffff;
@@ -3424,4 +3424,323 @@ td {
 .stop-btn:hover:not(:disabled) {
   background: var(--error);
   color: var(--error-soft);
+}
+
+/* Polices auto-hebergees (ADR-0108), servies par le portail depuis
+   /static/fonts/ (meme origine : CSP inchangee, aucune requete externe) et
+   mises en cache par le service worker (atelier-static-v6). Licences OFL 1.1
+   jointes : fonts/OFL-Inter.txt et fonts/OFL-JetBrainsMono.txt. Declarations
+   en fin de feuille pour ne decaler aucun renvoi de ligne existant. */
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("/static/fonts/inter-variable.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/static/fonts/jetbrains-mono-regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("/static/fonts/jetbrains-mono-bold.woff2") format("woff2");
+}
+
+/* ---------------------------------------------------------------------------
+   Lot 3 (0.37.0, ADR-0109) : base visuelle du fil — jetons, ombres, mouvement.
+   Tout est ajoute en fin de feuille et sur la BASE (style classic) : les styles
+   flat / 3d / glass / paper gardent leurs surcouches, de specificite superieure
+   (:root[data-style="..."] .x), qui continuent de gagner.
+   --------------------------------------------------------------------------- */
+:root {
+  /* Rayons 6 / 8 / 10 / 14 px (ADR-0109). */
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  /* Trois niveaux d'ombre : filet, sureleve, surcouche. */
+  --shadow-hairline: 0 1px 0 rgba(0, 0, 0, 0.05), 0 0 0 1px rgba(0, 0, 0, 0.04);
+  --shadow-raised: 0 1px 2px rgba(0, 0, 0, 0.06), 0 4px 12px rgba(0, 0, 0, 0.08);
+  --shadow-overlay: 0 8px 24px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.1);
+  /* Mouvement : une seule courbe, trois durees. */
+  --ease-standard: cubic-bezier(0.23, 1, 0.32, 1);
+  --dur-fast: 120ms;
+  --dur-base: 200ms;
+  --dur-slow: 320ms;
+}
+
+:root[data-theme="dark"] {
+  --shadow-hairline: 0 1px 0 rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --shadow-raised: 0 1px 2px rgba(0, 0, 0, 0.45), 0 6px 16px rgba(0, 0, 0, 0.35);
+  --shadow-overlay: 0 10px 28px rgba(0, 0, 0, 0.6), 0 2px 6px rgba(0, 0, 0, 0.4);
+}
+
+@keyframes shimmer {
+  from {
+    background-position: -160% 0;
+  }
+  to {
+    background-position: 260% 0;
+  }
+}
+
+@keyframes fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes caret-blink {
+  0%, 45% {
+    opacity: 1;
+  }
+  50%, 95% {
+    opacity: 0.2;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+/* Bulles de la base : rayon 14, coin colle 6 px, filet signature de 2 px
+   d'accent a gauche des seules reponses de l'atelier. */
+.msg-bubble {
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-hairline);
+  transition: box-shadow var(--dur-base) var(--ease-standard);
+}
+
+.msg-user .msg-bubble {
+  border-bottom-right-radius: var(--radius-xs);
+}
+
+.msg-assistant .msg-bubble {
+  border-left: 2px solid var(--accent);
+  border-bottom-left-radius: var(--radius-xs);
+  box-shadow: var(--shadow-hairline);
+}
+
+/* Curseur de streaming : clignotement doux (caret-blink) et queue lumineuse. */
+.msg-draft .text::after {
+  border-radius: 2px;
+  box-shadow: 0 0 0.35em currentColor;
+  animation: caret-blink 1.05s var(--ease-standard) infinite;
+}
+
+/* Indicateur de travail a etapes (ADR-0109) : panneau discret, trois points de
+   progression (data-phase sent|working|active) et duree ecoulee. */
+.typing {
+  margin: 0 0.85rem 0.35rem;
+  padding: 0.4rem 0.7rem 0.45rem;
+  gap: 0.5rem;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-hairline);
+  animation: fade-up var(--dur-base) var(--ease-standard) both;
+}
+
+.typing-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  min-width: 0;
+}
+
+.typing-steps {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.typing-step {
+  width: 28px;
+  height: 4px;
+  border-radius: var(--radius-xs);
+  background: var(--border);
+}
+
+.typing[data-phase="sent"] .typing-step:nth-child(1),
+.typing[data-phase="working"] .typing-step:nth-child(2),
+.typing[data-phase="active"] .typing-step:nth-child(3) {
+  background: var(--accent);
+  background-image: linear-gradient(90deg, var(--accent) 0%, var(--accent-soft) 50%, var(--accent) 100%);
+  background-size: 200% 100%;
+  animation: shimmer 1.4s linear infinite;
+}
+
+.typing[data-phase="working"] .typing-step:nth-child(1),
+.typing[data-phase="active"] .typing-step:nth-child(1),
+.typing[data-phase="active"] .typing-step:nth-child(2) {
+  background: var(--accent);
+  background-image: none; animation: none;
+}
+
+.typing-elapsed {
+  flex: 0 0 auto;
+  font-size: var(--fs-meta);
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+/* Chips de l'etat vide (les suggestions cliquables) : rayon 14, filet puis
+   sureleve au survol et au focus, arrivee pop-in en cascade. */
+.suggestion {
+  display: inline-flex;
+  align-items: center;
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-hairline);
+  transition: transform var(--dur-fast) var(--ease-standard),
+    box-shadow var(--dur-fast) var(--ease-standard),
+    background-color var(--dur-fast) var(--ease-standard),
+    border-color var(--dur-fast) var(--ease-standard);
+  animation: pop-in var(--dur-base) var(--ease-standard) both;
+}
+
+.suggestion:nth-child(2) {
+  animation-delay: 40ms;
+}
+
+.suggestion:nth-child(3) {
+  animation-delay: 80ms;
+}
+
+.suggestion:where(:hover:not(:disabled)),
+.suggestion:where(:focus-visible) {
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-raised);
+}
+
+.suggestion:where(:active:not(:disabled)) {
+  transform: translateY(0);
+  box-shadow: var(--shadow-hairline);
+}
+
+.empty-mark {
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-hairline);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .typing,
+  .typing-step,
+  .suggestion,
+  .msg-bubble,
+  .msg-draft .text::after,
+  .empty-state {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  .suggestion:hover:not(:disabled),
+  .suggestion:focus-visible {
+    transform: none;
+  }
+}
+
+/* Gouttieres alignees (ADR-0109) : les bulles (padding de .messages), le panneau
+   #typing et le cadre du compositeur partagent la meme marge laterale a chaque
+   largeur ; avant, le cadre du compositeur depassait les bulles (11,2 px contre
+   13,6 px en mobile) et #typing restait a 13,6 px en bureau. Ajoute en fin de
+   feuille : aucun renvoi de ligne existant ne bouge. */
+@media (max-width: 599px) {
+  .composer {
+    padding-left: 0.85rem;
+    padding-right: 0.85rem;
+  }
+
+  .typing {
+    margin-left: 0.85rem;
+    margin-right: 0.85rem;
+  }
+}
+
+@media (min-width: 600px) and (max-width: 859px) {
+  .composer {
+    padding-left: 1.25rem;
+    padding-right: 1.25rem;
+  }
+
+  .typing {
+    margin-left: 1.25rem;
+    margin-right: 1.25rem;
+  }
+}
+
+@media (min-width: 860px) {
+  .composer {
+    padding-left: 1.5rem;
+    padding-right: 1.5rem;
+  }
+
+  .typing {
+    margin-left: 1.5rem;
+    margin-right: 1.5rem;
+  }
+}
+
+/* Libelle du compositeur (relecture 0.37.0) : le selecteur d'element
+   `label { flex-direction: column }` (app.css:449-454) s'appliquait aussi au
+   seul <label class="icon-btn attach-label"> (family-portal.mjs:1888) et
+   empilait « Joindre » sous l'icone a toutes les largeurs. La classe l'emporte
+   (0,1,0 contre 0,0,1) : icone et libelle sur UNE ligne. Cible 44x44 a toutes
+   les largeurs (la base .attach-label :1456 posait 40 px, .icon-btn :574 44 px),
+   title et aria-label conserves. Sous 600 px le texte du libelle est masque
+   (comme .send-btn .send-label, app.css:1487-1489) ; le @media (min-width: 600px)
+   deja present (:3134-3143, declaration :3140-3143) couvre .attach-label span
+   et .send-btn .send-label depuis origin/main : il restaure le texte ici, sans
+   doublon. Ajoute en fin de feuille : aucun renvoi de ligne ne bouge. */
+.attach-label {
+  flex-direction: row;
+  white-space: nowrap;
+  min-width: 44px;
+  min-height: 44px;
+}
+
+@media (max-width: 599px) {
+  .attach-label span {
+    display: none;
+  }
+}
+
+/* Etats des chips et pastille de l'etat vide (relecture 0.37.0). :where() met
+   :hover/:focus-visible/:active de .suggestion a la specificite (0,1,0) de la
+   base : les surcouches de style (:root[data-style=...] .suggestion, 0,3,0),
+   plus haut dans la feuille, gagnent aussi dans ces etats — sans quoi le
+   survol reactivait --shadow-raised sur flat ou remplacait l'ombre de
+   3d/glass/paper. La pastille .empty-mark de la base (rayon 14, hairline) ne
+   vaut que pour classic : flat la remet deja a 2 px sans ombre (app.css:2775) ;
+   3d, glass et paper ne la couvraient pas : cette regle leur rend le rendu
+   d'avant le lot 3 (pastille 16 px, sans ombre), comme .empty dans leurs
+   listes. Ajoute en fin de feuille : aucun renvoi de ligne ne bouge. */
+:root[data-style="3d"] .empty-mark,
+:root[data-style="glass"] .empty-mark,
+:root[data-style="paper"] .empty-mark {
+  border-radius: 16px;
+  box-shadow: none;
 }

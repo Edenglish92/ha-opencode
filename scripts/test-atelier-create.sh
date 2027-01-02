@@ -32,7 +32,12 @@
 #       ignore) ;
 #   (h) themes nommes (ADR-0101) : `--themes` imprime les douze palettes et le
 #       test verifie leur contraste WCAG (text/background, primary/background
-#       et l'encre derivee contrastText(primary), chacun >= 4,5:1), si Node.
+#       et l'encre derivee contrastText(primary), chacun >= 4,5:1), si Node ;
+#       la police de chaque theme est verifiee (Inter, ou Liberation Serif pour
+#       papier et sable, ADR-0108) ;
+#   (i) polices auto-hebergees des documents (ADR-0108, lot 2) : THEME_FONTS
+#       elargi, CSP font-src data:, @font-face data: dans la fiche HTML d'un
+#       theme sans-serif (aucune pour un theme serif), fontFace du PPTX, si Node.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
@@ -641,6 +646,10 @@ if [ -n "$real_node" ]; then
     '{"type":"pptx","title":"T","theme":{"font":"Comic Sans"},"slides":[{"bullets":["x"]}]}'
   parity_case "pptx theme nomme valide" accept \
     '{"type":"pptx","title":"T","theme":"foret","slides":[{"bullets":["x"]}]}'
+  parity_case "pptx police Inter (ADR-0108)" accept \
+    '{"type":"pptx","title":"T","theme":{"font":"Inter"},"slides":[{"bullets":["x"]}]}'
+  parity_case "pptx police JetBrains Mono (ADR-0108)" accept \
+    '{"type":"pptx","title":"T","theme":{"font":"JetBrains Mono"},"slides":[{"bullets":["x"]}]}'
   parity_case "html theme nomme valide" accept \
     '{"type":"html","title":"T","theme":"ardoise","blocks":[{"heading":"H"}]}'
   parity_case "pptx theme nom inconnu" refuse \
@@ -773,6 +782,11 @@ for (const name of expected) {
     bad.push(name);
     continue;
   }
+  const wantFont = name === 'sable' || name === 'papier' ? 'Liberation Serif' : 'Inter';
+  if (theme.font !== wantFont) {
+    console.error(`theme ${name} : police ${theme.font} (attendu ${wantFont}, ADR-0108)`);
+    bad.push(name);
+  }
   const checks = [
     ['text/background', contrast(theme.text, theme.background)],
     ['primary/background', contrast(theme.primary, theme.background)],
@@ -800,6 +814,136 @@ JS
   fi
 else
   echo "node absent : contrastes des themes nommes non verifies (test continue)"
+fi
+
+# (i) polices auto-hebergees des documents (ADR-0108, lot 2).
+if ! grep -Fq "const THEME_FONTS = ['Inter', 'JetBrains Mono', 'DejaVu Sans', 'Liberation Sans', 'Liberation Serif'];" "$mjs"; then
+  err "ADR-0108 : THEME_FONTS n'autorise pas Inter et JetBrains Mono"
+fi
+grep -Fq "font-src data:" "$mjs" || err "ADR-0108 : CSP des documents sans font-src data:"
+if grep -Fq "font-src 'none'" "$mjs"; then
+  err "ADR-0108 : font-src 'none' subsiste dans une CSP"
+fi
+if ! grep -Fq '["Inter","JetBrains Mono","DejaVu Sans","Liberation Sans","Liberation Serif"]' "$src"; then
+  err "ADR-0108 : la liste jq (check_theme) n'autorise pas Inter et JetBrains Mono"
+fi
+if [ -n "$real_node" ]; then
+  gen="$tmpdir/gen"
+  mkdir -p "$gen"
+  # Theme sans-serif : la fiche porte Inter en base64 (@font-face data:).
+  printf '%s' '{"type":"html","name":"fiche-foret","title":"T","theme":"foret","blocks":[{"heading":"H","paragraphs":["p"]}]}' \
+    > "$gen/req-foret.json"
+  if "$real_node" "$mjs_abs" "$gen/req-foret.json" html "$gen" fiche-foret > "$tmpdir/gen.out" 2> "$tmpdir/gen.err"; then
+    :
+  else
+    err "fiche HTML foret : generation en echec : $(cat "$tmpdir/gen.err")"
+  fi
+  foret_html="$gen/fiche-foret.html"
+  [ -s "$foret_html" ] || err "fiche HTML foret : fichier absent"
+  grep -Fq "font-src data:" "$foret_html" || err "fiche HTML foret : CSP sans font-src data:"
+  if grep -Fq "font-src 'none'" "$foret_html"; then
+    err "fiche HTML foret : la CSP porte encore font-src 'none'"
+  fi
+  [ "$(grep -c '@font-face' "$foret_html" || true)" -eq 1 ] \
+    || err "fiche HTML foret : @font-face attendu une fois"
+  grep -Fq 'url(data:font/woff2;base64,' "$foret_html" || err "fiche HTML foret : police non inlinee en base64"
+  grep -Fq "font-family: 'Inter', 'DejaVu Sans', Arial, sans-serif" "$foret_html" \
+    || err "fiche HTML foret : pile de polices sans Inter"
+  foret_size="$(wc -c < "$foret_html")"
+  [ "$foret_size" -gt 400000 ] || err "fiche HTML foret : police inlinee absente (taille $foret_size)"
+  # Theme serif : aucune police inlined, Liberation Serif conserve.
+  printf '%s' '{"type":"html","name":"fiche-papier","title":"T","theme":"papier","blocks":[{"heading":"H","paragraphs":["p"]}]}' \
+    > "$gen/req-papier.json"
+  if "$real_node" "$mjs_abs" "$gen/req-papier.json" html "$gen" fiche-papier > "$tmpdir/gen.out" 2> "$tmpdir/gen.err"; then
+    :
+  else
+    err "fiche HTML papier : generation en echec : $(cat "$tmpdir/gen.err")"
+  fi
+  papier_html="$gen/fiche-papier.html"
+  [ -s "$papier_html" ] || err "fiche HTML papier : fichier absent"
+  if grep -Fq '@font-face' "$papier_html"; then
+    err "fiche HTML papier : @font-face inattendu sur un theme serif"
+  fi
+  grep -Fq "font-family: 'Liberation Serif', 'DejaVu Serif', Georgia, serif" "$papier_html" \
+    || err "fiche HTML papier : pile serif perdue (Liberation Serif, DejaVu Serif, Georgia, serif)"
+  papier_size="$(wc -c < "$papier_html")"
+  [ "$papier_size" -lt 20000 ] || err "fiche HTML papier : taille inattendue ($papier_size)"
+  # Garantie reelle de la police (ADR-0108, relecture 0.37.0) : seule Inter est
+  # embarquee. Une fiche demandee en JetBrains Mono, DejaVu Sans ou Liberation
+  # Sans (THEME_FONTS les admet) ne porte AUCUN @font-face et nomme la famille
+  # en tete de sa pile ; une fiche en Inter (objet) en porte un.
+  grep -Fq "if (font !== 'Inter') return '';" "$mjs" \
+    || err "inlineFontFace : garde 'Inter seulement' absente"
+  for pair in "JetBrains Mono:mono:JBM" "DejaVu Sans:dejavu:DejaVu" "Liberation Sans:liberation:LibSans"; do
+    font_name="${pair%%:*}"; rest="${pair#*:}"; tag="${rest##*:}"
+    printf '{"type":"html","name":"fiche-%s","title":"T","theme":{"font":"%s"},"blocks":[{"heading":"H","paragraphs":["p"]}]}' \
+      "$tag" "$font_name" > "$gen/req-$tag.json"
+    if "$real_node" "$mjs_abs" "$gen/req-$tag.json" html "$gen" "fiche-$tag" > "$tmpdir/gen.out" 2> "$tmpdir/gen.err"; then
+      :
+    else
+      err "fiche HTML $font_name : generation en echec : $(cat "$tmpdir/gen.err")"
+    fi
+    other_html="$gen/fiche-$tag.html"
+    [ -s "$other_html" ] || err "fiche HTML $font_name : fichier absent"
+    if grep -Fq '@font-face' "$other_html"; then
+      err "fiche HTML $font_name : @font-face inattendu (seule Inter est embarquee)"
+    fi
+    grep -Fq "font-family: '$font_name', 'DejaVu Sans', Arial, sans-serif" "$other_html" \
+      || err "fiche HTML $font_name : famille absente de la pile CSS"
+  done
+  printf '%s' '{"type":"html","name":"fiche-inter","title":"T","theme":{"font":"Inter"},"blocks":[{"heading":"H","paragraphs":["p"]}]}' \
+    > "$gen/req-inter.json"
+  if "$real_node" "$mjs_abs" "$gen/req-inter.json" html "$gen" fiche-inter > "$tmpdir/gen.out" 2> "$tmpdir/gen.err"; then
+    :
+  else
+    err "fiche HTML Inter (objet) : generation en echec : $(cat "$tmpdir/gen.err")"
+  fi
+  [ "$(grep -c '@font-face' "$gen/fiche-inter.html" || true)" -eq 1 ] \
+    || err "fiche HTML Inter (objet) : @font-face attendu une fois"
+  # PPTX : fontFace du theme porte Inter, verifie dans le XML de la diapositive.
+  if "$real_node" --input-type=module -e "import('pptxgenjs')" >/dev/null 2>&1; then
+    printf '%s' '{"type":"pptx","name":"expose-foret","title":"T","theme":"foret","slides":[{"layout":"title","title":"Titre"}]}' \
+      > "$gen/req-pptx.json"
+    if "$real_node" "$mjs_abs" "$gen/req-pptx.json" pptx "$gen" expose-foret > "$tmpdir/gen.out" 2> "$tmpdir/gen.err"; then
+      :
+    else
+      err "PPTX foret : generation en echec : $(cat "$tmpdir/gen.err")"
+    fi
+    cat > "$tmpdir/pptx-font.mjs" <<'JS'
+import fs from 'node:fs';
+import zlib from 'node:zlib';
+const buf = fs.readFileSync(process.argv[2]);
+let eocd = -1;
+for (let i = buf.length - 22; i >= 0; i--) {
+  if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+}
+let off = buf.readUInt32LE(eocd + 16);
+const n = buf.readUInt16LE(eocd + 10);
+let found = null;
+for (let k = 0; k < n; k++) {
+  const m = buf.readUInt16LE(off + 10);
+  const cs = buf.readUInt32LE(off + 20);
+  const nl = buf.readUInt16LE(off + 28);
+  const el = buf.readUInt16LE(off + 30);
+  const cl = buf.readUInt16LE(off + 32);
+  const lo = buf.readUInt32LE(off + 42);
+  const name = buf.subarray(off + 46, off + 46 + nl).toString('utf8');
+  if (name === 'ppt/slides/slide1.xml') found = { m, cs, lo };
+  off += 46 + nl + el + cl;
+}
+if (!found) { console.error('slide1.xml absent'); process.exit(1); }
+const ln = buf.readUInt16LE(found.lo + 26);
+const le = buf.readUInt16LE(found.lo + 28);
+const data = buf.subarray(found.lo + 30 + ln + le, found.lo + 30 + ln + le + found.cs);
+const xml = (found.m === 0 ? data : zlib.inflateRawSync(data)).toString('utf8');
+const faces = [...new Set([...xml.matchAll(/typeface="([^"]+)"/g)].map((m) => m[1]))];
+console.log(faces.join(','));
+JS
+    faces="$("$real_node" "$tmpdir/pptx-font.mjs" "$gen/expose-foret.pptx")"
+    [ "$faces" = "Inter" ] || err "PPTX foret : fontFace $faces (attendu Inter)"
+  else
+    echo "pptxgenjs absent : fontFace du PPTX non verifie (test continue)"
+  fi
 fi
 
 # (g) essais reels optionnels (Chromium/Playwright + PptxGenJS requis) :

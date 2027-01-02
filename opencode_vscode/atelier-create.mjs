@@ -36,7 +36,7 @@
  * ces modes ne sont pas accessibles a l'agent.
  */
 import { pathToFileURL, fileURLToPath } from 'node:url';
-import { existsSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
@@ -45,7 +45,7 @@ import { spawnSync } from 'node:child_process';
 const TYPES = ['pptx', 'chart', 'image', 'html', 'preview'];
 const SLIDE_LAYOUTS = ['title', 'section', 'bullets', 'two-columns', 'image', 'image-text', 'quote', 'table', 'chart'];
 const CHART_TYPES = ['bar', 'line', 'pie', 'doughnut', 'area', 'stacked-bar'];
-const THEME_FONTS = ['DejaVu Sans', 'Liberation Sans', 'Liberation Serif'];
+const THEME_FONTS = ['Inter', 'JetBrains Mono', 'DejaVu Sans', 'Liberation Sans', 'Liberation Serif'];
 // Themes nommes (`theme` en chaine dans la demande) : douze palettes, toutes
 // verifiees pour un contraste texte/fond et primaire/fond >= 4,5:1 (WCAG AA)
 // et pour l'encre derivee du primaire (contrastText, ci-dessous). Six sont
@@ -55,18 +55,18 @@ const THEME_FONTS = ['DejaVu Sans', 'Liberation Sans', 'Liberation Serif'];
 // papier) sont originales. Le primaire de `solaire` est eclairci (#4ec3b9 au
 // lieu du #2aa198 de Solarized) pour que l'encre derivee reste lisible.
 const THEMES = {
-  foret: { primary: '#1f6f43', accent: '#a16207', background: '#f0f7f0', text: '#102a1a', font: 'DejaVu Sans' },
-  ocean: { primary: '#0e6b85', accent: '#b45309', background: '#f0f6f9', text: '#0d2b3a', font: 'DejaVu Sans' },
+  foret: { primary: '#1f6f43', accent: '#a16207', background: '#f0f7f0', text: '#102a1a', font: 'Inter' },
+  ocean: { primary: '#0e6b85', accent: '#b45309', background: '#f0f6f9', text: '#0d2b3a', font: 'Inter' },
   sable: { primary: '#7c5a2a', accent: '#b23a48', background: '#f7f1e3', text: '#2b241b', font: 'Liberation Serif' },
-  nuit: { primary: '#7aa2ff', accent: '#fbbf24', background: '#0f172a', text: '#e6edf7', font: 'DejaVu Sans' },
-  futuriste: { primary: '#22d3ee', accent: '#ff5cf0', background: '#0b1020', text: '#e5f2ff', font: 'DejaVu Sans' },
+  nuit: { primary: '#7aa2ff', accent: '#fbbf24', background: '#0f172a', text: '#e6edf7', font: 'Inter' },
+  futuriste: { primary: '#22d3ee', accent: '#ff5cf0', background: '#0b1020', text: '#e5f2ff', font: 'Inter' },
   papier: { primary: '#1f4e79', accent: '#9b1c1c', background: '#faf6ec', text: '#1f1b16', font: 'Liberation Serif' },
-  nord: { primary: '#88c0d0', accent: '#ebcb8b', background: '#2e3440', text: '#d8dee9', font: 'Liberation Sans' },
-  retro: { primary: '#076678', accent: '#af3a03', background: '#fbf1c7', text: '#282828', font: 'Liberation Sans' },
-  aubergine: { primary: '#bd93f9', accent: '#ff79c6', background: '#282a36', text: '#f8f8f2', font: 'Liberation Sans' },
-  moka: { primary: '#89b4fa', accent: '#fab387', background: '#1e1e2e', text: '#cdd6f4', font: 'DejaVu Sans' },
-  solaire: { primary: '#4ec3b9', accent: '#b58900', background: '#002b36', text: '#839496', font: 'Liberation Sans' },
-  ardoise: { primary: '#61afef', accent: '#e5c07b', background: '#282c34', text: '#abb2bf', font: 'DejaVu Sans' },
+  nord: { primary: '#88c0d0', accent: '#ebcb8b', background: '#2e3440', text: '#d8dee9', font: 'Inter' },
+  retro: { primary: '#076678', accent: '#af3a03', background: '#fbf1c7', text: '#282828', font: 'Inter' },
+  aubergine: { primary: '#bd93f9', accent: '#ff79c6', background: '#282a36', text: '#f8f8f2', font: 'Inter' },
+  moka: { primary: '#89b4fa', accent: '#fab387', background: '#1e1e2e', text: '#cdd6f4', font: 'Inter' },
+  solaire: { primary: '#4ec3b9', accent: '#b58900', background: '#002b36', text: '#839496', font: 'Inter' },
+  ardoise: { primary: '#61afef', accent: '#e5c07b', background: '#282c34', text: '#abb2bf', font: 'Inter' },
 };
 const THEME_NAMES = Object.keys(THEMES);
 const MAX_TEXT_CHARS = 300;
@@ -103,8 +103,8 @@ const PREVIEW_DEFAULT_DPI = 110;
 const MIN_DPI = 72;
 const MAX_DPI = 200;
 const MAX_PAGES = 20;
-const PAGE_CSP = "default-src 'none'; img-src data: blob: file:; style-src 'unsafe-inline'; script-src 'none'; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; font-src 'none'; media-src 'none'; object-src 'none'";
-const DOC_CSP = "default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'none'; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; font-src 'none'; media-src 'none'; object-src 'none'";
+const PAGE_CSP = "default-src 'none'; img-src data: blob: file:; style-src 'unsafe-inline'; script-src 'none'; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; font-src data:; media-src 'none'; object-src 'none'";
+const DOC_CSP = "default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'none'; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; font-src data:; media-src 'none'; object-src 'none'";
 const IMAGE_EXTS = ['png', 'jpg', 'jpeg', 'webp', 'svg'];
 const PREVIEW_EXTS = ['html', 'htm', 'svg', 'png', 'jpg', 'jpeg', 'webp', 'pptx', 'odp'];
 const OFFICE_EXTS = ['pptx', 'odp'];
@@ -1654,7 +1654,7 @@ function themeOf(req) {
     accent: has(t, 'accent') ? t.accent : '#f59e0b',
     background: has(t, 'background') ? t.background : '#ffffff',
     text: has(t, 'text') ? t.text : '#111827',
-    font: has(t, 'font') ? t.font : 'DejaVu Sans',
+    font: has(t, 'font') ? t.font : 'Inter',
   };
 }
 
@@ -2345,7 +2345,7 @@ async function buildStructuredHtml(req, outDir) {
   const accent = theme.accent;
   const background = theme.background;
   const text = theme.text;
-  const fontStack = `'${theme.font.replace(/'/g, '')}', 'DejaVu Sans', Arial, sans-serif`;
+  const fontStack = `'${theme.font.replace(/'/g, '')}', ${/Serif$/.test(theme.font) ? "'DejaVu Serif', Georgia, serif" : "'DejaVu Sans', Arial, sans-serif"}`; const fontFaceCss = inlineFontFace(theme.font);
   const blocks = [];
   for (const block of req.blocks) {
     const html = await structuredBlockHtml(block, outDir);
@@ -2358,7 +2358,7 @@ async function buildStructuredHtml(req, outDir) {
   const zebra = `${primary}12`;
   const headerInk = `#${contrastText(theme.primary)}`;
   const css = `
-    @page { margin: 15mm; }
+    ${fontFaceCss}@page { margin: 15mm; }
     * { box-sizing: border-box; }
     html { background: ${background}; -webkit-text-size-adjust: 100%; }
     body {
@@ -2780,4 +2780,27 @@ if (isDirectRun) {
     console.error(`[atelier-create] erreur: ${message}`);
     process.exit(1);
   });
+}
+
+// Polices auto-hebergees des documents (ADR-0108). La fiche HTML autonome
+// porte sa police en base64 : la variable Inter (poids 100-900) pour les
+// themes sans-serif, et rien pour les themes serif (papier, sable), qui
+// gardent une pile serif ('Liberation Serif', 'DejaVu Serif', Georgia, serif) ;
+// la CSP autorise font-src data: ; le fichier vient de family-portal/fonts.
+function inlineFontFace(font) {
+  if (font !== 'Inter') return '';
+  let buf;
+  try {
+    buf = readFileSync(fileURLToPath(new URL('./family-portal/fonts/inter-variable.woff2', import.meta.url)));
+  } catch {
+    fail('police Inter introuvable dans l image : family-portal/fonts/inter-variable.woff2');
+  }
+  return `@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url(data:font/woff2;base64,${buf.toString('base64')}) format("woff2");
+}
+`;
 }

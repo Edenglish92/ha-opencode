@@ -12,8 +12,8 @@ ADR-0054 gave each family account a list of persisted discussion threads in
 `accounts.json` and capped it at 20: `MAX_THREADS_PER_ACCOUNT = 20`, now
 `opencode_vscode/family-portal.mjs:128`. The cap counts the **visible** threads
 only (`account.threads`): deleting a thread moves it to `hiddenThreads`
-(`thread.hiddenAt` at `family-portal.mjs:7589`, pushed at `:7590`; same in the
-batch path, `:7662-7663`), so hiding frees a visible slot — ADR-0087 and
+(`thread.hiddenAt` at `family-portal.mjs:7592`, pushed at `:7593`; same in the
+batch path, `:7665-7666`), so hiding frees a visible slot — ADR-0087 and
 ADR-0089 describe that model.
 
 20 is low for a family that keeps its conversations: a member reaches the cap
@@ -24,16 +24,16 @@ ADR-0089 already keeps the OpenCode session of every hidden thread. ADR-0056
 The cap is one constant, read in five expressions at three sites (the creation
 message and its two checks; the batch bound and its message), and nothing else
 bounds the list:
-`renderThreadsListHtml` (`:1788-1809`) and the page built from it
-(`:1853`) render every thread, `GET /api/me/threads` returns them all
-(`handleMeThreadsList`, `:7139-7155`, ordered by `sortedThreadsFor`,
-`:6920-6921`), and the admin per-account view does the same
-(`renderAdminAccountThreadsPage`, `:2751-2780`, fed by
-`handleAdminAccountThreads`, `:7949-7975`); the client renders the whole array
+`renderThreadsListHtml` (`:1791-1812`) and the page built from it
+(`:1856`) render every thread, `GET /api/me/threads` returns them all
+(`handleMeThreadsList`, `:7142-7158`, ordered by `sortedThreadsFor`,
+`:6923-6924`), and the admin per-account view does the same
+(`renderAdminAccountThreadsPage`, `:2754-2783`, fed by
+`handleAdminAccountThreads`, `:7952-7978`); the client renders the whole array
 in `renderThreads()` (`app.js:4827-4914`, the `threads.forEach` at `:4838`).
 There is no paginator and no other cap (the only
 `slice(0, …)` on threads truncates the **title** at 60 characters,
-`family-portal.mjs:289` and `:300`).
+`family-portal.mjs:292` and `:303`).
 
 ## Decision
 
@@ -43,24 +43,24 @@ the constant. No data-format change, no pagination.**
 - Constant: `const MAX_THREADS_PER_ACCOUNT = 40;`
   (`opencode_vscode/family-portal.mjs:128`).
 - **Creation** `POST /api/me/threads` (`handleMeThreadsCreate`,
-  `:7157-7204`, the `201` at `:7203`): the refusal message is built from the
+  `:7160-7207`, the `201` at `:7206`): the refusal message is built from the
   constant —
   `` `Limite de ${MAX_THREADS_PER_ACCOUNT} discussions atteinte. Supprimez une
-  discussion pour en créer une nouvelle.` `` (`:7168`) — so it now reads
-  « Limite de 40 discussions atteinte »; the check runs before (`:7169-7172`)
-  and after (`:7184-7188`) the OpenCode session creation, `409` in both cases,
-  the fresh session deleted in the race case (`:7185`).
+  discussion pour en créer une nouvelle.` `` (`:7171`) — so it now reads
+  « Limite de 40 discussions atteinte »; the check runs before (`:7172-7175`)
+  and after (`:7187-7191`) the OpenCode session creation, `409` in both cases,
+  the fresh session deleted in the race case (`:7188`).
 - **Batch delete bound** `POST /api/me/threads/delete`:
-  `validateThreadDeleteIds` (`:5080-5102`, the id and duplicate checks at
-  `:5091-5101`) refuses more than
-  `MAX_THREADS_PER_ACCOUNT` ids (`:5085`) with a `400` whose text is also built
-  from the constant (`:5088`), in `handleMeThreadsDelete` (`:7614-7692`, check
-  at `:7621-7624`). A batch of 40 visible threads is therefore accepted; a 41st
+  `validateThreadDeleteIds` (`:5083-5105`, the id and duplicate checks at
+  `:5094-5104`) refuses more than
+  `MAX_THREADS_PER_ACCOUNT` ids (`:5088`) with a `400` whose text is also built
+  from the constant (`:5091`), in `handleMeThreadsDelete` (`:7617-7695`, check
+  at `:7624-7627`). A batch of 40 visible threads is therefore accepted; a 41st
   id is refused.
 - **No other use**: `grep -n MAX_THREADS_PER_ACCOUNT` over
   `opencode_vscode/family-portal.mjs`, `opencode_vscode/family-portal/app.js`
   and `opencode_vscode/*.mjs` returns the declaration (`:128`) and the five
-  reads listed above (`:5085`, `:5088`, `:7168`, `:7169`, `:7184`) — nothing in
+  reads listed above (`:5088`, `:5091`, `:7171`, `:7172`, `:7187`) — nothing in
   `app.js` nor in the wrappers — and no rendering path caps or paginates the
   list.
 - **Tests** (`scripts/test-family-portal.mjs`), one reference per case:

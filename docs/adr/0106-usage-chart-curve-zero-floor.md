@@ -12,9 +12,9 @@ ADR-0098 added the interactive 30-day token chart on `/admin`: a client-side SVG
 rebuilt by `initAdminUsageChart` (`opencode_vscode/family-portal/app.js`), with
 two modes, stacked **bars** (default) and **curves** (monotone cubic Hermite,
 "no overshoot"). The server-side fallback of ADR-0091,
-`renderAdminUsageChart` (`opencode_vscode/family-portal.mjs:2375-2568`), draws
+`renderAdminUsageChart` (`opencode_vscode/family-portal.mjs:2378-2571`), draws
 **bars only** — it has no curve and no path generator; its stacks sit on
-`baseY` by construction (`y = baseY - cumulativePx - h`, `family-portal.mjs:2456-2471`,
+`baseY` by construction (`y = baseY - cumulativePx - h`, `family-portal.mjs:2459-2474`,
 already covered by the "bas <= 216" test). There was therefore nothing to align
 on the server side: the defect is in the client curve.
 

@@ -113,7 +113,7 @@ def check_theme($t; $lbl):
   | (if ($t | has("text")) then check_color($t.text; $lbl + ".text") else $t end)
   | (if ($t | has("font")) then
        if ($t.font | type) != "string" then fail($lbl + ".font : texte attendu")
-       elif (["DejaVu Sans","Liberation Sans","Liberation Serif"] | index($t.font)) == null then
+       elif (["Inter","JetBrains Mono","DejaVu Sans","Liberation Sans","Liberation Serif"] | index($t.font)) == null then
          fail($lbl + ".font : police non autorisee")
        else $t.font end
      else $t end)

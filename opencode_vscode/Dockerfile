@@ -30,17 +30,19 @@ RUN export DEBIAN_FRONTEND=noninteractive \
         xz-utils \
     && rm -rf /var/lib/apt/lists/*
 
-# Poppler (pdftoppm/pdfinfo), LibreOffice Impress (soffice headless) et une
-# police de base pour les captures PDF/PPTX/ODP (ADR-0047). hadolint: versions
-# non epinglees, voulues (paquets Debian bookworm de l'image de base).
+# Poppler (pdftoppm/pdfinfo), LibreOffice Impress (soffice headless) et les
+# polices des documents — DejaVu, Inter, JetBrains Mono (ADR-0108) — hadolint:
+# versions non epinglees, voulues (paquets Debian bookworm de l'image de base).
 # hadolint ignore=DL3008
 RUN export DEBIAN_FRONTEND=noninteractive \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
         fonts-dejavu-core \
+        fonts-inter \
+        fonts-jetbrains-mono \
         libreoffice-impress \
         poppler-utils \
-    && rm -rf /var/lib/apt/lists/*
+    && fc-cache -f && rm -rf /var/lib/apt/lists/*
 
 # Verification de build : les binaires de conversion repondent.
 RUN set -eux; \
