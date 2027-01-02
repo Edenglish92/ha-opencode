@@ -13,13 +13,13 @@ one OpenCode `POST /api/session/<id>/prompt` followed by a sliced long-poll
 `POST /api/experimental/session/<id>/wait`, with a 900 s budget
 (`DEFAULT_TASK_TIMEOUT_MS`, `opencode_vscode/family-portal.mjs:36`) and one
 active turn per account (`runtime.busyThreadId`: refusal in
-`startPromptInThread`, `opencode_vscode/family-portal.mjs:6373`, taken at
-`:6396`, read at the stop `:7398`, released at `:7413`); ADR-0054 and
+`startPromptInThread`, `opencode_vscode/family-portal.mjs:6376`, taken at
+`:6399`, read at the stop `:7401`, released at `:7416`); ADR-0054 and
 ADR-0062 describe that turn. Nothing could stop it. `handleRequest`
-(`opencode_vscode/family-portal.mjs:8083`) exposed, for a thread, `state`,
+(`opencode_vscode/family-portal.mjs:8086`) exposed, for a thread, `state`,
 `messages`, `refresh`, `rename`, `attachments` and `DELETE`, and the composer
 offered only « Joindre », the text area and « Envoyer »
-(`opencode_vscode/family-portal.mjs:1884-1886` and `:1888`, stop button
+(`opencode_vscode/family-portal.mjs:1887-1889` and `:1891`, stop button
 excluded). A wrong question, a tool loop or a long generation therefore cost
 the family the whole budget: the account stayed blocked (any other thread
 answered `409`) until the turn ended by itself, and the interface had no way
@@ -34,7 +34,7 @@ registers `session.interrupt` on `/api/session/:sessionID/interrupt` with the
 optional query `resume` and the response `{interrupted: boolean}`
 (`interrupted=false` when nothing was running); no `abort` route exists
 anywhere in the binary. The portal keeps the slice/timeout classification of
-ADR-0062 (`opencodeRequest`, `opencode_vscode/family-portal.mjs:3584-3666`):
+ADR-0062 (`opencodeRequest`, `opencode_vscode/family-portal.mjs:3587-3669`):
 stopping a turn adds a **third** outcome, distinct from `timeout` — a turn
 stopped by the user must not be reported as a timeout and must not arm the
 `recovering` hydration.
@@ -45,96 +45,96 @@ stopped by the user must not be reported as a timeout and must not arm the
 the thread owner, and an OpenCode interrupt relayed to the long-poll.**
 
 - **Route** `POST /api/me/threads/<id>/stop`
-  (`opencode_vscode/family-portal.mjs:8400-8412`) handled by
-  `handleMeThreadStop` (`:7381-7434`): `requireAuthApi` (401), then `Origin` and
-  CSRF through `guardOriginAndCsrfJson` (403, `:7389`), then the thread looked
+  (`opencode_vscode/family-portal.mjs:8403-8415`) handled by
+  `handleMeThreadStop` (`:7384-7437`): `requireAuthApi` (401), then `Origin` and
+  CSRF through `guardOriginAndCsrfJson` (403, `:7392`), then the thread looked
   up among the caller's own threads only — `findThreadById` returns nothing for
-  another account's thread → `404` (`:7390-7394`); `405` for any other method
-  (`:8401-8404`). When no turn is running in that thread it answers `200`
+  another account's thread → `404` (`:7393-7397`); `405` for any other method
+  (`:8404-8407`). When no turn is running in that thread it answers `200`
   `{ok:true, stopped:false}` (idempotent: a click that races the end of a turn
-  is not an error, `:7401-7404`).
-- **Stop sequence, account freed first**: mark `turn.stopped = true` (`:7407`),
+  is not an error, `:7404-7407`).
+- **Stop sequence, account freed first**: mark `turn.stopped = true` (`:7410`),
   then release the account (`runtime.turn = null`, `runtime.busyThreadId =
   null`), abort the turn's `AbortController` — which releases the long-poll
   `/wait` **and** any in-flight `POST /prompt` — and put the thread at rest
-  through `resetStoppedThreadState` (`:7412-7415`). Only then, best effort and
-  bounded by `DEFAULT_STOP_TIMEOUT_MS = 5000` ms (`:58`, option `:3147`,
-  `interruptOpencodeSession`, `:5627-5639`), `POST
-  /api/session/<id>/interrupt` (`:7416-7431`): the answer therefore arrives at
+  through `resetStoppedThreadState` (`:7415-7418`). Only then, best effort and
+  bounded by `DEFAULT_STOP_TIMEOUT_MS = 5000` ms (`:58`, option `:3150`,
+  `interruptOpencodeSession`, `:5630-5642`), `POST
+  /api/session/<id>/interrupt` (`:7419-7434`): the answer therefore arrives at
   most `stopTimeoutMs` after the click, and the account is already usable when
   it does. The response is `{ok:true, stopped:true, interrupted}` — `interrupted`
   is the OpenCode boolean, or `false` when the call failed or timed out
-  (`:7433`); it is a **response field only**, the journal line is
-  `thread_stop` with `result:'ok'` and no session id (`:7432`), and `logAuth`
-  has no field to record an interruption failure (`:3262-3272`).
-- **A turn object per account** (`createTurn`, `:6175-6179`,
-  `runtime.turn` set at `:6398`): `{seq, threadId, stopped, controller}`. Both
-  `/prompt` (`submitPromptToOpencode(…, signal)`, `:6116`, call at `:6265`) and
-  the long-poll `/wait` (`:6277-6285`) carry `signal`; an external abort is
+  (`:7436`); it is a **response field only**, the journal line is
+  `thread_stop` with `result:'ok'` and no session id (`:7435`), and `logAuth`
+  has no field to record an interruption failure (`:3265-3275`).
+- **A turn object per account** (`createTurn`, `:6178-6182`,
+  `runtime.turn` set at `:6401`): `{seq, threadId, stopped, controller}`. Both
+  `/prompt` (`submitPromptToOpencode(…, signal)`, `:6119`, call at `:6268`) and
+  the long-poll `/wait` (`:6280-6288`) carry `signal`; an external abort is
   classified `OpencodeError('stopped')` in `opencodeRequest` (`onExternalAbort`,
-  `:3598-3605`; throws at `:3622` and `:3652`) instead of `timeout` or
+  `:3601-3608`; throws at `:3625` and `:3655`) instead of `timeout` or
   `unavailable`. The `finally` of `runPromptTask` writes nothing unless the turn
   is still the current one — `promptAccepted` included, since the state is per
-  thread (`:6359-6368`).
+  thread (`:6362-6371`).
 - **Per-thread state, monotone per-turn identity**: `state` belongs to the
   thread, not to the turn, and the early account release lets a turn B start —
   and even **finish** — on the same thread while turn A is still settling.
   `state.turnSerial` is a **per-thread** counter incremented by each `createTurn`
-  (`:6176-6177`) — deliberately not the account-wide counter it replaced: a turn
+  (`:6179-6180`) — deliberately not the account-wide counter it replaced: a turn
   on **another** thread of the same account leaves this thread's identity
   untouched — and so "nothing since" and "a turn started and ended" can never be
   confused as they would be with `runtime.turn === null`. `settleStoppedTurn`
-  (`:6209-6249`) tests `isCurrentTurn()`, i.e.
-  `state.turnSerial === turn.seq` (`:6210-6211`), before its own writes
-  (`:6212`), and again after the second `interrupt` (`:6236`); the state
-  generation is read **before** the interruption (`:6218`) and the re-read
-  applies only if generation and turn are unchanged (`:6242`). A newer turn B on
+  (`:6212-6252`) tests `isCurrentTurn()`, i.e.
+  `state.turnSerial === turn.seq` (`:6213-6214`), before its own writes
+  (`:6215`), and again after the second `interrupt` (`:6239`); the state
+  generation is read **before** the interruption (`:6221`) and the re-read
+  applies only if generation and turn are unchanged (`:6245`). A newer turn B on
   the same thread is neither reset nor overwritten, and a turn on another thread
   does not cut A's settlement short (re-read and second interrupt still happen).
   A turn start that **fails** restores the counter (`state.turnSerial =
-  prevTurnSerial`, `:6445`): without it, `createTurn` having already incremented
+  prevTurnSerial`, `:6448`): without it, `createTurn` having already incremented
   it before the `try`, a failed start would invalidate `isCurrentTurn()` for a
   settlement still in flight.
 - **Per-thread lock while the route's interrupt is in flight**: the OpenCode
   interrupt targets the **session**, not the turn, and the route's own call
-  (`:7424-7431`) is not covered by A's identity check. `runtime.stoppingThreads`
+  (`:7427-7434`) is not covered by A's identity check. `runtime.stoppingThreads`
   (a per-thread `Set`, `beginStopping`/`endStopping`/`isStopping`,
-  `:6156-6166`) is held **only by the route**, around its single
-  `interruptOpencodeSession` (`:7424`, `:7430`), so it lasts at most
+  `:6159-6169`) is held **only by the route**, around its single
+  `interruptOpencodeSession` (`:7427`, `:7433`), so it lasts at most
   `stopTimeoutMs` after the click and is dropped in a `finally`. Two routes
   honour it on the stopped thread while it is held: `POST
-  /api/me/threads/<id>/messages` (`:7292-7298`) and the legacy `POST
-  /api/me/messages`, which targets the account's latest thread (`:7054-7061`) —
+  /api/me/threads/<id>/messages` (`:7295-7301`) and the legacy `POST
+  /api/me/messages`, which targets the account's latest thread (`:7057-7064`) —
   both answer `409` "L'arrêt de l'atelier est en cours…". The settled turn's
-  second `interrupt` (`family-portal.mjs:6229-6233`) is sent **only when the
-  session id is known** — `settleStoppedTurn` returns at `:6215` when its
+  second `interrupt` (`family-portal.mjs:6232-6236`) is sent **only when the
+  session id is known** — `settleStoppedTurn` returns at `:6218` when its
   `sessionId` is `null` (a `/prompt` cancelled before it returned) — and takes
   **no** lock, so a message sent after the stop response is accepted at once
   (see the known limits in Consequences and Known limits). Only the stopped
   thread is refused; the account's other threads stay free.
 - **No phantom message, in both endings (and no later conclusion)**: an
   interrupted turn can end through the catch branch (`err.kind === 'stopped'`,
-  `:6322-6328`) or through the **nominal** path when the interruption makes
-  `/wait` answer `200` and the loop leaves by `break` (`:6286`). One tested
+  `:6325-6331`) or through the **nominal** path when the interruption makes
+  `/wait` answer `200` and the loop leaves by `break` (`:6289`). One tested
   checkpoint covers both: `turn.stopped` is read after the message read that
-  follows the loop (`:6304-6307`), before the `NO_REPLY_WARNING` of `:6314` can
+  follows the loop (`:6307-6310`), before the `NO_REPLY_WARNING` of `:6317` can
   be written (a stop arriving during that read falls there too). Both endings
   call `settleStoppedTurn`, which starts with `resetStoppedThreadState`
-  (`:6188-6198`): `promptAccepted`, `recovering`, `historyUnavailable`,
+  (`:6191-6201`): `promptAccepted`, `recovering`, `historyUnavailable`,
   probe/warning counters and `lastError` cleared, plus the marker `stoppedTurn`
-  (`:6196`). That marker makes the later re-reads of the thread — forced
+  (`:6199`). That marker makes the later re-reads of the thread — forced
   refresh, hydration — skip the `NO_REPLY_WARNING` conclusion
-  (`hydrateThreadHistory`, `:5885`, `:5919`, `:5939`, `:5955`, `:5969`) and
+  (`hydrateThreadHistory`, `:5888`, `:5922`, `:5942`, `:5958`, `:5972`) and
   keeps a stopped thread at rest even when OpenCode still reports the session
-  busy (`state.recovering = !stoppedByUser`, `:5910`); it is cleared by a real
-  assistant reply (`:5896`), by the start of the next turn (`:6407`, restored on
-  failure `:6439`) and by `resetThreadRuntimeState` (`:5499`). The history keeps
+  busy (`state.recovering = !stoppedByUser`, `:5913`); it is cleared by a real
+  assistant reply (`:5899`), by the start of the next turn (`:6410`, restored on
+  failure `:6442`) and by `resetThreadRuntimeState` (`:5502`). The history keeps
   the optimistic user message and what the agent really wrote (usually
   nothing).
 - **Interface**: `#stop-turn` `.stop-btn` (« Arrêter », `aria-label` « Arrêter la
   réponse de l'atelier ») in the composer before the send button, `type="button"`
   so it never submits the form, `hidden` in the served markup
-  (`opencode_vscode/family-portal.mjs:1887`); `app.js` shows it only while the
+  (`opencode_vscode/family-portal.mjs:1890`); `app.js` shows it only while the
   server reports the thread `busy` (`if (stopBtn) stopBtn.hidden = lastBusy !==
   true;`, `opencode_vscode/family-portal/app.js:4697`), never for
   `awaitingReply` alone or for `accountBusy`. The click handler
@@ -163,7 +163,7 @@ the thread owner, and an OpenCode interrupt relayed to the long-poll.**
   still in flight (`promptHandler` delayed, the request is aborted and no
   `/wait` is ever opened), a stop landing in the nominal path right after a
   `/wait` 200 with the message read held (no `NO_REPLY_WARNING`; red if the
-  `family-portal.mjs:6304` checkpoint is removed), `/interrupt` answering HTTP
+  `family-portal.mjs:6307` checkpoint is removed), `/interrupt` answering HTTP
   500 then hanging past `stopTimeoutMs` (`interrupted:false`, thread and account
   freed, response bounded by `stopTimeoutMs` plus a short margin), the account
   freed **before** `/interrupt` returns while the stopped thread refuses a new
@@ -207,22 +207,22 @@ the thread owner, and an OpenCode interrupt relayed to the long-poll.**
   never stays blocked on a dead call — and the response carries
   `interrupted:false`; **that failure is not recorded in the journal**: the
   `thread_stop` record is written with `result:'ok'` and `logAuth` has no field
-  for an interruption outcome (`family-portal.mjs:3262-3272`, `:7432`).
+  for an interruption outcome (`family-portal.mjs:3265-3275`, `:7435`).
 - The account is released before the interrupt call, so the response to the
   click is bounded by `stopTimeoutMs` (5 s) and new turns are accepted on the
   other threads while the call is still pending. On the stopped thread itself,
   both write routes answer `409` for the duration of that call
-  (`stoppingThreads`, `:7292-7298` and the legacy route `:7054-7061`): the
+  (`stoppingThreads`, `:7295-7301` and the legacy route `:7057-7064`): the
   interrupt targets the session, so a new turn started there in that window
   would see its `/prompt` killed by it. The lock lasts at most `stopTimeoutMs`,
   is dropped in a `finally`, and **is not taken** by the settled turn's second
-  `interrupt` (`:6229-6233`), so a message sent after the stop response is
+  `interrupt` (`:6232-6236`), so a message sent after the stop response is
   accepted immediately.
 - `threadStatePayload` is unchanged: the `stoppedTurn` marker stays internal to
   the portal (no API field). A stopped thread therefore reports
   `lastError: null` after a forced refresh, where the same refresh before this
   change printed « L'agent s'est arrêté sans répondre… ». **The marker lives in
-  memory only** (`state.stoppedTurn`, `:6196`): after a portal restart, a forced
+  memory only** (`state.stoppedTurn`, `:6199`): after a portal restart, a forced
   refresh of a thread whose last turn was stopped concludes « sans réponse »
   again. No format of `/data/portal/accounts.json` is touched to persist it.
 - `state.turnSerial`, `state.stoppedTurn` and `runtime.stoppingThreads` are
@@ -238,7 +238,7 @@ the thread owner, and an OpenCode interrupt relayed to the long-poll.**
 
 1. **A turn started on the stopped thread while the settled turn's second
    `interrupt` is in flight can be interrupted.** That call takes no lock
-   (`family-portal.mjs:6229-6233`) so the thread stays usable right after the stop response; it
+   (`family-portal.mjs:6232-6236`) so the thread stays usable right after the stop response; it
    is bounded by `stopTimeoutMs` and, in practice, lasts one local HTTP round
    trip. A `/prompt` accepted by OpenCode in that window is killed by the
    session-wide interrupt; the new turn then ends with the ordinary
@@ -263,12 +263,12 @@ the thread owner, and an OpenCode interrupt relayed to the long-poll.**
 6. **A stop while `POST /prompt` is still being sent gets no second
    `interrupt`.** `settleStoppedTurn` sends its second, idempotent `interrupt`
    only when the session id is known — it returns at
-   `family-portal.mjs:6215` when its `sessionId` argument is `null`, which is
+   `family-portal.mjs:6218` when its `sessionId` argument is `null`, which is
    the case when the in-flight `/prompt` was cancelled by the turn signal
    before `submitPromptToOpencode` returned. The thread's
    `opencodeSessionId` exists (it is set by `ensureThreadSession` before the
    `/prompt` is sent), but that local value is not handed to the settlement: the
-   stop therefore relies on the route's single `interrupt` (`:7426`) to have
+   stop therefore relies on the route's single `interrupt` (`:7429`) to have
    stopped the agent. If OpenCode started the agent after that call, it runs on
    un-interrupted; the portal itself stays at rest (marker set, `lastError`
    null, account free) and the thread's next re-read shows whatever the agent
@@ -276,17 +276,17 @@ the thread owner, and an OpenCode interrupt relayed to the long-poll.**
 
 ## Rollback
 
-Remove the button from the markup (`family-portal.mjs:1887`), its `app.js`
+Remove the button from the markup (`family-portal.mjs:1890`), its `app.js`
 wiring (`app.js:4697,5425-5478`), the `.stop-btn` CSS block, the route
-(`family-portal.mjs:8400-8412`) and `handleMeThreadStop` (`:7381-7434`),
-`interruptOpencodeSession` (`:5627-5639`), the stopping lock
-(`beginStopping`/`endStopping`/`isStopping`, `:6156-6166`, the `409` of
-`:7292-7298` and of the legacy route `:7054-7061`), `resetStoppedThreadState`
-(`:6188-6198`), `settleStoppedTurn` (`:6209-6249`), `state.turnSerial` and the
-monotone identity (`:6176-6177`, `:6210-6211`), the `turn.stopped` checkpoint
-of the nominal path (`:6304-6307`), the `stoppedTurn` marker and its uses in
-`hydrateThreadHistory` (`:5885`, `:5896`, `:5910`, `:5919`, `:5939`, `:5955`,
-`:5969`), the `turn` object and the `signal` parameter of `/prompt`
+(`family-portal.mjs:8403-8415`) and `handleMeThreadStop` (`:7384-7437`),
+`interruptOpencodeSession` (`:5630-5642`), the stopping lock
+(`beginStopping`/`endStopping`/`isStopping`, `:6159-6169`, the `409` of
+`:7295-7301` and of the legacy route `:7057-7064`), `resetStoppedThreadState`
+(`:6191-6201`), `settleStoppedTurn` (`:6212-6252`), `state.turnSerial` and the
+monotone identity (`:6179-6180`, `:6213-6214`), the `turn.stopped` checkpoint
+of the nominal path (`:6307-6310`), the `stoppedTurn` marker and its uses in
+`hydrateThreadHistory` (`:5888`, `:5899`, `:5913`, `:5922`, `:5942`, `:5958`,
+`:5972`), the `turn` object and the `signal` parameter of `/prompt`
 and `/wait`; the server then behaves as in 0.35.2: a turn runs to its end or to
 the 900 s budget, and a forced refresh of a thread without an answer prints
 « L'agent s'est arrêté sans répondre… » again. No stored data changes:

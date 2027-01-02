@@ -143,3 +143,5 @@ Four digits, assigned at creation, never reused. No file is deleted.
 | [0105](0105-portal-threads-40.md) | Family portal: discussion threads per account raised from 20 to 40 (amends ADR-0054) | accepted | 2027-01-01 |
 | [0106](0106-usage-chart-curve-zero-floor.md) | Atelier admin: the usage curve never dips below the zero axis (absolute slope bound and clip to `baseY`) (amends ADR-0098) | accepted | 2027-01-01 |
 | [0107](0107-memory-commit-message-consumed.md) | Memory commits: a successful commit consumes the message file (amends ADR-0034) | accepted | 2027-01-01 |
+| [0108](0108-portal-self-hosted-fonts.md) | Family portal and documents: self-hosted Inter and JetBrains Mono fonts (amends ADR-0066, ADR-0100, ADR-0101, ADR-0104) | accepted | 2027-01-01 |
+| [0109](0109-portal-thread-visual-base.md) | Family portal: thread visual base (`classic`), stepped activity indicator, chips (amends ADR-0066) | accepted | 2027-01-01 |

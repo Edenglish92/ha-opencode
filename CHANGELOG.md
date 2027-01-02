@@ -1,5 +1,105 @@
 # Changelog
 
+## 0.37.0
+
+- **Family portal: self-hosted Inter and JetBrains Mono fonts (ADR: 0108)**:
+  item 22 of `PLAN-ADDON.md` §5, lot 1 (the thread rework lot 3 follows in the
+  same 0.37.0 line). Inter 4.1
+  (`inter-variable.woff2`, variable weight 100–900) and JetBrains Mono 2.304
+  (`jetbrains-mono-regular.woff2` 400, `jetbrains-mono-bold.woff2` 700) are
+  vendored in `opencode_vscode/family-portal/fonts/` with their OFL 1.1
+  licences (`OFL-Inter.txt`, `OFL-JetBrainsMono.txt`) and served by the
+  portal itself through `STATIC_FILES`
+  (`opencode_vscode/family-portal.mjs:180-182`, `font/woff2`), so the CSP is
+  unchanged (`font-src 'self' data:`, `script-src 'self'`) and nothing leaves
+  the origin. `opencode_vscode/family-portal/app.css:5-6` puts the hosted
+  families first and keeps the system stacks as fallbacks; three `@font-face`
+  blocks with `font-display: swap` are appended at the end of the sheet
+  (`app.css:3429-3456`) so no existing line reference moves. The service worker
+  caches them cache-first (`opencode_vscode/family-portal/sw.js:15-23`) and its
+  cache name goes `atelier-static-v5` → `atelier-static-v6` (`sw.js:7`), so
+  installed PWAs drop the old cache. Tests
+  (`scripts/test-family-portal.mjs`): the PWA test checks the three fonts
+  served without session (200, `font/woff2`, `nosniff`, CSP unchanged, `wOF2`
+  magic), the service worker `install` asset list and the `CACHE_NAME`
+  assertions (`:7955`, `:10205`, `:22556`, v6); new section 44 (`:22513`) pins the CSS side, the OFL texts
+  and a 404 for an unknown font. Docs:
+  `opencode_vscode_famille/DOCS.md:886,2329-2334`,
+  `opencode_vscode_famille/README.md:122`, `opencode_vscode/DOCS.md:111`.
+  Line references into `family-portal.mjs` and `sw.js` were re-pointed (+3
+  after `family-portal.mjs:179`, +3 after `sw.js:20`) in ADR-0104, ADR-0105,
+  ADR-0106 and the family documentation.
+
+- **Atelier documents: Inter and JetBrains Mono in HTML pages and PPTX
+  (ADR: 0108, lot 2)**: `THEME_FONTS` now also allows `Inter` and
+  `JetBrains Mono` (`opencode_vscode/atelier-create.mjs:48`, same list in the
+  `jq` validator of `opencode_vscode/atelier-create.sh:116`); the ten
+  sans-serif named themes take `font: 'Inter'`, `papier` and `sable` keep
+  `Liberation Serif` (`:57-70`), and a custom theme without `font` defaults
+  to `Inter` (`:1657`). `PAGE_CSP` and `DOC_CSP` go from `font-src 'none'`
+  to `font-src data:` (`:106-107`), everything else unchanged (`script-src
+  'none'`, no network). A sans-serif HTML fiche embeds the variable Inter
+  (weight 100–900, the portal's `inter-variable.woff2`) as a base64
+  `@font-face` (`atelier-create.mjs:2348,2361,2785-2806`): **+469 954 bytes
+  (≈ +459 KiB) per page**. Inter is the **only** embedded face (guard `font !==
+  'Inter'`): a serif theme or a custom theme naming JetBrains Mono, DejaVu Sans
+  or Liberation Sans/Serif embeds nothing and falls back to the reader's stack
+  — tested (section i of `scripts/test-atelier-create.sh`). PPTX slides already declare `fontFace: theme.font` — now `Inter`.
+  The image installs Debian `fonts-inter` and `fonts-jetbrains-mono` and runs
+  `fc-cache -f` at build (`opencode_vscode/Dockerfile:41-45`), so LibreOffice
+  and Chromium render the same face (`.woff2` files are ignored by fontconfig).
+  Skill `design-ui` (workspace): self-hosted fonts instead of system fonts,
+  `font-src data:` in the quoted CSP, stale `atelier-create.mjs:79` fixed to
+  `:107`, `templates/theme.css` and `references/themes.md` on Inter;
+  `atelier-agent.json` prompt: allowed `font` list and direction bullet.
+  Tests (`scripts/test-atelier-create.sh`, sections h and i): font per named
+  theme, parity `Inter`/`JetBrains Mono`, `THEME_FONTS` and both CSPs, real
+  generated HTML (`foret`: `font-src data:`, one `@font-face` `data:font/woff2`,
+  > 400 kB; `papier`: no `@font-face`, `Liberation Serif`, < 20 kB) and PPTX
+  (`typeface="Inter"` in the slide XML). Docs
+  `opencode_vscode_famille/DOCS.md:1157-1160,1203-1209,1259-1270`; line
+  references into `Dockerfile` were re-pointed (+2 after `:40`). No line
+  reference into `atelier-create.mjs` moves (in-place edits, code appended at
+  the end).
+
+- **Family portal: thread visual base, stepped activity indicator, chips
+  (ADR: 0109, lot 3 of item 22)**: the `classic` base is restyled by rules
+  appended at the end of `app.css` (`:3458-3664,3666-3705,3707-3729,3731-3746`) — no existing line moves:
+  radii 6/8/10/14 (`--radius-*`), shadows `--shadow-hairline` /
+  `--shadow-raised` / `--shadow-overlay` in light and dark, one easing
+  `--ease-standard: cubic-bezier(0.23, 1, 0.32, 1)`, durations 120/200/320 ms,
+  keyframes `shimmer`, `fade-up`, `pop-in`, `caret-blink`. Bubbles go to
+  14 px radius with a 6 px attached corner and a hairline, and assistant
+  bubbles carry the 2 px `--accent` rule (signature; ≥ 3:1 on
+  `--assistant-bubble` in light, dark, violet and amber). `#typing` becomes a
+  card with three `.typing-step` bars — one current bar per phase (accent +
+  `shimmer`), passed bars solid, future bars at `--border` —, a `data-phase` (sent | working |
+  active | idle) driven by the real `busy`/`activity`/`awaitingReply` state
+  and `#typing-elapsed` in seconds (`family-portal.mjs:1881`,
+  `app.js:4700-4704,5819-5846`; one 1 s timer, cleared on hide, no fake
+  progress). The draft cursor blinks softly (`caret-blink`) with a halo tail.
+  Composer and `#typing` gutters now follow `.messages` padding at every
+  width (`:3666-3705`), and the composer label « Joindre » stays on one row
+  with its icon — icon only below 600 px by an appended `@media (max-width: 599px)`,
+  restored from 600 px by the `@media (min-width: 600px)` already present since
+  `origin/main` (`:3134-3143`), 44x44 target at every width —
+  (`label { flex-direction: column }` also matched `.attach-label`;
+  `:3707-3729`). The empty-state suggestions become chips (radius 14, hairline then raised,
+  `pop-in` staggered, 40 px kept, still built with `textContent`), their hover/
+  focus/active states lowered with `:where()` so the four style overlays keep
+  winning **in those states**; `.empty-mark` stays classic-only (3d/glass/paper
+  keep 16 px without shadow, `:3731-3746`). The
+  `flat`/`3d`/`glass`/`paper` overlays keep winning by specificity, a second
+  `prefers-reduced-motion` block neutralises the new animations (including
+  `.typing-step`, `transition: none` and the cancelled hover lift). Tests
+  (`scripts/test-family-portal.mjs`): activity test reworked with fake timers
+  (idle → working → 3 s → active → sent → idle) and new section 45
+  (`:22587`) on tokens, keyframes, base rules, overlays, reduced motion, AA
+  contrasts, CSP and no `innerHTML`. Docs
+  `opencode_vscode_famille/DOCS.md:787-789,808-812,846-847,854,869,910-912`.
+  Capture fixture (outside the repo):
+  `/share/opencode/captures/thread-redesign-0.37.0/`.
+
 ## 0.36.0
 
 - **Family portal: « Arrêter » button to stop a running turn (ADR: 0104)**:

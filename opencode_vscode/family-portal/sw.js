@@ -2,9 +2,9 @@
 // ressources statiques publiques. Les navigations et appels API passent
 // toujours par le reseau (aucune reponse authentifiee en cache).
 // app.js/app.css/pwa.js sont network-first pour qu'une mise a jour front soit
-// prise en compte sans attendre un nouveau sw.js ; les icones restent
-// cache-first (repli hors ligne sur le cache pour tous).
-const CACHE_NAME = 'atelier-static-v5';
+// prise en compte sans attendre un nouveau sw.js ; les icones et les polices
+// (immuables) restent cache-first (repli hors ligne sur le cache pour tous).
+const CACHE_NAME = 'atelier-static-v6';
 const NETWORK_FIRST_ASSETS = [
   '/static/app.css',
   '/static/theme.js',
@@ -17,6 +17,9 @@ const CACHE_FIRST_ASSETS = [
   '/static/icon-512.png',
   '/static/icon-maskable-192.png',
   '/static/icon-maskable-512.png',
+  '/static/fonts/inter-variable.woff2',
+  '/static/fonts/jetbrains-mono-regular.woff2',
+  '/static/fonts/jetbrains-mono-bold.woff2',
 ];
 const STATIC_ASSETS = [...NETWORK_FIRST_ASSETS, ...CACHE_FIRST_ASSETS];
 const NETWORK_FIRST_PATHS = new Set(NETWORK_FIRST_ASSETS);

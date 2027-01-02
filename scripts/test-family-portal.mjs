@@ -3466,6 +3466,15 @@ test('PWA : manifest, service worker et icones publics sans session', async () =
       }
     }
 
+    for (const font of ['inter-variable', 'jetbrains-mono-regular', 'jetbrains-mono-bold']) {
+      const res = await anon.get(`/static/fonts/${font}.woff2`);
+      assert.equal(res.status, 200, `${font}.woff2`);
+      assert.equal(res.headers.get('content-type'), 'font/woff2');
+      assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+      assert.equal(res.headers.get('content-security-policy'), CSP);
+      assert.equal(res.bytes.subarray(0, 4).toString('latin1'), 'wOF2');
+    }
+
     const sw = await anon.get('/sw.js');
     assert.equal(sw.status, 200);
     assert.match(sw.headers.get('content-type'), /^application\/javascript/);
@@ -3475,6 +3484,9 @@ test('PWA : manifest, service worker et icones publics sans session', async () =
     assert.ok(sw.text.includes('/static/app.js'));
     assert.ok(sw.text.includes('/static/icon-192.png'));
     assert.ok(sw.text.includes('/static/icon-512.png'));
+    assert.ok(sw.text.includes('/static/fonts/inter-variable.woff2'));
+    assert.ok(sw.text.includes('/static/fonts/jetbrains-mono-regular.woff2'));
+    assert.ok(sw.text.includes('/static/fonts/jetbrains-mono-bold.woff2'));
     assert.ok(!sw.text.includes('/api/'));
 
     // Comportement du service worker : install/activate, network-first sur
@@ -3599,6 +3611,9 @@ test('PWA : manifest, service worker et icones publics sans session', async () =
       '/static/icon-512.png',
       '/static/icon-maskable-192.png',
       '/static/icon-maskable-512.png',
+      '/static/fonts/inter-variable.woff2',
+      '/static/fonts/jetbrains-mono-regular.woff2',
+      '/static/fonts/jetbrains-mono-bold.woff2',
     ]);
     assert.equal(skipWaitingCalled, 1);
 
@@ -7937,7 +7952,7 @@ test('UI 0.14.2 (statique) : contrastes WCAG, regles 44 px mobiles, focus, theme
   const pwaJs = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'pwa.js'), 'utf8');
   assert.ok(pwaJs.includes('AtelierThemeCore'));
   const swJs = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'sw.js'), 'utf8');
-  assert.match(swJs, /const CACHE_NAME = 'atelier-static-v5'/);
+  assert.match(swJs, /const CACHE_NAME = 'atelier-static-v6'/);
   assert.ok(swJs.includes('/static/theme.js'));
 });
 
@@ -9733,8 +9748,11 @@ test('UI activite : #typing-label, #status et libelle de travail suivent data.ac
   // #typing n est plus une zone live : #status (role=status) annonce seul.
   assert.match(
     portalSource,
-    /<div id="typing" class="typing" aria-hidden="true" hidden><span class="spinner" aria-hidden="true"><\/span><span id="typing-label">L'atelier travaille…<\/span><\/div>/,
+    /<div id="typing" class="typing" aria-hidden="true" hidden data-phase="sent"><span class="spinner" aria-hidden="true"><\/span><span class="typing-body"><span id="typing-label">L'atelier travaille…<\/span><span class="typing-steps" aria-hidden="true"><span class="typing-step"><\/span><span class="typing-step"><\/span><span class="typing-step"><\/span><\/span><\/span><span id="typing-elapsed" class="typing-elapsed" aria-hidden="true"><\/span><\/div>/,
   );
+  // Etapes et duree de l'indicateur (ADR-0109) : ni script ni style en ligne.
+  assert.ok(!/<div id="typing"[^>]*\bstyle=/.test(portalSource));
+  assert.ok(!/id="typing"[^>]*\bon[a-z]+=/.test(portalSource));
   assert.ok(!/id="typing"[^>]*role="status"/.test(portalSource), 'pas de role status sur #typing');
   assert.match(appSource, /var typingLabelEl = document\.getElementById\('typing-label'\);/);
   assert.match(appSource, /var lastActivity = null;/);
@@ -9774,40 +9792,78 @@ test('UI activite : #typing-label, #status et libelle de travail suivent data.ac
   );
   assert.match(
     updateTypingSource,
-    /typingEl\.hidden = !\(lastBusy === true \|\| awaitingReply === true\);/,
+    /if \(typingEl\) \{ typingEl\.hidden = !\(lastBusy === true \|\| awaitingReply === true\); updateTypingSteps\(lastBusy === true, awaitingReply === true, lastActivity\); \}/,
   );
+  const stepsStart = appSource.indexOf('function updateTypingSteps(');
+  const stepsEnd = appSource.indexOf('\n  }\n', stepsStart);
+  assert.ok(stepsStart > 0 && stepsEnd > stepsStart, 'fonctions d etapes presentes (ADR-0109)');
+  const stepsSource = appSource.slice(stepsStart, stepsEnd);
+  assert.match(stepsSource, /function resetTypingTimer\(\)/);
+  assert.match(stepsSource, /function renderTypingElapsed\(\)/);
+  assert.match(stepsSource, /var phase = busy \? \(activity \? 'active' : 'working'\) : \(awaiting \? 'sent' : 'idle'\);/);
 
   const context = vm.createContext({});
   vm.runInContext(
     [
-      'var typingEl = { hidden: true };',
+      "var typingEl = { hidden: true, attrs: {}, setAttribute: function (k, v) { this.attrs[k] = v; } };",
       "var typingLabelEl = { textContent: '' };",
+      "var typingElapsedEl = { textContent: '' };",
+      'var typingShownAt = 0;',
+      'var typingTimer = null;',
+      'var timers = [];',
+      'var setInterval = function (fn) { timers.push(fn); return timers.length; };',
+      'var clearInterval = function () { timers.length = 0; };',
+      'var now = 1700000000000;',
+      'Date.now = function () { return now; };',
       'var lastBusy = false;',
       'var awaitingReply = false;',
       'var lastActivity = null;',
       setTextSource,
       updateTypingSource,
+      stepsSource,
       'updateTyping();',
-      'var first = { hidden: typingEl.hidden, label: typingLabelEl.textContent };',
+      'var first = { hidden: typingEl.hidden, label: typingLabelEl.textContent, phase: typingEl.attrs["data-phase"], elapsed: typingElapsedEl.textContent, timers: timers.length };',
       'lastBusy = true;',
-      "lastActivity = \"Création de la présentation : Sortie scolaire\";",
       'updateTyping();',
-      'var second = { hidden: typingEl.hidden, label: typingLabelEl.textContent };',
+      'var second = { hidden: typingEl.hidden, label: typingLabelEl.textContent, phase: typingEl.attrs["data-phase"], elapsed: typingElapsedEl.textContent, timers: timers.length };',
+      'now += 3000; timers[0]();',
+      'var ticked = { elapsed: typingElapsedEl.textContent };',
+      'lastActivity = "Création de la présentation : Sortie scolaire";',
+      'updateTyping();',
+      'var active = { hidden: typingEl.hidden, label: typingLabelEl.textContent, phase: typingEl.attrs["data-phase"], elapsed: typingElapsedEl.textContent };',
       'lastBusy = false;',
       'lastActivity = null;',
+      'awaitingReply = true;',
       'updateTyping();',
-      'var third = { hidden: typingEl.hidden, label: typingLabelEl.textContent };',
-      'this.__activityUi = { first: first, second: second, third: third };',
+      'var sent = { hidden: typingEl.hidden, label: typingLabelEl.textContent, phase: typingEl.attrs["data-phase"] };',
+      'awaitingReply = false;',
+      'updateTyping();',
+      'var last = { hidden: typingEl.hidden, label: typingLabelEl.textContent, phase: typingEl.attrs["data-phase"], elapsed: typingElapsedEl.textContent, timers: timers.length };',
+      'this.__activityUi = { first: first, second: second, ticked: ticked, active: active, sent: sent, last: last };',
     ].join('\n'),
     context,
   );
   const result = context.__activityUi;
   assert.equal(result.first.hidden, true);
   assert.equal(result.first.label, "L'atelier travaille…");
+  assert.equal(result.first.phase, 'idle');
+  assert.equal(result.first.elapsed, '');
+  assert.equal(result.first.timers, 0);
   assert.equal(result.second.hidden, false);
-  assert.equal(result.second.label, 'Création de la présentation : Sortie scolaire');
-  assert.equal(result.third.hidden, true);
-  assert.equal(result.third.label, "L'atelier travaille…");
+  assert.equal(result.second.phase, 'working');
+  assert.equal(result.second.elapsed, '0 s');
+  assert.equal(result.second.timers, 1, 'un seul minuteur, pas un par rendu');
+  assert.equal(result.ticked.elapsed, '3 s');
+  assert.equal(result.active.hidden, false);
+  assert.equal(result.active.label, 'Création de la présentation : Sortie scolaire');
+  assert.equal(result.active.phase, 'active');
+  assert.equal(result.active.elapsed, '3 s');
+  assert.equal(result.sent.phase, 'sent');
+  assert.equal(result.sent.label, "L'atelier travaille…");
+  assert.equal(result.last.hidden, true);
+  assert.equal(result.last.phase, 'idle');
+  assert.equal(result.last.elapsed, '');
+  assert.equal(result.last.timers, 0, 'minuteur libere quand le bloc est masque');
 });
 
 // ---------------------------------------------------------------------------
@@ -10146,7 +10202,7 @@ function extractDesignDeclarations(cssText, style) {
 test('Design CSS : flat/3d/glass/paper, composants, variables texte intactes, mouvement reduit et SW v5', () => {
   const cssText = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'app.css'), 'utf8');
   const swJs = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'sw.js'), 'utf8');
-  assert.ok(swJs.includes("const CACHE_NAME = 'atelier-static-v5'"));
+  assert.ok(swJs.includes("const CACHE_NAME = 'atelier-static-v6'"));
 
   const components = [
     '.bar',
@@ -22448,4 +22504,367 @@ test('graphique 0.36.0 : repli serveur inchange — barres posees sur baseY, auc
   for (const rect of rects) {
     assert.ok(rect.y + rect.h <= baseY, `bas de barre <= ${baseY} (${rect.y + rect.h})`);
   }
+});
+
+// ---------------------------------------------------------------------------
+// 44. Lot 1 0.37.0 : polices auto-hebergees Inter et JetBrains Mono (ADR-0108)
+// ---------------------------------------------------------------------------
+
+test('polices 0.37.0 : Inter et JetBrains Mono auto-hebergees, OFL jointes, CSP inchangee, SW v6', async () => {
+  const css = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'app.css'), 'utf8');
+  const swJs = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'sw.js'), 'utf8');
+
+  // Piles de polices : la police auto-hebergee en tete, les replis systeme
+  // restent derriere (hors ligne, machine sans la police).
+  assert.match(css, /--font-sans:\s*"Inter",\s*system-ui,/);
+  assert.match(css, /--font-mono:\s*"JetBrains Mono",\s*ui-monospace,/);
+
+  // Trois @font-face, tous en font-display: swap et en woff2 meme origine ;
+  // declarations ajoutees en fin de feuille, apres le bouton Arreter (0.36.0).
+  const faces = css.match(/@font-face\s*\{[^}]*\}/g) || [];
+  assert.equal(faces.length, 3, 'trois declarations @font-face');
+  for (const face of faces) {
+    assert.ok(face.includes('font-display: swap'), face.slice(0, 80));
+    assert.match(face, /src: url\("\/static\/fonts\/[a-z0-9-]+\.woff2"\) format\("woff2"\);/);
+    assert.ok(!/https?:\/\//.test(face), 'aucune origine externe');
+  }
+  assert.ok(
+    faces.some((f) => f.includes('font-family: "Inter"') && f.includes('font-weight: 100 900')),
+    'Inter variable 100-900',
+  );
+  assert.ok(
+    faces.some((f) => f.includes('font-family: "JetBrains Mono"') && f.includes('font-weight: 400')),
+    'JetBrains Mono 400',
+  );
+  assert.ok(
+    faces.some((f) => f.includes('font-family: "JetBrains Mono"') && f.includes('font-weight: 700')),
+    'JetBrains Mono 700',
+  );
+  const firstFace = css.indexOf('@font-face');
+  const stopRule = css.indexOf('.stop-btn:hover:not(:disabled)');
+  assert.ok(stopRule > 0 && firstFace > stopRule, '@font-face en fin de feuille');
+  assert.ok(!/https?:\/\//.test(css), 'aucune ressource externe dans app.css');
+
+  // Licences OFL 1.1 jointes aux fichiers de police.
+  for (const name of ['OFL-Inter.txt', 'OFL-JetBrainsMono.txt']) {
+    const txt = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'fonts', name), 'utf8');
+    assert.match(txt, /Copyright/);
+    assert.match(txt, /SIL Open Font License, Version 1\.1/);
+  }
+
+  // Service worker : polices en cache-first, version v6.
+  assert.ok(swJs.includes("const CACHE_NAME = 'atelier-static-v6'"));
+  for (const font of ['inter-variable', 'jetbrains-mono-regular', 'jetbrains-mono-bold']) {
+    assert.ok(swJs.includes(`/static/fonts/${font}.woff2`), font);
+  }
+
+  // Servies sans session, avec le bon type et la CSP inchangee (font-src
+  // 'self' data:), et 404 pour un nom hors liste.
+  const harness = await startPortal();
+  try {
+    const anon = makeClient(harness.baseUrl);
+    for (const font of ['inter-variable', 'jetbrains-mono-regular', 'jetbrains-mono-bold']) {
+      const res = await anon.get(`/static/fonts/${font}.woff2`);
+      assert.equal(res.status, 200, font);
+      assert.equal(res.headers.get('content-type'), 'font/woff2');
+      assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+      assert.equal(res.headers.get('content-security-policy'), CSP);
+      assert.equal(res.bytes.subarray(0, 4).toString('latin1'), 'wOF2');
+      assert.ok(res.bytes.length > 50000, `taille plancher ${font}`);
+    }
+    const absent = await anon.get('/static/fonts/absent.woff2');
+    assert.equal(absent.status, 404);
+  } finally {
+    await harness.close();
+  }
+});
+
+
+// ---------------------------------------------------------------------------
+// 45. Lot 3 0.37.0 : base visuelle du fil (ADR-0109)
+// ---------------------------------------------------------------------------
+
+test('fil 0.37.0 (statique) : jetons rayon/ombre/mouvement, base classic, etapes, curseur, chips, AA clair et sombre', () => {
+  const cssText = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'app.css'), 'utf8');
+  const appSource = fs.readFileSync(path.join(PORTAL_STATIC_DIR, 'app.js'), 'utf8');
+  const portalSource = fs.readFileSync(
+    new URL('../opencode_vscode/family-portal.mjs', import.meta.url),
+    'utf8',
+  );
+  const vars = parseRootVars(cssText);
+  const light = vars.get(':root');
+  const dark = vars.get(':root[data-theme="dark"]');
+  assert.ok(light && dark);
+
+  // 1. Jetons de la base : rayons 6/8/10/14, trois ombres, une courbe, trois durees.
+  assert.equal(light['--radius-xs'], '6px');
+  assert.equal(light['--radius-sm'], '8px');
+  assert.equal(light['--radius-md'], '10px');
+  assert.equal(light['--radius-lg'], '14px');
+  for (const name of ['--shadow-hairline', '--shadow-raised', '--shadow-overlay']) {
+    assert.ok(light[name], `${name} defini en clair`);
+    assert.ok(dark[name], `${name} defini en sombre`);
+    assert.notEqual(light[name], dark[name], `${name} differe en sombre`);
+  }
+  assert.equal(light['--ease-standard'], 'cubic-bezier(0.23, 1, 0.32, 1)');
+  for (const dur of ['--dur-fast', '--dur-base', '--dur-slow']) assert.match(light[dur], /^\d+ms$/);
+  assert.ok((cssText.match(/var\(--ease-standard\)/g) || []).length >= 6, 'ease-standard employee');
+
+  // 2. Keyframes de la base.
+  for (const name of ['shimmer', 'fade-up', 'pop-in', 'caret-blink']) {
+    assert.match(cssText, new RegExp(`@keyframes ${name}\\s*\\{`), `@keyframes ${name}`);
+  }
+
+  // 3. Base classic : bulle rayon 14, coin colle 6, filet signature 2 px a
+  //    gauche des seules reponses de l'atelier.
+  const assistantRule = [...cssText.matchAll(/\.msg-assistant \.msg-bubble\s*\{([^}]*)\}/g)].map((m) => m[1]);
+  assert.ok(
+    assistantRule.some((d) => /border-left:\s*2px solid var\(--accent\)/.test(d)),
+    'filet signature sur la bulle atelier',
+  );
+  assert.ok(assistantRule.some((d) => /border-bottom-left-radius:\s*var\(--radius-xs\)/.test(d)));
+  assert.ok(/\.msg-user \.msg-bubble\s*\{[^}]*border-bottom-right-radius:\s*var\(--radius-xs\)/.test(cssText));
+  assert.ok(/\.empty-mark\s*\{[^}]*border-radius:\s*var\(--radius-lg\)/.test(cssText));
+
+  // 4. Curseur de streaming : caret-blink et queue lumineuse.
+  const draftRules = [...cssText.matchAll(/\.msg-draft \.text::after\s*\{([^}]*)\}/g)].map((m) => m[1]);
+  assert.ok(
+    draftRules.some((d) => /animation:\s*caret-blink 1\.05s var\(--ease-standard\) infinite/.test(d)),
+  );
+  assert.ok(draftRules.some((d) => /box-shadow:\s*0 0 0\.35em currentColor/.test(d)), 'queue du curseur');
+
+  // 5. Indicateur a etapes : panneau, trois pas, phases, duree.
+  assert.ok(/\.typing\s*\{[^}]*background:\s*var\(--card\)/.test(cssText));
+  assert.ok(/\.typing\s*\{[^}]*border-radius:\s*var\(--radius-md\)/.test(cssText));
+  assert.ok(/\.typing\s*\{[^}]*animation:\s*fade-up var\(--dur-base\) var\(--ease-standard\)/.test(cssText));
+  assert.match(cssText, /\.typing\[data-phase="sent"\] \.typing-step:nth-child\(1\)/);
+  assert.match(cssText, /\.typing\[data-phase="active"\] \.typing-step:nth-child\(3\)/);
+  // Progression lisible par phase (relecture 0.37.0) : un seul pas courant par
+  // phase (accent + shimmer), les pas passes sont pleins et sans animation, les
+  // pas futurs restent a --border. Aucune fausse progression.
+  const currentStep = cssText.match(
+    /\.typing\[data-phase="sent"\] \.typing-step:nth-child\(1\),\n\.typing\[data-phase="working"\] \.typing-step:nth-child\(2\),\n\.typing\[data-phase="active"\] \.typing-step:nth-child\(3\) \{([^}]*)\}/,
+  );
+  assert.ok(currentStep, 'pas courant par phase');
+  assert.match(currentStep[1], /animation: shimmer 1\.4s linear infinite/);
+  assert.match(currentStep[1], /background-image: linear-gradient/);
+  const doneStep = cssText.match(
+    /\.typing\[data-phase="working"\] \.typing-step:nth-child\(1\),\n\.typing\[data-phase="active"\] \.typing-step:nth-child\(1\),\n\.typing\[data-phase="active"\] \.typing-step:nth-child\(2\) \{([^}]*)\}/,
+  );
+  assert.ok(doneStep, 'pas passes par phase');
+  assert.match(doneStep[1], /background: var\(--accent\)/);
+  assert.match(doneStep[1], /background-image: none/);
+  assert.match(doneStep[1], /animation: none/);
+  // Les anciennes regles qui allumaient les trois pas en phase active ont disparu.
+  assert.ok(
+    !/\.typing\[data-phase="active"\] \.typing-step:nth-child\(1\),\n\.typing\[data-phase="active"\] \.typing-step:nth-child\(2\),\n\.typing\[data-phase="active"\] \.typing-step:nth-child\(3\) \{/.test(
+      cssText,
+    ),
+    'plus de trois pas identiques en phase active',
+  );
+  const typingMarkup = portalSource.match(/<div id="typing"[\s\S]*?<\/div>/)[0];
+  assert.equal((typingMarkup.match(/class="typing-step"/g) || []).length, 3, 'trois pas');
+  assert.ok(typingMarkup.includes('id="typing-elapsed"'));
+
+  // 6. Chips de l'etat vide : rayon 14, filet puis sureleve, pop-in en cascade,
+  //    cible 40 px conservee, texte seul construit en DOM.
+  assert.ok(/\.suggestion\s*\{[^}]*border-radius:\s*var\(--radius-lg\)/.test(cssText));
+  assert.ok(/\.suggestion\s*\{[^}]*box-shadow:\s*var\(--shadow-hairline\)/.test(cssText));
+  assert.ok(/\.suggestion\s*\{[^}]*animation:\s*pop-in var\(--dur-base\) var\(--ease-standard\)/.test(cssText));
+  // Etats des chips a specificite (0,1,0) via :where() (relecture 0.37.0) : les
+  // surcouches de style (0,3,0) gagnent aussi en :hover/:focus-visible/:active.
+  assert.ok(
+    /\.suggestion:where\(:hover:not\(:disabled\)\),\n\.suggestion:where\(:focus-visible\) \{\n  transform: translateY\(-1px\);\n  box-shadow: var\(--shadow-raised\);\n\}/.test(cssText),
+    'survol de chip par :where()',
+  );
+  assert.ok(
+    /\.suggestion:where\(:active:not\(:disabled\)\) \{\n  transform: translateY\(0\);\n  box-shadow: var\(--shadow-hairline\);\n\}/.test(cssText),
+    'etat actif de chip par :where()',
+  );
+  assert.ok(
+    !/\.suggestion:hover:not\(:disabled\),\n\.suggestion:focus-visible \{/.test(cssText),
+    'aucun etat de chip a specificite 0,3,0',
+  );
+  assert.ok(/\.suggestion:nth-child\(3\)\s*\{[^}]*animation-delay:\s*80ms/.test(cssText));
+  assert.ok(/\.suggestion\s*\{[^}]*min-height:\s*40px/.test(cssText), 'cible 40 px de la chip');
+  assert.match(appSource, /btn\.textContent = suggestion;/);
+
+  // 7. prefers-reduced-motion neutralise les nouvelles animations.
+  const reduceBlocks = [
+    ...cssText.matchAll(/@media \(prefers-reduced-motion: reduce\)\s*\{([\s\S]*?)\n\}/g),
+  ].map((m) => m[1]);
+  assert.ok(reduceBlocks.length >= 2, 'bloc mouvement reduit supplementaire');
+  const extraReduce = reduceBlocks[reduceBlocks.length - 1];
+  const reduceSels = new Set();
+  for (const m of extraReduce.matchAll(/([^{}]+)\{/g)) {
+    for (const part of m[1].split(',')) reduceSels.add(part.trim().replace(/\s+/g, ' '));
+  }
+  for (const sel of ['.typing', '.typing-step', '.suggestion', '.msg-draft .text::after', '.msg-bubble']) {
+    assert.ok(reduceSels.has(sel), `mouvement reduit (selecteur exact): ${sel}`);
+  }
+  assert.ok(extraReduce.includes('animation: none !important'));
+  assert.ok(extraReduce.includes('transition: none !important'), 'transitions neutralisees');
+  assert.match(
+    extraReduce,
+    /\.suggestion:hover:not\(:disabled\),\n\s*\.suggestion:focus-visible \{\n\s*transform: none;/,
+    'le sursaut de survol est annule sous mouvement reduit',
+  );
+
+  // 7bis. Gouttieres alignees (relecture 0.37.0) : compositeur et panneau
+  // #typing prennent la marge laterale de .messages a chaque largeur.
+  const gutterBlock = cssText.slice(cssText.indexOf('Gouttieres alignees (ADR-0109)'));
+  for (const gutter of ['0.85rem', '1.25rem', '1.5rem']) {
+    assert.ok(gutterBlock.includes('padding-left: ' + gutter + ';'), `composer padding-left ${gutter}`);
+    assert.ok(gutterBlock.includes('margin-left: ' + gutter + ';'), `typing margin-left ${gutter}`);
+  }
+  assert.ok(gutterBlock.includes('@media (max-width: 599px)'));
+  assert.ok(gutterBlock.includes('@media (min-width: 600px) and (max-width: 859px)'));
+  assert.ok(gutterBlock.includes('@media (min-width: 860px)'));
+
+  // 7ter. Libelle du compositeur sur une ligne : la classe neutralise le
+  // `label { flex-direction: column }` d'element (app.css:449-454) ; le
+  // `aria-label` et la cible 44x44 a toutes les largeurs sont conserves.
+  assert.match(
+    cssText,
+    /\.attach-label \{\n  flex-direction: row;\n  white-space: nowrap;\n  min-width: 44px;\n  min-height: 44px;\n\}/,
+    '.attach-label en ligne, cible 44x44',
+  );
+  assert.ok(portalSource.includes('class="icon-btn attach-label"'), 'label attach-label servi');
+  assert.ok(portalSource.includes('aria-label="Joindre un fichier"'), 'aria-label du label');
+  assert.ok(portalSource.includes('<span>Joindre</span>'), 'libelle Joindre dans un span');
+  assert.ok(portalSource.includes('title="Joindre un fichier"'), 'title du label conserve');
+  assert.match(cssText, /\nlabel \{\n  display: flex;\n  flex-direction: column;/);
+  assert.match(
+    cssText,
+    /@media \(max-width: 599px\) \{\n  \.attach-label span \{\n    display: none;\n  \}\n\}/,
+    'texte du label masque sous 600 px (max-width: 599px)',
+  );
+  // La restauration des 600 px vient du @media (min-width: 600px) deja present
+  // dans origin/main (:3134-3143, .attach-label span ET .send-btn .send-label),
+  // pas d'un doublon ajoute en fin de feuille.
+  assert.match(
+    cssText,
+    /@media \(min-width: 600px\) \{\n  table th,\n  table td \{\n    padding: 0\.6rem;\n  \}\n\n  \.attach-label span,\n  \.send-btn \.send-label \{\n    display: inline;\n  \}/,
+    'regle 600 px existante couvrant .attach-label span et .send-btn .send-label',
+  );
+  assert.ok(
+    !/@media \(min-width: 600px\) \{\n  \.attach-label span \{/.test(cssText),
+    'pas de doublon ajoute du @media (min-width: 600px) pour .attach-label span',
+  );
+
+  // 8. Surcouches des autres styles intactes : specificite superieure, elles
+  //    continuent de gagner sur la base.
+  for (const style of ['flat', '3d', 'glass', 'paper']) {
+    assert.ok(cssText.includes(`:root[data-style="${style}"] .msg-bubble`), `surcouche ${style} .msg-bubble`);
+    assert.ok(cssText.includes(`:root[data-style="${style}"] .suggestion`), `surcouche ${style} .suggestion`);
+  }
+
+  // 8bis. Preuve de cascade (relecture 0.37.0) : la specificite des etats de la
+  // base chip est celle de .suggestion (0,1,0, via :where()) ; chaque surcouche
+  // de style (0,3,0) la depasse donc, y compris en :hover/:focus-visible/:active.
+  // Retrait de :where(...) par comptage de parentheses : la regex [^)]*
+  // s'arretait au premier ')' de :where(:hover:not(:disabled)).
+  const stripWhere = (sel) => {
+    let out = '';
+    let i = 0;
+    while (i < sel.length) {
+      if (sel.startsWith(':where(', i)) {
+        let depth = 0;
+        let j = i + ':where('.length - 1;
+        for (; j < sel.length; j += 1) {
+          if (sel[j] === '(') depth += 1;
+          else if (sel[j] === ')') {
+            depth -= 1;
+            if (depth === 0) break;
+          }
+        }
+        i = j + 1;
+        continue;
+      }
+      out += sel[i];
+      i += 1;
+    }
+    return out;
+  };
+  const specOf = (sel) => {
+    const stripped = stripWhere(sel);
+    const ids = (stripped.match(/#[A-Za-z0-9_-]+/g) || []).length;
+    const cls = (stripped.match(/\.[A-Za-z0-9_-]+|\[[^\]]+\]|:[A-Za-z-]+|:not\(/g) || []).length;
+    return [ids, cls];
+  };
+  const specBase = specOf('.suggestion');
+  assert.ok(
+    specOf('.suggestion:hover:not(:disabled)')[1] > specBase[1],
+    'sans :where() le survol depasserait la base (0,4,0 contre 0,1,0)',
+  );
+  for (const sel of [
+    '.suggestion:where(:hover:not(:disabled))',
+    '.suggestion:where(:focus-visible)',
+    '.suggestion:where(:active:not(:disabled))',
+  ]) {
+    assert.deepEqual(specOf(sel), specBase, `specificite de ${sel} egale a la base`);
+  }
+  const baseRestIdx = cssText.lastIndexOf('\n.suggestion {\n  display: inline-flex;');
+  const hoverIdx = cssText.indexOf('\n.suggestion:where(:hover:not(:disabled)),');
+  assert.ok(baseRestIdx > 0 && hoverIdx > baseRestIdx, 'survol de base apres la base');
+  for (const style of ['flat', '3d', 'glass', 'paper']) {
+    const overlay = specOf(`:root[data-style="${style}"] .suggestion`);
+    assert.ok(
+      overlay[1] > specBase[1],
+      `surcouche ${style} .suggestion (${overlay}) depasse les etats de la base (${specBase})`,
+    );
+  }
+  // .empty-mark : la pastille de la base (14 px, hairline) ne vaut que pour
+  // classic ; flat la remet a 2 px sans ombre, 3d/glass/paper gardent 16 px
+  // sans ombre (rendu d'avant le lot 3, comme .empty).
+  assert.ok(cssText.includes(':root[data-style="flat"] .empty-mark'));
+  const emptyOverlay = cssText.match(
+    /:root\[data-style="3d"\] \.empty-mark,\n:root\[data-style="glass"\] \.empty-mark,\n:root\[data-style="paper"\] \.empty-mark \{\n  border-radius: 16px;\n  box-shadow: none;\n\}/,
+  );
+  assert.ok(emptyOverlay, 'pastille .empty-mark couverte en 3d/glass/paper');
+
+  // 9. Contrastes AA : filet d'accent sur la bulle atelier et pas actifs >= 3:1
+  //    (elements d'interface), --muted sur --card >= 4,5:1 (texte), clair,
+  //    sombre et les deux accents.
+  const contrast = (a, b) => {
+    const lin = (c) => {
+      const v = c / 255;
+      return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+    };
+    const lum = (hex) => {
+      const n = Number.parseInt(hex.slice(1), 16);
+      return 0.2126 * lin((n >> 16) & 255) + 0.7152 * lin((n >> 8) & 255) + 0.0722 * lin(n & 255);
+    };
+    const la = lum(a);
+    const lb = lum(b);
+    return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+  };
+  const accentPairs = [
+    [light['--accent'], light['--assistant-bubble'], 'accent/bulle clair'],
+    [dark['--accent'], dark['--assistant-bubble'], 'accent/bulle sombre'],
+    [vars.get(':root[data-accent="violet"]')['--accent'], light['--assistant-bubble'], 'accent violet clair'],
+    [vars.get(':root[data-accent="amber"]')['--accent'], light['--assistant-bubble'], 'accent ambre clair'],
+    [
+      vars.get(':root[data-theme="dark"][data-accent="violet"]')['--accent'],
+      dark['--assistant-bubble'],
+      'accent violet sombre',
+    ],
+    [
+      vars.get(':root[data-theme="dark"][data-accent="amber"]')['--accent'],
+      dark['--assistant-bubble'],
+      'accent ambre sombre',
+    ],
+  ];
+  for (const [a, b, label] of accentPairs) {
+    assert.ok(contrast(a, b) >= 3, `${label}: ${contrast(a, b).toFixed(2)}:1 >= 3:1`);
+  }
+  assert.ok(contrast(light['--muted'], light['--card']) >= 4.5, 'muted/card clair >= 4,5:1');
+  assert.ok(contrast(dark['--muted'], dark['--card']) >= 4.5, 'muted/card sombre >= 4,5:1');
+  assert.ok(contrast(light['--accent'], light['--card']) >= 3, 'pas actif accent/card clair >= 3:1');
+  assert.ok(contrast(dark['--accent'], dark['--card']) >= 3, 'pas actif accent/card sombre >= 3:1');
+
+  // 10. CSP inchangee et aucun script en ligne dans la page du fil.
+  assert.match(portalSource, /script-src 'self'/);
+  assert.ok(!/script-src[^;"]*unsafe-inline/.test(portalSource));
+  assert.ok(!appSource.includes('innerHTML'));
 });

@@ -3733,7 +3733,7 @@
     var input = document.getElementById('text');
     var submitBtn = form ? form.querySelector('button[type="submit"]') : null;
     var stopBtn = document.getElementById('stop-turn');
-    var typingEl = document.getElementById('typing');
+    var typingEl = document.getElementById('typing'); var typingElapsedEl = document.getElementById('typing-elapsed'); var typingShownAt = 0; var typingTimer = null;
     var typingLabelEl = document.getElementById('typing-label');
     var toastsEl = document.getElementById('toasts');
     var meta = document.querySelector('meta[name="csrf-token"]');
@@ -4699,7 +4699,7 @@
 
     function updateTyping() {
       if (typingLabelEl) setText(typingLabelEl, lastActivity || "L'atelier travaille…");
-      if (typingEl) typingEl.hidden = !(lastBusy === true || awaitingReply === true);
+      if (typingEl) { typingEl.hidden = !(lastBusy === true || awaitingReply === true); updateTypingSteps(lastBusy === true, awaitingReply === true, lastActivity); }
       if (typeof layoutMeasure === 'function') layoutMeasure();
     }
 
@@ -5613,7 +5613,7 @@
           else form.dispatchEvent(new Event('submit', { cancelable: true }));
         }
       });
-      autoGrow();
+      autoGrow(); window.addEventListener('resize', autoGrow);
     }
 
     if (form) {
@@ -5811,6 +5811,39 @@
           threadsErrorEl.textContent = 'Impossible de charger les discussions.';
         }
       });
+
+    // Indicateur de travail a etapes (ADR-0109) : trois phases reelles du tour
+    // posees sur #typing (data-phase) pour la feuille de style, et duree
+    // ecoulee en secondes dans #typing-elapsed. Pas de minuteur sans element
+    // (pages sans fil) ; il s'arrete des que le bloc est masque.
+    function updateTypingSteps(busy, awaiting, activity) {
+      if (!typingEl) return;
+      if (typingEl.hidden) {
+        resetTypingTimer();
+        return;
+      }
+      var phase = busy ? (activity ? 'active' : 'working') : (awaiting ? 'sent' : 'idle');
+      if (typingEl.setAttribute) typingEl.setAttribute('data-phase', phase);
+      if (!typingShownAt) typingShownAt = Date.now();
+      renderTypingElapsed();
+      if (!typingTimer && typeof setInterval === 'function') {
+        typingTimer = setInterval(renderTypingElapsed, 1000);
+      }
+    }
+
+    function resetTypingTimer() {
+      if (typingTimer && typeof clearInterval === 'function') clearInterval(typingTimer);
+      typingTimer = null;
+      typingShownAt = 0;
+      if (typingElapsedEl) setText(typingElapsedEl, '');
+      if (typingEl && typingEl.setAttribute) typingEl.setAttribute('data-phase', 'idle');
+    }
+
+    function renderTypingElapsed() {
+      if (!typingElapsedEl || !typingShownAt) return;
+      var seconds = Math.max(0, Math.floor((Date.now() - typingShownAt) / 1000));
+      setText(typingElapsedEl, seconds + ' s');
+    }
   }
 
   initLayoutMetrics();

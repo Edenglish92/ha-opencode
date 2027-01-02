@@ -177,6 +177,9 @@ const STATIC_FILES = {
   'icon-512.png': 'image/png',
   'icon-maskable-192.png': 'image/png',
   'icon-maskable-512.png': 'image/png',
+  'fonts/inter-variable.woff2': 'font/woff2',
+  'fonts/jetbrains-mono-regular.woff2': 'font/woff2',
+  'fonts/jetbrains-mono-bold.woff2': 'font/woff2',
 };
 
 const PUBLIC_ROOT_FILES = {
@@ -1875,7 +1878,7 @@ function renderAppPage({
         : 'Aucun message.',
     )}</div>
 <div id="live-announcer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
-<div id="typing" class="typing" aria-hidden="true" hidden><span class="spinner" aria-hidden="true"></span><span id="typing-label">L'atelier travaille…</span></div>
+<div id="typing" class="typing" aria-hidden="true" hidden data-phase="sent"><span class="spinner" aria-hidden="true"></span><span class="typing-body"><span id="typing-label">L'atelier travaille…</span><span class="typing-steps" aria-hidden="true"><span class="typing-step"></span><span class="typing-step"></span><span class="typing-step"></span></span></span><span id="typing-elapsed" class="typing-elapsed" aria-hidden="true"></span></div>
 <button type="button" id="scroll-bottom" class="scroll-bottom" aria-label="Revenir en bas" title="Revenir en bas" hidden>${svgIcon('down')}</button>
 <p id="error" class="error" role="alert">${lastError ? escapeHtml(lastError) : ''}</p>
 <form id="chat-form" class="composer">
